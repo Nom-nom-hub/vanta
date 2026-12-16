@@ -1,6 +1,6 @@
 # ADR-0009: HTML Serializer Contract
 
-- **Status:** Accepted (Phase 1)
+- **Status:** Accepted (Phase 1); extended in Phase 2 with checked helpers and `innerHTML` use
 - **Date:** 2026-12-16
 - **Deciders:** VANTA engineering
 
@@ -72,7 +72,14 @@ WHATWG HTML fragment serialization algorithm.
 - `serialize_node(&Document, NodeId) -> String` serializes a single node and
   its subtree, using the same rules. A template element serializes its
   template contents fragment, not an ordinary child list. An unknown
-  `NodeId` returns an empty string.
+  `NodeId` returns an empty string for legacy compatibility.
+- `serialize_node_checked(&Document, NodeId) -> Result<String, DomError>` and
+  `serialize_children_checked(&Document, NodeId) -> Result<String, DomError>`
+  validate the handle first and return `DomError::UnknownNode` or
+  `DomError::ForeignNode` when it does not belong to the document. Phase 2
+  `innerHTML`/`outerHTML` getters and `vanta-html` APIs use the checked
+  helpers; `inner_html` serializes children of the target (or template
+  contents) and `outer_html` serializes the element itself.
 
 ### Output rules
 
@@ -113,7 +120,9 @@ WHATWG HTML fragment serialization algorithm.
    The serializer never returns a canned string for a known input.
 9. **Robustness:** Traversal uses an explicit work stack, not recursion, so
    deep trees serialized through the API do not overflow the native call
-   stack. An unknown `NodeId` returns an empty string rather than panicking.
+   stack. Legacy `serialize_node` returns an empty string for an unknown
+   `NodeId`; checked helpers return a typed error instead. Foreign handles
+   are rejected by checked helpers.
 
 ### Round-trip contract
 
@@ -156,9 +165,8 @@ WHATWG HTML fragment serialization algorithm.
 
 ### Follow-up
 
-- Add round-trip tests for parsed documents and for DOM trees mutated through
-  the public API.
-- Add deep-tree and invalid-input tests.
+- Round-trip, deep-tree, and invalid-input tests exist; Phase 2 added
+  checked-handle and `innerHTML`/`outerHTML` coverage (`tests/fragments.rs`).
 - Revisit sanitization as a separate, explicitly designed mechanism; do not
   conflate serialization with sanitization.
 
@@ -171,6 +179,7 @@ WHATWG HTML fragment serialization algorithm.
 | Template contents lost or duplicated | Template serialization tests | Serialize from the template contents fragment only |
 | Stack overflow on deep trees | Deep-tree parse/serialize integration test (4,000 nested elements) | Explicit work stack; no recursive serializer traversal |
 | Output assumed safe for untrusted insertion | Security review and docs | State clearly that serialization is not sanitization |
+| Invalid or foreign handle passed to serializer | Owner-tag and bounds checks | Checked helpers return `UnknownNode`/`ForeignNode`; legacy `serialize_node` returns an empty string for unknown handles |
 | False claim of byte-identical round-trip | Round-trip tests with malformed input | Document canonical normalization and test reparse equivalence |
 
 ## References

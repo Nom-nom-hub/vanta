@@ -63,9 +63,11 @@ fixtures over one giant opaque file.
 Standards coverage is tracked honestly. Phase 1 includes a development-only
 probe, `tools/tree_construction_probe.py <fixture-dir>`, that runs externally
 supplied WPT tree-construction `.dat` fixtures against
-`examples/dump_tree`. Its last recorded result is 1973 total, 1757 passed, 10
-failed, 206 skipped fragment tests. Six failures require script execution and
-four expect `<selectedcontent>` behavior absent from the reviewed live
+`examples/dump_tree`, with fragment cases enabled through
+`VANTA_FRAGMENT_CONTEXT` and reported separately. Its last recorded result is
+1973 total, 1963 passed, 10 failed, 0 skipped fragment tests (full documents
+1757/1767; fragments 206/206). Six failures require script execution and four
+expect `<selectedcontent>` behavior absent from the reviewed live
 specification. Passing this subset is not full compliance; see
 `docs/KNOWN_GAPS.md`.
 
@@ -250,6 +252,30 @@ regression test.
 - Multi-byte characters in text, tag names (not ASCII-lowered), attribute
   names/values, comments, and error spans.
 
+### 7.7 Phase 2 DOM, events, and fragments
+
+- `tests/dom_interfaces.rs`: interface views and node names/types/values,
+  document URL/ready-state/quirks/title, parent/child/sibling/element-sibling/
+  ancestor/descendant traversal order, attributes and `ClassList` (dedup,
+  toggle/replace, validation, removal of empty class), replace/reference/cycle
+  error ordering, `DocumentFragment` append/insert/replace semantics and
+  atomic validation, `textContent` for each node kind, shallow/deep clone and
+  template cloning, cross-document handle rejection in every operation,
+  `Document::clone` owner-id remapping, and exception-name mapping.
+- `tests/events.rs`: capture/target/bubble order over a tree, phase/target/
+  current-target recording, non-bubbling capture, `stop_propagation` versus
+  `stop_immediate_propagation`, cancelable/non-cancelable/passive
+  cancellation, `once` and removal, sequential redispatch, and foreign handle
+  rejection.
+- `tests/fragments.rs`: tokenizer state selection from context names,
+  table/select/template/html/foreign/integration-point contexts,
+  `FragmentContext::from_element` (attributes, quirks, form ancestor, errors),
+  `innerHTML`/`outerHTML` getters and setters, recoverable diagnostics,
+  template contents, `outerHTML` invalid positions, fatal node-limit
+  atomicity, and cross-document rejection in fragment/HTML/serializer APIs.
+- The WPT probe runs fragment cases with `VANTA_FRAGMENT_CONTEXT` and reports
+  the fragment count separately from full-document cases.
+
 ## 8. Fuzzing and property testing (planned)
 
 - **Fuzzing:** `cargo-fuzz` targets for `parse_document`, `Tokenizer`, and
@@ -292,21 +318,24 @@ regression test.
 - Weaken an assertion, delete a test, or widen a tolerance to hide a regression.
 - Claim standards compliance from a small fixture set.
 
-## 12. Current Phase 1 results
+## 12. Current Phase 2 results
 
 Last run: 2026-12-16, Rust 1.100.1.
 
-- `cargo test --workspace`: 92 tests passed, 0 failed. Breakdown: `vanta-core`
-  6 unit tests, `vanta-dom` 1 unit test, `vanta-html` 32 unit tests,
-  `tests/dom.rs` 9, `tests/error_recovery.rs` 8, `tests/fixtures.rs` 2,
+- `cargo test --workspace`: **118 tests passed, 0 failed**. Breakdown:
+  `vanta-core` 6 unit tests, `vanta-dom` 2 unit tests, `vanta-html` 32 unit
+  tests, `tests/dom.rs` 9, `tests/dom_interfaces.rs` 10, `tests/events.rs` 7,
+  `tests/error_recovery.rs` 8, `tests/fixtures.rs` 2, `tests/fragments.rs` 8,
   `tests/serializer.rs` 9, `tests/tokenizer.rs` 9, and
   `tests/tree_construction.rs` 16.
 - `cargo fmt --all -- --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass (rustfmt 1.11.0,
   clippy 0.1.100).
 - External WPT tree-construction probe (`tools/tree_construction_probe.py
-  /tmp/tree-construction`): 1973 total, 1757 passed, 10 failed, 206 fragment
-  tests skipped. Failures: six scripted tests need JavaScript execution and
+  /tmp/tree-construction`): 1973 total, 1963 passed, 10 failed, 0 fragment
+  tests skipped. Full-document cases: 1757/1767 passed. Fragment cases:
+  206/206 passed. Failures: six scripted tests need JavaScript execution and
   four `webkit02.dat` tests expect `<selectedcontent>` behavior not present in
   the reviewed live specification.
-- Benchmark numbers are recorded in `docs/PERFORMANCE.md`.
+- Benchmark numbers for the Phase 2 worktree are recorded in
+  `docs/PERFORMANCE.md`.

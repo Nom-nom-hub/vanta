@@ -2,14 +2,14 @@
 
 Status date: 2026-12-16.
 
-VANTA targets web standards where they are testable and practical, and records limits instead of hiding them. This file lists the standards that govern each subsystem, the current Phase 1 scope, known limitations, and how conformance will be tested. Phase 1 has a measured development probe against external WPT tree-construction fixtures, but it does not claim full html5lib-tests or web-platform-tests conformance.
+VANTA targets web standards where they are testable and practical, and records limits instead of hiding them. This file lists the standards that govern each subsystem, the current Phase 1–2 scope, known limitations, and how conformance will be tested. Phase 1–2 have a measured development probe against external WPT tree-construction fixtures, including fragment parsing, but do not claim full html5lib-tests or web-platform-tests conformance.
 
 ## Standards map
 
 | Subsystem | Primary standards | Status |
 |---|---|---|
-| HTML parsing | WHATWG HTML Living Standard: tokenization, tree construction, serialization, named character references; WHATWG Infra (reviewed 2026-12-16) | Phase 1 implemented for HTML documents; external WPT tree-construction probe: 1757/1973 passed, 206 fragment skips, 10 known failures. No full conformance claim. |
-| DOM | WHATWG DOM Living Standard; WHATWG HTML document interfaces; Web IDL (for later bindings) | Phase 1 has a minimal arena construction API only. Full DOM is Phase 2. |
+| HTML parsing | WHATWG HTML Living Standard: tokenization, tree construction, serialization, fragments, named character references; WHATWG Infra (reviewed 2026-12-16) | Phases 1–2 implemented for HTML documents and fragments; external WPT tree-construction probe: 1963/1973 passed, 0 fragment skips, 10 known failures (fragments 206/206). No full conformance claim. |
+| DOM | WHATWG DOM Living Standard; WHATWG HTML document interfaces; Web IDL (for later bindings) | Phase 2 implemented Rust-level interfaces, traversal, checked mutations, attributes/class list, document-tagged `NodeId`, events foundation, and HTML fragment `innerHTML`/`outerHTML`. No Web IDL/JS bindings, live collections, selectors, or shadow DOM yet. |
 | Encoding | WHATWG Encoding Standard | Deferred. Phase 1 accepts decoded UTF-8 `&str`; byte decoding/sniffing arrives with networking and is tracked for Phase 7. |
 | CSS and style | CSS Syntax 3, Selectors 4 (subset), CSS Cascading and Inheritance, CSS Values and Units, CSS Color, property specs (Display, Box Model, Inline, Text, Positioning, Flexbox, Grid, Overflow) | Planned for Phases 3–4. No implementation yet. |
 | JavaScript | ECMA-262; WHATWG HTML event loop/timers; Web IDL (subset) | Planned for Phase 6. No implementation yet. |
@@ -17,7 +17,7 @@ VANTA targets web standards where they are testable and practical, and records l
 | Networking | RFC 9110 (HTTP semantics), RFC 9111 (caching), RFC 9112 (HTTP/1.1), RFC 9113 (HTTP/2), RFC 9114 (HTTP/3 when feasible); DNS RFCs | Planned for Phase 7. No implementation yet. |
 | TLS | RFC 8446 (TLS 1.3), certificate/hostname validation per RFC 5280 and related PKIX standards; TLS 1.2 for compatibility where required | Planned for Phase 7. Verification always enabled. No implementation yet. |
 | Cookies and web security | RFC 6265bis (cookies), W3C CSP3, Secure Contexts, Permissions; mixed content and same-origin rules from WHATWG HTML/Fetch | Planned for Phases 7–9. No implementation yet. |
-| Testing suites | html5lib-tests, web-platform-tests (WPT), test262, CSS WPT | Phase 1 has a development-only WPT tree-construction probe (`tools/tree_construction_probe.py`); results are recorded in `docs/KNOWN_GAPS.md`. Full runners are planned for later phases. |
+| Testing suites | html5lib-tests, web-platform-tests (WPT), test262, CSS WPT | Development-only WPT tree-construction probe (`tools/tree_construction_probe.py`) covers full documents and fragments separately; results are recorded in `docs/KNOWN_GAPS.md`. Full runners are planned for later phases. |
 
 ## Phase 1 HTML scope
 
@@ -29,17 +29,18 @@ VANTA targets web standards where they are testable and practical, and records l
 - **Tree construction:** insertion-mode state machine for HTML document parsing, including implied `html`/`head`/`body`, DOCTYPE quirks classification, text-mode tokenizer switching, scope checks and implied end tags, active formatting elements with reconstruction and the adoption agency algorithm, table insertion modes with foster parenting, template insertion modes with template contents, frameset modes, processing-instruction insertion, and foreign-content (SVG/MathML) handling with attribute namespaces. The reviewed live specification folds select parsing into the in-body mode; there are no separate `in select` modes.
 - **Error recovery:** malformed input recovers where the standard requires it and always produces typed diagnostics rather than panics for parse errors. Diagnostic and node caps are enforced; dropped diagnostics are counted and node-cap exhaustion returns a fatal error with the partial tree.
 - **Serialization:** fragment serialization algorithm for a node subtree plus document serialization: element tags, qualified attributes in insertion order, void elements, raw-text elements, text/attribute escaping, comments, processing instructions, name-only doctypes, and template contents. Explicit work-stack implementation.
+- **Fragment parsing (Phase 2):** WHATWG HTML fragment parsing algorithm with `FragmentContext` (namespace, local name, attributes, quirks mode, form ancestor), context-selected tokenizer state, `reset_insertion_mode`, foreign/integration rules, and `innerHTML`/`outerHTML` getters and setters using a temporary document and staging import.
 
 ### Known limitations and explicit non-claims
 
-- **No fragment parsing.** `innerHTML`/`outerHTML`, context elements, and the fragment case of the tree builder are deferred to Phase 2.
+- **No `insertAdjacentHTML`, `document.write`, or script-driven parsing.** `innerHTML`/`outerHTML` and context element fragment parsing exist; other HTML mutation entry points are not implemented.
 - **No encoding detection or decoding.** No WHATWG Encoding implementation yet. Input must already be text; meta charset, BOM-based byte sniffing, and legacy encodings are out of scope.
 - **No streaming parser.** The full input string must be available; incremental input is future work.
 - **Scripting flag, not scripting.** `ParseOptions` exposes a scripting flag used for `<noscript>` handling. No script executes, and DOM state that depends on scripts is not modeled.
 - **Frameset behavior** is implemented to the extent covered by the tree-construction probe and integration tests; legacy browsing-context behavior is outside Phase 1.
-- **External WPT tree-construction probe:** 1973 total, 1757 passed, 10 failed, 206 fragment tests skipped. Six failures are `scripted_*` cases requiring JavaScript; four are `webkit02.dat` `<selectedcontent>` cases not present in the reviewed live specification. No full html5lib-tests tokenizer or WPT browser suite has been run, and no full conformance pass rate is claimed.
+- **External WPT tree-construction probe:** 1973 total, 1963 passed, 10 failed, 0 fragment tests skipped; full documents 1757/1767, fragments 206/206. Six failures are `scripted_*` cases requiring JavaScript; four are `webkit02.dat` `<selectedcontent>` cases not present in the reviewed live specification. No full html5lib-tests tokenizer or WPT browser suite has been run, and no full conformance pass rate is claimed.
 - **Processing instructions** follow the reviewed live specification snapshot; upstream tests or other engines may lag or diverge on newer changes.
-- **Serializer limits:** doctypes emit only `<!DOCTYPE name>`; `noscript` text is always treated as raw text regardless of the scripting flag; `NodeId` values are trusted once valid. Serialization is not byte-identical for malformed input.
+- **Serializer limits:** doctypes emit only `<!DOCTYPE name>`; `noscript` text is always treated as raw text regardless of the scripting flag; legacy `serialize_node` returns an empty string for an unknown handle, while checked serializers reject foreign/unknown handles. Serialization is not byte-identical for malformed input.
 - **No HTML sanitizer contract.** Serializer output is for tree round-tripping and diagnostics; it is not a security boundary for untrusted HTML embedding.
 - **No full conformance claim.** Passing VANTA's own tests and the external tree-construction probe proves only the covered cases.
 
@@ -47,7 +48,7 @@ VANTA targets web standards where they are testable and practical, and records l
 
 - Phase 1 uses unit tests per tokenizer state family, character-reference tables, DOM invariants, tree-builder insertion modes, error recovery, and serializer behavior.
 - Workspace integration tests parse fixtures through the public API, serialize them, and check structural round-trip.
-- Phase 1 development probe: `tools/tree_construction_probe.py <fixture-dir>` runs external WPT tree-construction `.dat` fixtures through `examples/dump_tree` and reports pass/fail/skip counts. It is not part of the normal test suite; fixtures are not vendored. Last result: 1973 total, 1757 passed, 10 failed, 206 fragment skips.
+- Development probe: `tools/tree_construction_probe.py <fixture-dir>` runs external WPT tree-construction `.dat` fixtures through `examples/dump_tree`, enables fragments with `VANTA_FRAGMENT_CONTEXT`, and reports full-document and fragment counts separately. It is not part of the normal test suite; fixtures are not vendored. Last result: 1973 total, 1963 passed, 10 failed, 0 skipped (fragments 206/206).
 - Future conformance runners:
   1. **html5lib-tests** tokenizer and tree-construction `.dat` files, with a harness implementing their JSON tree format and normalized parse-error matching. Report pass/fail/skip counts per file with the suite commit.
   2. **web-platform-tests** HTML parsing, DOM, CSS, and other areas, using a real browser test harness once the browser shell exists. Report exact test/skip counts; never generalize from a subset.
@@ -57,9 +58,10 @@ VANTA targets web standards where they are testable and practical, and records l
 
 ### DOM (Phase 2)
 
-- **Standards:** WHATWG DOM (node hierarchy, mutation algorithms, traversal), WHATWG HTML for `Document`, `Element`, `HTMLElement`, and document metadata, WHATWG Infra for ordered maps/lists/strings, Web IDL for later JS binding signatures.
-- **Approach:** unit tests for mutation algorithms and hierarchy errors; event dispatch ordering tests; adapter tests that parse HTML via Phase 1 and compare tree structure through public DOM APIs. WPT DOM tests require a browser/JS harness and are deferred.
-- **Non-claims:** no full DOM API until implemented; no event-loop timers until Phase 6.
+- **Status:** implemented for the documented Rust API scope in Phase 2.
+- **Standards:** WHATWG DOM (node hierarchy, mutation algorithms, traversal, `DOMTokenList`, events), WHATWG HTML for `Document`, `Element`, `HTMLElement`-style metadata, fragment parsing, and `innerHTML`/`outerHTML`, WHATWG Infra for ordered maps/lists/strings, Web IDL for later JS binding signatures.
+- **Approach:** unit and integration tests for interfaces, traversal order, mutation algorithms and hierarchy/cycle errors, cross-document handle rejection, fragment contexts and `innerHTML`/`outerHTML`, and event dispatch order/cancellation. WPT DOM tests require a browser/JS harness and are deferred.
+- **Non-claims:** no Web IDL/JS bindings, live collections, selectors, shadow DOM, mutation observers, ranges, predefined UI events, or event-loop timers yet.
 
 ### CSS and style (Phases 3–4)
 

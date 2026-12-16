@@ -4,7 +4,7 @@ Status date: 2026-12-16.
 
 ## Current state
 
-Phase 1 is implemented and has **zero external runtime or dev dependencies**. `Cargo.lock` contains only the VANTA workspace crates (`vanta`, `vanta-core`, `vanta-dom`, `vanta-html`). The tokenizer, character-reference table, DOM arena, tree builder, serializer, tests, examples, and benchmark harness (`benches/phase1.rs`, standard `Instant`/`black_box` only) use the Rust standard library only. No service, tool, or third-party crate was added for Phase 1; the WPT probe script is a development-only tool that reads external fixtures and uses Python's standard library.
+Phases 1–2 are implemented and have **zero external runtime or dev dependencies**. `Cargo.lock` contains only the VANTA workspace crates (`vanta`, `vanta-core`, `vanta-dom`, `vanta-html`). The tokenizer, character-reference table, DOM arena, DOM interfaces/events, fragment parser, tree builder, serializer, tests, examples, and benchmark harness (`benches/phase1.rs`, standard `Instant`/`black_box` only) use the Rust standard library only. No service, tool, or third-party crate was added; the WPT probe script is a development-only tool that reads external fixtures and uses Python's standard library.
 
 Nothing in the candidate tables below has been added to the workspace. Each entry is an evaluation input for a later phase, not an installed dependency. Exact versions, checksums, features, and transitive trees must be re-evaluated at adoption time against the policy in this document.
 

@@ -100,8 +100,11 @@ impl TreeBuilder {
             }
             TokenKind::EndTag(tag) => self.in_body_end_tag(tag),
             TokenKind::Eof => {
-                if self.has_template_on_stack() {
+                if self.has_open_template() {
                     return self.mode_in_template(token);
+                }
+                if self.has_template_on_stack() {
+                    return Ok(None);
                 }
                 let unclosed = self.open.iter().any(|id| !self.is_allowed_open_at_eof(*id));
                 if unclosed {
@@ -214,7 +217,7 @@ impl TreeBuilder {
             }
             "form" => {
                 let has_template = self.has_template_on_stack();
-                if self.form.is_some() && !has_template {
+                if self.has_form_pointer() && !has_template {
                     self.report_current(ParseErrorCode::UnexpectedStartTagInBody);
                     return Ok(None);
                 }
@@ -379,6 +382,13 @@ impl TreeBuilder {
                 Ok(None)
             }
             "input" => {
+                if self
+                    .fragment_context
+                    .is_some_and(|id| self.doc.is_element_named(id, Namespace::Html, "select"))
+                {
+                    self.report_current(ParseErrorCode::UnexpectedStartTagInBody);
+                    return Ok(None);
+                }
                 if self.has_in_scope("select", Scope::Default) {
                     self.report_current(ParseErrorCode::UnexpectedStartTagInBody);
                     self.pop_until_html("select");
@@ -457,6 +467,13 @@ impl TreeBuilder {
                 Ok(None)
             }
             "select" => {
+                if self
+                    .fragment_context
+                    .is_some_and(|id| self.doc.is_element_named(id, Namespace::Html, "select"))
+                {
+                    self.report_current(ParseErrorCode::UnexpectedStartTagInBody);
+                    return Ok(None);
+                }
                 if self.has_in_scope("select", Scope::Default) {
                     self.report_current(ParseErrorCode::UnexpectedStartTagInBody);
                     self.pop_until_html("select");
@@ -612,6 +629,11 @@ impl TreeBuilder {
             }
             "form" => {
                 if !self.has_template_on_stack() {
+                    if self.form.is_none() && self.fragment_form {
+                        self.fragment_form = false;
+                        self.report_current(ParseErrorCode::UnexpectedEndTagInBody);
+                        return Ok(None);
+                    }
                     let Some(form) = self.form.take() else {
                         self.report_current(ParseErrorCode::UnexpectedEndTagInBody);
                         return Ok(None);

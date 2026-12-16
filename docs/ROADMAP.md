@@ -16,8 +16,8 @@ VANTA is an independent browser engine written from scratch in Rust. It does not
 | Phase | Name | Status | Notes |
 |---|---|---|---|
 | 0 | Research and architecture | Complete | Architecture, subsystem specifications, ADRs, dependency evaluation, testing, performance, security, roadmap, and Phase 1 plan are written. |
-| 1 | HTML | Complete for the documented scope | HTML tokenizer, tree construction, error recovery, and serializer in `vanta-core`, `vanta-dom`, and `vanta-html`, with zero external dependencies. Fragment parsing and encoding sniffing are deferred. |
-| 2 | DOM | Planned | Full DOM interfaces, mutations, traversal, and event foundation. |
+| 1 | HTML | Complete for the documented scope | HTML tokenizer, tree construction, error recovery, and serializer in `vanta-core`, `vanta-dom`, and `vanta-html`, with zero external dependencies. Fragment parsing was closed in Phase 2; encoding sniffing remains deferred. |
+| 2 | DOM | Complete for the documented scope | Rust-level DOM interfaces, traversal, checked mutations, attributes/class list, document-tagged `NodeId` rejection, event foundation, and HTML fragment parsing with `innerHTML`/`outerHTML`. JS bindings, live collections, selectors, and shadow DOM remain later work. |
 | 3 | CSS | Planned | CSS tokenizer/parser, selectors, cascade, inheritance, computed style. |
 | 4 | Layout | Planned | Box model, block and inline formatting, text measurement, positioning, flexbox, grid, overflow. |
 | 5 | Rendering | Planned | wgpu initialization, display list, text, images, clipping, compositing, dirty regions. |
@@ -121,12 +121,12 @@ JavaScript (Phase 6) and networking (Phase 7) are the main parallel tracks. They
 
 **Explicitly deferred from Phase 1**
 
-- Fragment parsing (`innerHTML`/`outerHTML` contexts and context-element algorithms).
+- Fragment parsing (`innerHTML`/`outerHTML` contexts and context-element algorithms). **Closed in Phase 2** (206/206 fragment WPT probe cases pass).
 - Character-encoding sniffing and decoding from bytes. Phase 1 accepts an already-decoded `&str`.
 - Streaming/incremental parsing of a network byte stream.
 - Script execution. The scripting flag is a parse option that affects `<noscript>` handling only.
-- Full DOM API surfaces (Phase 2). The Phase 1 DOM is an arena and construction API, not a complete web-facing DOM implementation.
-- Full html5lib-tests or WPT conformance claims. A dev-only tree-construction probe measured 1973 cases: 1757 passed, 10 failed, 206 fragment skips; see [KNOWN_GAPS.md](KNOWN_GAPS.md). Full runners are wired in later phases.
+- Full DOM API surfaces (Phase 2). The Phase 1 DOM is an arena and construction API; Phase 2 added Rust-level interfaces, mutations, events foundation, and fragment parsing.
+- Full html5lib-tests or WPT conformance claims. Initially a dev-only tree-construction probe measured 1973 cases: 1757 passed, 10 failed, 206 fragment skips. Phase 2 enabled the fragment cases: 1963 passed, 10 failed, 0 skipped (fragments 206/206); see [KNOWN_GAPS.md](KNOWN_GAPS.md). Full runners are wired in later phases.
 - `<selectedcontent>` experimental select behavior absent from the reviewed live parsing specification.
 
 **Exit criteria:** Workspace builds in debug and release. All unit and integration tests pass. Tokenizer, tree-builder, error-recovery, and serializer behaviors in the Phase 1 plan have tests. Errors are observable. Benchmark method and baseline numbers exist. No external browser engine or runtime dependency exists. Known gaps are listed instead of hidden.
@@ -142,21 +142,24 @@ JavaScript (Phase 6) and networking (Phase 7) are the main parallel tracks. They
 
 ## Phase 2 — DOM
 
-**Status:** Planned.
+**Status:** Complete for the documented scope (2026-12-16). Later browser-facing layers remain planned.
 
 **Goal:** Provide web-facing DOM interfaces and tree mutation semantics on top of the Phase 1 arena, plus the event foundation needed by CSS selectors and JavaScript.
 
 **Prerequisites:** Phase 1.
 
-**Deliverables**
+**Delivered**
 
-- `Document`, `Node`, `Element`, `Text`, `Comment`, `DocumentType`, `DocumentFragment` interfaces with parent/child/sibling traversal and node creation.
-- Mutation operations (`appendChild`, `insertBefore`, `removeChild`, `replaceChild`, `cloneNode`, text content), attribute operations, and live or consistently snapshotted collections as specified.
-- Document metadata: URL, ready state, quirks mode, title, and fragment parsing hooks through `vanta-html`.
-- Event targets, listeners, capture/bubble phases, and basic event dispatch. Timers and the event loop contract are owned jointly with Phase 6.
-- DOM error types mapped to standard exception names for later JavaScript bindings.
+- Rust-level read views `Node`, `Element`, `Text`, `Comment`, `DocumentType`, `DocumentFragment`, and `ProcessingInstructionView`, with parent/child/sibling/element-sibling/ancestor/descendant traversal iterators, node creation, document metadata (URL, ready state, quirks mode, title), and template contents.
+- Checked mutation operations: append, insert before, replace, remove, detach, shallow/deep clone, cross-document import, `DocumentFragment` insertion/replacement, text content, attribute operations, and `ClassList`.
+- Document-tagged 8-byte `NodeId` handles that reject handles from another document (`ForeignNode`) across DOM, serializer, event, fragment, and HTML mutation APIs.
+- HTML fragment parsing with `FragmentContext` and context element rules in `vanta-html`, plus `innerHTML`/`outerHTML` getters/setters, template contents handling, recoverable diagnostics, and atomic failure behavior. All 206 fragment WPT probe cases are enabled and pass.
+- Event foundation: `Event`, `EventInit`, `EventPhase`, listener ids/options (`capture`, `once`, `passive`), capture/target/bubble dispatch order, stopping, cancellation, and removal. No event loop or timers yet.
+- DOM errors mapped to standard DOMException names for later JavaScript bindings.
 
-**Exit criteria:** DOM tree and mutation tests pass, including hierarchy and cycle rejection. Events dispatch in the correct order in tests. HTML parsing builds the same tree through the public DOM API. No JavaScript engine is required.
+**Exit criteria met:** DOM tree and mutation tests pass, including hierarchy, cycle, fragment, and cross-document handle rejection; events dispatch in the correct order; no JavaScript engine is required.
+
+**Deferred beyond Phase 2:** Web IDL/JavaScript bindings, live `NodeList`/`HTMLCollection`, selectors (Phase 3), shadow DOM, custom elements, mutation observers, ranges, `insertAdjacentHTML`, `document.write`, predefined UI events, default actions, retargeting, and event loop/timers.
 
 **Standards:** WHATWG DOM Living Standard, WHATWG HTML document interfaces, WHATWG Infra.
 

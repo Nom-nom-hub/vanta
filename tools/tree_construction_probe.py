@@ -8,10 +8,10 @@ Usage:
 
 The fixture directory must contain the WPT
 `html/syntax/parsing/resources/tree-construction` `.dat` files. The fixtures
-are not vendored in this repository. Fragment tests (`#document-fragment`) are
-counted as skipped because fragment parsing is outside Phase 1 scope. This
-probe is not part of the normal test suite and does not claim full
-conformance; recorded results and known failures are in docs/KNOWN_GAPS.md.
+are not vendored in this repository. Full-document and `#document-fragment`
+cases are counted and reported separately. This probe is not part of the normal
+test suite and does not claim full conformance; recorded results and known
+failures are in docs/KNOWN_GAPS.md.
 """
 import os
 import pathlib
@@ -74,17 +74,25 @@ def main():
         print(f"no .dat fixtures found in {fixture_dir}", file=sys.stderr)
         return 2
 
-    total = skipped = passed = failed = 0
+    totals = {
+        "all": [0, 0, 0],
+        "document": [0, 0, 0],
+        "fragment": [0, 0, 0],
+    }
     failures = []
     for path in files:
         text = path.read_text(encoding="utf-8", errors="surrogateescape")
         for index, test in enumerate(parse_tests(text)):
-            total += 1
-            if test["fragment"] is not None:
-                skipped += 1
-                continue
+            is_fragment = test["fragment"] is not None
+            kind = "fragment" if is_fragment else "document"
+            totals["all"][0] += 1
+            totals[kind][0] += 1
             env = dict(os.environ)
             env["VANTA_SCRIPTING"] = "0" if "script-off" in test["flags"] else "1"
+            if is_fragment:
+                env["VANTA_FRAGMENT_CONTEXT"] = test["fragment"]
+            else:
+                env.pop("VANTA_FRAGMENT_CONTEXT", None)
             result = subprocess.run(
                 [str(BIN)],
                 input=test["data"],
@@ -95,19 +103,36 @@ def main():
             actual = result.stdout.strip("\n")
             expected = test["document"]
             if actual == expected:
-                passed += 1
+                totals["all"][1] += 1
+                totals[kind][1] += 1
             else:
-                failed += 1
+                totals["all"][2] += 1
+                totals[kind][2] += 1
                 failures.append(
-                    (f"{path.name}#{index}", test["data"], expected, actual, test["flags"])
+                    (
+                        kind,
+                        f"{path.name}#{index}",
+                        test["data"],
+                        expected,
+                        actual,
+                        test["flags"],
+                        test["fragment"],
+                    )
                 )
-    print(f"total={total} passed={passed} failed={failed} skipped_fragment={skipped}")
+    print(
+        "total={} passed={} failed={} skipped_fragment=0".format(*totals["all"])
+    )
+    print(
+        "full_document total={} passed={} failed={}".format(*totals["document"])
+    )
+    print("fragment total={} passed={} failed={}".format(*totals["fragment"]))
     print("failures:")
-    for name, data, expected, actual, flags in failures:
-        print(f"  {name} flags={flags} data={data[:120]!r}")
+    for kind, name, data, expected, actual, flags, fragment in failures:
+        context = f" context={fragment!r}" if fragment else ""
+        print(f"  [{kind}] {name} flags={flags}{context} data={data[:120]!r}")
     if verbose:
-        for name, data, expected, actual, flags in failures:
-            print("\n===", name, flags, "===")
+        for kind, name, data, expected, actual, flags, fragment in failures:
+            print("\n===", kind, name, flags, fragment, "===")
             print("DATA:", repr(data[:300]))
             print("EXPECTED:\n" + expected[:1200])
             print("ACTUAL:\n" + actual[:1200])

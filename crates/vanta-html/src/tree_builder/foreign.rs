@@ -270,10 +270,10 @@ impl TreeBuilder {
                             }
                         }
                     }
-                    return Ok(Some(Token {
+                    return self.dispatch_by_mode(Token {
                         kind: TokenKind::StartTag(tag),
                         span: self.current_span,
-                    }));
+                    });
                 }
                 let Some(current) = self.adjusted_current_node() else {
                     return Ok(None);

@@ -2,7 +2,9 @@ use std::env;
 use std::io::{self, Read};
 
 use vanta::dom::{Document, Namespace, NodeData, NodeId};
-use vanta::html::{ParseOptions, parse_document_with_options};
+use vanta::html::{
+    FragmentContext, ParseOptions, parse_document_with_options, parse_fragment_with_options,
+};
 
 fn main() {
     let mut input = String::new();
@@ -14,12 +16,35 @@ fn main() {
         scripting_enabled: scripting,
         ..ParseOptions::default()
     };
-    let result = parse_document_with_options(&input, options);
     let mut output = String::new();
-    for child in result.document.children(result.document.root()) {
-        dump(&result.document, child, 0, &mut output);
+    if let Ok(label) = env::var("VANTA_FRAGMENT_CONTEXT") {
+        let context = fragment_context_from_label(label.trim());
+        let result = parse_fragment_with_options(&input, &context, options);
+        for child in result.document.children(result.fragment) {
+            dump(&result.document, child, 0, &mut output);
+        }
+    } else {
+        let result = parse_document_with_options(&input, options);
+        for child in result.document.children(result.document.root()) {
+            dump(&result.document, child, 0, &mut output);
+        }
     }
     print!("{output}");
+}
+
+fn fragment_context_from_label(label: &str) -> FragmentContext {
+    let mut parts = label.splitn(2, ' ');
+    let first = parts.next().unwrap_or_default();
+    let rest = parts
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match (first, rest) {
+        ("svg", Some(local)) => FragmentContext::new(Namespace::Svg, local),
+        ("math", Some(local)) => FragmentContext::new(Namespace::MathMl, local),
+        ("html", Some(local)) => FragmentContext::html(local),
+        _ => FragmentContext::html(label),
+    }
 }
 
 fn dump(doc: &Document, node: NodeId, depth: usize, out: &mut String) {

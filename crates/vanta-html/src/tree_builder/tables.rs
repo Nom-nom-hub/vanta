@@ -115,7 +115,7 @@ impl TreeBuilder {
                 "form" => {
                     self.report_current(ParseErrorCode::UnexpectedStartTagInTable);
                     let in_template = self.has_template_on_stack();
-                    if self.form.is_some() && !in_template {
+                    if self.has_form_pointer() && !in_template {
                         return Ok(None);
                     }
                     let form = self.insert_html_element(&tag)?;

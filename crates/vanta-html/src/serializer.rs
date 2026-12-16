@@ -1,4 +1,4 @@
-use vanta_dom::{Document, Namespace, NodeData, NodeId};
+use vanta_dom::{Document, DomError, Namespace, NodeData, NodeId};
 
 /// HTML void elements in the HTML namespace.
 const VOID_ELEMENTS: &[&str] = &[
@@ -22,6 +22,35 @@ const RAW_TEXT_ELEMENTS: &[&str] = &[
 #[must_use]
 pub fn serialize_document(document: &Document) -> String {
     serialize_node(document, document.root())
+}
+
+/// Serializes a node and fails when the handle is unknown or belongs to a
+/// different document.
+pub fn serialize_node_checked(document: &Document, node: NodeId) -> Result<String, DomError> {
+    check_node(document, node)?;
+    Ok(serialize_node(document, node))
+}
+
+/// Serializes the children of a node in order and fails when the handle is
+/// unknown or belongs to a different document.
+pub fn serialize_children_checked(document: &Document, node: NodeId) -> Result<String, DomError> {
+    check_node(document, node)?;
+    let mut output = String::new();
+    for child in document.children(node) {
+        output.push_str(&serialize_node(document, child));
+    }
+    Ok(output)
+}
+
+fn check_node(document: &Document, node: NodeId) -> Result<(), DomError> {
+    if document.node(node).is_none() {
+        return Err(if node.document_id() == document.document_id() {
+            DomError::UnknownNode
+        } else {
+            DomError::ForeignNode
+        });
+    }
+    Ok(())
 }
 
 /// Serializes a node and its descendants as HTML.

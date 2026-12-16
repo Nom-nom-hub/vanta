@@ -97,12 +97,13 @@ Use **Option C**.
    - A development-only probe, `tools/tree_construction_probe.py <fixture-dir>`,
      runs the WPT `html/syntax/parsing/resources/tree-construction` `.dat`
      fixtures against `examples/dump_tree`. Fixtures are supplied externally
-     and are not vendored. The latest recorded probe result is 1973 total,
-     1757 passed, 10 failed, 206 fragment tests skipped. Failures: six
-     `scripted_*` cases need JavaScript execution; four `webkit02.dat` cases
-     expect upstream `<selectedcontent>` behavior not present in the reviewed
-     live specification. This is not a full conformance claim and the probe is
-     not part of the normal test suite.
+     and are not vendored. Phase 2 enabled the fragment cases and reports them
+     separately. The latest recorded probe result is 1973 total, 1963 passed,
+     10 failed, 0 fragment tests skipped (full documents 1757/1767; fragments
+     206/206). Failures: six `scripted_*` cases need JavaScript execution;
+     four `webkit02.dat` cases expect upstream `<selectedcontent>` behavior not
+     present in the reviewed live specification. This is not a full
+     conformance claim and the probe is not part of the normal test suite.
    - Full html5lib/html5lib-tests tokenizer or WPT browser runners are not
      claimed in Phase 1. Add them when the DOM and parser surface can support
      the harness, and report actual pass/fail counts with any skips named.

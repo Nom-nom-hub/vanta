@@ -1,8 +1,7 @@
 # VANTA Architecture
 
-Status: Phase 0 baseline updated with Phase 1 implementation status
-(2026-12-16). Phase 1 is implemented for its documented scope; later phases are
-planned.
+Status: updated with Phase 2 implementation status (2026-12-16). Phases 0–2
+are implemented for their documented scopes; later phases are planned.
 
 This document describes the whole browser architecture and clearly separates
 what exists in Phase 1 from what is planned. A subsystem described as
@@ -58,14 +57,14 @@ The ranking resolves design conflicts. Higher items win ties.
 Crates are created only when they contain real code. Planned crates are listed
 in the roadmap but are not represented by empty directories.
 
-### Active in Phase 1
+### Active in Phases 1–2
 
 | Crate | Path | Responsibility | Allowed dependencies |
 | --- | --- | --- | --- |
-| `vanta` | `/` (`src/lib.rs`) | Umbrella facade and integration surface. Re-exports the public Phase 1 API. Holds top-level integration tests and benchmarks. | `vanta-html`, `vanta-dom` |
+| `vanta` | `/` (`src/lib.rs`) | Umbrella facade and integration surface. Re-exports the public API. Holds top-level integration tests and benchmarks. | `vanta-html`, `vanta-dom` |
 | `vanta-core` | `crates/vanta-core` | Shared low-level value types: byte spans and source locations. | Rust standard library |
-| `vanta-dom` | `crates/vanta-dom` | Custom arena-backed document tree: nodes, elements, namespaced attributes, text, comments, doctypes, processing instructions, template fragments, tree mutation, quirks mode. | Rust standard library |
-| `vanta-html` | `crates/vanta-html` | Custom HTML input preprocessing, tokenizer (including processing instructions), full named character reference table, tree builder with error recovery (including templates, framesets, and SVG/MathML foreign content), and iterative HTML serializer. | `vanta-core`, `vanta-dom` |
+| `vanta-dom` | `crates/vanta-dom` | Custom arena-backed document tree: nodes, elements, namespaced attributes, text, comments, doctypes, processing instructions, template fragments, document-tagged `NodeId` handles, read-only DOM views, traversal iterators, checked mutations, attributes/class list, document metadata, quirks mode, and event listener/dispatch foundation. | Rust standard library |
+| `vanta-html` | `crates/vanta-html` | Custom HTML input preprocessing, tokenizer (including processing instructions), full named character reference table, tree builder with error recovery (including templates, framesets, and SVG/MathML foreign content), iterative HTML serializer, fragment parsing with context rules, and `innerHTML`/`outerHTML` integration. | `vanta-core`, `vanta-dom` |
 
 Dependency direction is one-way:
 
@@ -77,7 +76,7 @@ vanta (facade)
 ```
 
 `vanta-dom` and `vanta-core` never depend on `vanta-html` or the facade.
-Phase 1 has **zero third-party crate dependencies**.
+The workspace has **zero third-party crate dependencies**.
 
 ### Planned crates (not yet created)
 
@@ -135,10 +134,16 @@ caller-provided UTF-8 &str
                    error recovery)
   -> vanta-dom arena Document + bounded diagnostics
   -> serializer (Document/NodeId -> HTML String, explicit work stack)
+
+Phase 2 fragment and mutation path:
+  fragment HTML + FragmentContext
+  -> temporary Document (synthetic html root + detached context element)
+  -> detached DocumentFragment + separate fragment diagnostics
+  -> vanta-dom checked import/update of target Document (`innerHTML`/`outerHTML`)
 ```
 
 The caller owns decoding bytes into text. Encoding sniffing and streaming
-network input are not part of Phase 1. The parser never fetches external
+network input are not part of Phases 1–2. The parser never fetches external
 resources, runs scripts, or resolves external entities.
 
 ### Full-browser path (planned)
@@ -191,9 +196,11 @@ review, not assumed here.
 
 ## 7. Memory and startup strategy
 
-- **Arena DOM.** Nodes live in one `Vec` inside `Document`. Links use compact
-  `NodeId` values (`NonZeroU32`) with `Option<NodeId>` niche packing. There is
-  no per-node `Rc`, `RefCell`, or `Box`.
+- **Arena DOM.** Nodes live in one `Vec` inside `Document`. Links use
+  document-tagged `NodeId` values (`NonZeroU64`: owner id plus one-based
+  arena index) with `Option<NodeId>` niche packing. `NodeId` and
+  `Option<NodeId>` are 8 bytes; the owner tag rejects cross-document handles
+  (ADR-0010). There is no per-node `Rc`, `RefCell`, or `Box`.
 - **No intermediate DOM.** The tree builder creates DOM nodes directly. Tokens
   are transient.
 - **Text coalescing.** Adjacent character tokens are appended to one text node
@@ -204,8 +211,8 @@ review, not assumed here.
   reported; it is never hidden.
 - **Bounded node creation.** The parser has a node limit and stops with a
   recorded error if it is reached.
-- **Zero third-party dependencies in Phase 1.** This reduces binary size,
-  startup work, and supply-chain surface.
+- **Zero third-party dependencies.** This reduces binary size, startup work,
+  and supply-chain surface.
 - **Future subsystems:** lazy GPU initialization, on-demand font and image
   decoding, per-origin storage handles, and no global caches created at
   startup. String interning or compression is introduced only with benchmark
@@ -257,7 +264,10 @@ Security is ranked first and is detailed in [SECURITY.md](SECURITY.md) and
 | Pathological nesting or node explosion | Node limit diagnostic; memory benchmarks | Arena storage; explicit node cap; iterative serializer traversal |
 | Tokenizer stall or loop | Tokenizer progress tests; fuzzing | Each state consumes input or changes state; EOF is absorbing |
 | Duplicate attributes or broken tags | Typed diagnostics | First attribute wins; recovery per HTML rules |
-| Invalid DOM mutation | `DomError` returned | Validate parent/reference/cycles before any pointer change |
+| Invalid DOM mutation | `DomError` returned | Validate parent/reference/cycles/document rules before any link change |
+| Foreign or unknown node handle | Document owner-id and bounds checks | Reject with `ForeignNode`/`UnknownNode`; checked HTML APIs report errors |
+| Fragment parse or `innerHTML` failure | Fatal diagnostic / DOM error | Leave target document unchanged; return diagnostics/error |
+| Event dispatch wrong order or cancellation | Event order/cancellation tests | Fixed path traversal and phase loops; passive/cancelable checks |
 | Diagnostics memory growth | Reported dropped-error count | Cap recorded errors; count dropped errors |
 | Input with CRLF/BOM | Preprocessing tests | Normalize before tokenization without corrupting offsets reported for normalized text |
 | Existing-engine or oversized dependency | Dependency review and manifest inspection | ADR and `DEPENDENCIES.md` entry; reject engine crates |
@@ -266,38 +276,46 @@ Security is ranked first and is detailed in [SECURITY.md](SECURITY.md) and
 | GPU driver or surface failure (planned) | Error results from wgpu/winit | Report to browser layer; fall back safely without faking content |
 | Storage corruption (planned) | SQLite integrity checks and migrations | Per-profile database; recover or disable affected feature with diagnostics |
 
-## 11. Phase 1 scope and known limits
+## 11. Phase 1 and Phase 2 scope and known limits
 
 Phase 1 covers HTML tokenization, parsing, DOM construction, error recovery,
-and serialization. Its scope is defined in
-[PHASE1_PLAN.md](PHASE1_PLAN.md), with detailed contracts in
-[specs/01-html.md](specs/01-html.md) and [specs/02-dom.md](specs/02-dom.md).
+and serialization. Phase 2 adds Rust-level DOM interfaces, traversal, checked
+mutations, attributes/class list, document-tagged handles, HTML fragment
+parsing with `innerHTML`/`outerHTML`, and the event dispatch foundation. Scope
+and contracts are in [specs/01-html.md](specs/01-html.md) and
+[specs/02-dom.md](specs/02-dom.md), with ADRs 0010–0013.
 
-Phase 1 verification (2026-12-16): 92 workspace tests pass; the external WPT
-tree-construction probe reports 1973 total, 1757 passed, 10 failed, and 206
-fragment tests skipped. The six scripted failures need JavaScript execution;
-the four upstream `<selectedcontent>` failures are not part of the reviewed
-live specification snapshot. Benchmark baseline numbers are in
-[PERFORMANCE.md](PERFORMANCE.md).
+Verification (2026-12-16): 118 workspace tests pass; the external WPT
+tree-construction probe reports 1973 total, 1963 passed, 10 failed, and 0
+skipped fragment tests. Full-document cases are 1757/1767 and fragment cases
+are 206/206. The six scripted failures need JavaScript execution; the four
+upstream `<selectedcontent>` failures are not part of the reviewed live
+specification snapshot. Benchmark numbers are in [PERFORMANCE.md](PERFORMANCE.md).
 
-Known Phase 1 limits:
+Known limits:
 
 - Input is a caller-decoded UTF-8 `&str`. Byte decoding, encoding sniffing,
   charset handling, and streaming network input are not implemented.
-- Fragment parsing (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, context
-  elements) is not implemented; this accounts for the 206 skipped probe cases.
-- No script execution. The scripting flag only selects `<noscript>` parsing
-  behavior. Scripted WPT cases cannot pass without JavaScript.
+- No script execution or Web IDL bindings. The scripting flag only selects
+  `<noscript>` parsing behavior. Scripted WPT cases cannot pass without
+  JavaScript.
+- DOM interfaces are Rust views plus `Document` mutators, not JavaScript
+  objects. Live collections, selectors, shadow DOM, custom elements, mutation
+  observers, ranges, `insertAdjacentHTML`, and `document.write` are not present.
+- Events are a foundation only: no event loop/timers, predefined UI events,
+  default actions, inline handlers, or shadow-DOM retargeting (`composed` is
+  stored but has no retargeting effect).
 - Processing instructions and folded select parsing follow the WHATWG live
   specification snapshot reviewed on 2026-12-16; other engines/tests may differ
   on experimental features such as `<selectedcontent>`.
-- The DOM is an arena with a Phase 1 mutation API. Full Phase 2 DOM
-  interfaces, live collections, events, and Web IDL bindings are not present.
-  In-range `NodeId`s from another document are not detected (no owner tag).
-- Serialization produces HTML text from a DOM subtree. It is not an HTML
-  sanitizer and guarantees no security property about serialized output.
-  Doctypes serialize name-only, and `noscript` text is serialized raw without a
-  scripting flag.
+- Removed nodes keep their slots and IDs are never reused while the document
+  lives; there is no generational reclamation. Handles from another document
+  are rejected (`ForeignNode`). Legacy `serialize_node` still returns an empty
+  string for unknown handles; checked serializers report errors.
+- Serialization and `innerHTML`/`outerHTML` produce HTML text from a DOM
+  subtree. They are not sanitizers and guarantee no security property about
+  serialized output. Doctypes serialize name-only, and `noscript` text is
+  serialized raw without a scripting flag.
 - CSS, style, layout, rendering, JavaScript, networking, storage, browser UI,
   permissions, CSP, sandboxing, and process isolation are planned phases and
   are not present.

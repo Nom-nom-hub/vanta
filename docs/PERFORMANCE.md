@@ -1,12 +1,14 @@
 # Performance Measurement
 
-Status date: 2026-12-16. This file records measured Phase 1 baseline results.
-No speedup claim is made; this is an initial measurement on one shared cloud
-VM. Numbers must not be extrapolated to other hardware.
+Status date: 2026-12-16. This file records measured baseline results for the
+Phase 2 worktree (document-tagged 8-byte `NodeId`). No speedup claim is made;
+this is a measurement on one shared cloud VM. Numbers must not be extrapolated
+to other hardware.
 
 ## Recorded run
 
-- **Git revision:** `3c22444f61d3a911fcdc1d0109851d02ebed8fc4`
+- **Git revision:** Phase 2 worktree based on `b01299c` (uncommitted changes at
+  run time; `NodeId` packed into `NonZeroU64`)
 - **Date:** 2026-12-16
 - **Compiler:** `rustc 1.100.1 (20ddd0171 2026-11-25)` (cargo 1.100.1)
 - **Build profile:** `cargo bench` (`bench` profile, optimized, derived from
@@ -37,38 +39,47 @@ VM. Numbers must not be extrapolated to other hardware.
 
 ## Measured results
 
+Phase 2 run (document-tagged 8-byte `NodeId`):
+
 | Workload | Bytes | Median ns/op | Mean ns/op | Min ns/op | P95 ns/op | Median MiB/s | Batch |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `parse-tiny` | 33 | 1,387.5 | 1,393.0 | 1,375.1 | 1,434.9 | 22.68 | 8,192 |
-| `parse-simple` | 3,221 | 103,823.3 | 104,566.4 | 103,587.8 | 112,361.8 | 29.59 | 128 |
-| `parse-malformed` | 4,359 | 352,647.5 | 356,847.0 | 351,832.8 | 387,714.4 | 11.79 | 32 |
-| `parse-medium` | 275,001 | 9,326,118.5 | 9,276,947.1 | 8,937,177.5 | 9,619,988.5 | 28.12 | 2 |
-| `serialize-simple` | 3,221 | 8,992.9 | 8,883.9 | 8,460.9 | 9,033.2 | 341.58 | 2,048 |
-| `roundtrip-medium` | 275,001 | 8,616,527.5 | 8,616,289.8 | 8,488,407.5 | 8,759,177.5 | 30.44 | 2 |
+| `parse-tiny` | 33 | 1,606.7 | 1,615.6 | 1,572.3 | 1,734.8 | 19.59 | 8,192 |
+| `parse-simple` | 3,221 | 117,836.4 | 149,588.1 | 108,835.4 | 223,692.2 | 26.07 | 128 |
+| `parse-malformed` | 4,359 | 382,026.3 | 382,784.4 | 379,575.0 | 391,878.2 | 10.88 | 32 |
+| `parse-medium` | 275,001 | 9,549,393.5 | 9,619,762.4 | 9,269,783.0 | 9,995,403.5 | 27.46 | 2 |
+| `serialize-simple` | 3,221 | 10,898.2 | 11,131.3 | 10,485.1 | 13,145.9 | 281.86 | 1,024 |
+| `roundtrip-medium` | 275,001 | 9,951,209.0 | 10,000,400.1 | 9,724,508.0 | 10,357,799.0 | 26.35 | 1 |
+
+For comparison, the Phase 1 baseline (revision `3c22444`, 4-byte
+`NodeId`) recorded `parse-simple` median 103,823.3 ns/op, `parse-medium`
+9,326,118.5 ns/op, and `roundtrip-medium` 8,616,527.5 ns/op. The Phase 2 run
+is slower on those workloads, consistent with larger node links, but this was
+one run on a shared VM with significant noise; it is not a controlled
+before/after optimization measurement and no performance claim is made.
 
 ## Observations and caveats
 
 - **Malformed input is slower per byte** than well-formed input in this corpus
-  (11.79 MiB/s vs 28–30 MiB/s median throughput), consistent with recovery
+  (10.88 MiB/s vs 26–27 MiB/s median throughput), consistent with recovery
   work and 263 diagnostic records; this is an observation from one corpus, not
   a general claim.
-- **Round-trip medium** was slightly faster than `parse-medium` alone in this
-  run. The difference is within the noise spread of a shared VM; do not treat
-  it as an effect of serialization.
 - **Run-to-run noise is significant.** An earlier exploratory run of an
   equivalent tree on the same VM measured `parse-simple` at about 163 µs
-  median versus 104 µs here. Small differences between runs, or between
+  median versus 118 µs here. Small differences between runs, or between
   machine states, are not reliable evidence of a change. Repeated runs are
   required before claiming an optimization.
+- **Node handle size:** `NodeId` grew from 4 to 8 bytes and optional tree
+  links from 4 to 8 bytes to carry a document owner id (ADR-0010). This is a
+  deliberate correctness trade for rejecting cross-document handles.
 - **Scope limits:** parse timings include tokenizer, tree builder, DOM
   allocation, and dropping the result; there is no tokenizer-only benchmark.
   Serialization timings measure string construction; allocation counts, peak
   memory, startup time, and idle CPU are not measured yet. Inputs are
   synthetic and deterministic; real-world corpora and malformed-fuzz corpora
   are later work.
-- **No optimization claim:** this is the first recorded baseline. Any future
-  optimization must be measured against the same harness and corpus, with
-  before/after numbers and noise context, before it is called an improvement.
+- **No optimization claim:** any future optimization must be measured against
+  the same harness and corpus, with before/after numbers and noise context,
+  before it is called an improvement.
 
 ## Reproduce
 

@@ -110,10 +110,13 @@ fn should_enforce_document_and_hierarchy_rules_atomically() {
         document.append_child(child, doctype),
         Err(DomError::DoctypeOutsideDocument)
     );
-    assert_eq!(
-        document.append_child(child, fragment),
-        Err(DomError::InvalidChildKind)
-    );
+    let fragment_child = element(&mut document, "p");
+    document.append_child(fragment, fragment_child).unwrap();
+    document.append_child(child, fragment).unwrap();
+    assert_eq!(document.parent(fragment_child), Some(child));
+    assert_eq!(document.parent(fragment), None);
+    assert_eq!(document.children(fragment).count(), 0);
+    document.remove_child(child, fragment_child).unwrap();
     assert_eq!(
         document.append_child(first, first),
         Err(DomError::HierarchyViolation)

@@ -264,7 +264,7 @@ impl TreeBuilder {
     }
 
     pub(super) fn end_tag_template(&mut self) -> BuildResult<Option<Token>> {
-        if !self.has_template_on_stack() {
+        if !self.has_open_template() {
             self.report_current(ParseErrorCode::UnexpectedEndTagInHead);
             return Ok(None);
         }
@@ -510,6 +510,10 @@ impl TreeBuilder {
                 span: self.current_span,
             }),
             TokenKind::EndTag(tag) if tag.name == "html" => {
+                if self.fragment_context.is_some() {
+                    self.report_current(ParseErrorCode::UnexpectedEndTagInBody);
+                    return Ok(None);
+                }
                 self.mode = InsertionMode::AfterAfterBody;
                 Ok(None)
             }
@@ -621,7 +625,7 @@ impl TreeBuilder {
                 Ok(None)
             }
             TokenKind::Eof => {
-                if !self.has_template_on_stack() {
+                if !self.has_open_template() {
                     return Ok(None);
                 }
                 self.report_current(ParseErrorCode::ExpectedClosingTagButGotEof);

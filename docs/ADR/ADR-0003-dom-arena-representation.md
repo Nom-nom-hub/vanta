@@ -1,6 +1,6 @@
 # ADR-0003: Custom DOM Representation
 
-- **Status:** Accepted (Phase 1)
+- **Status:** Accepted (Phase 1); amended by ADR-0010 (Phase 2 document-tagged `NodeId`)
 - **Date:** 2026-12-16
 - **Deciders:** VANTA engineering
 
@@ -83,8 +83,11 @@ Use **Option C**, with a documented path to revisit generations if needed.
 - `Document` owns `Vec<Node>` and the document metadata (for example, quirks
   mode). All nodes, including the document root itself, the template
   contents fragment, and detached nodes, live in that arena.
-- `NodeId` is a compact non-zero 32-bit index. Public APIs take the owning
-  `Document`, so links are document-local.
+- `NodeId` was a compact non-zero 32-bit index in Phase 1. ADR-0010 amends
+  it to a `NonZeroU64` packing a process-unique document owner id and a
+  one-based arena index, so handles from another document are detected and
+  rejected. `NodeId` and `Option<NodeId>` are 8 bytes. Public APIs still take
+  the owning `Document`.
 - Each `Node` stores index links for `parent`, `first_child`, `last_child`,
   `previous_sibling`, and `next_sibling`. The links implement constant-time
   append, insert-before, remove, and navigation.
@@ -104,9 +107,11 @@ Use **Option C**, with a documented path to revisit generations if needed.
   child of the parent, or a cycle). Parsing must not create a cycle.
 - The representation uses no `Rc`, no `RefCell`, no raw pointers, and no
   `unsafe` code.
-- Phase 1 keeps slots stable for the lifetime of the document and does not
-  reuse removed slots. Generational handles and node reclamation are
+- The document keeps slots stable for the lifetime of the document and does
+  not reuse removed slots. Generational handles and node reclamation are
   follow-up work, adopted only with benchmark evidence.
+- `Document::clone` assigns a new owner id and remaps links; cross-document
+  copy uses `import_node` with fresh handles in the destination document.
 
 ## Consequences
 
@@ -123,9 +128,10 @@ Use **Option C**, with a documented path to revisit generations if needed.
 
 ### Negative
 
-- A `NodeId` is only meaningful with its owning `Document`. Out-of-range
-  foreign IDs return errors or `None`, but an in-range foreign ID cannot be
-  detected from the ID alone because Phase 1 has no owner tag.
+- A `NodeId` is meaningful only with its owning `Document`. Handles from
+  another document are rejected through the owner tag (`ForeignNode` or
+  `None`). The tag doubles handle and link size from 4 to 8 bytes, an
+  accepted correctness trade recorded in ADR-0010 and the benchmark notes.
 - Long-lived documents that remove many nodes keep their slots until the
   document is dropped.
 - Holding a borrowed node while mutating the same `Document` is rejected by
@@ -133,11 +139,12 @@ Use **Option C**, with a documented path to revisit generations if needed.
 
 ### Follow-up
 
-- Phase 2 defines the public DOM interfaces (`Document`, `Element`, `Text`,
-  events, and traversal) on top of the arena through vanta-dom APIs, without
-  exposing raw arena storage.
-- Evaluate an owner/document tag or generational IDs if cross-document handle
-  mistakes or long-lived mutation workloads become a measured problem.
+- Phase 2 implements the public DOM interfaces (`Document`, `Element`,
+  `Text`, events, and traversal) on top of the arena through vanta-dom APIs,
+  without exposing raw arena storage (ADR-0011, ADR-0013).
+- Document owner tags are implemented (ADR-0010). Evaluate generational IDs
+  and slot reclamation only if long-lived mutation workloads need them and
+  benchmark evidence supports the cost.
 - Revisit node-size layout with size assertions and benchmarks; measure
   before changing the representation.
 
@@ -147,7 +154,7 @@ Use **Option C**, with a documented path to revisit generations if needed.
 | --- | --- | --- |
 | Invalid or unknown `NodeId` used with a document | Checked accessors return `None`/`Err`; unit tests | Never index unchecked; tree operations validate parent/reference relationships |
 | Cycle introduced by a move or insert | Unit tests for ancestor insertion | Reject insertion of an ancestor of the target parent |
-| In-range `NodeId` from another document used silently | Code review; caller contract; documented limitation | Document IDs as document-local; all APIs require `&Document`; add owner tag later if measured. Out-of-range IDs return errors or `None` |
+| `NodeId` from another document used with a document | Owner-id comparison in checked accessors and mutations | Reject with `DomError::ForeignNode`/`None` before any arena access; legacy `serialize_node` returns empty for unknown handles |
 | Arena index exceeds 32-bit range | Node-cap tests and `ParseOptions.max_nodes` | Return a typed error; enforce configurable node cap; treat overflow as fatal parse error |
 | Deep tree causes stack overflow during traversal/serialization/drop | Deep-nesting tests | Flat arena drop; iterative traversal and serialization in consumers |
 | Borrow conflicts force poor APIs | Compiler errors during implementation | Keep `Document` mutation methods small and scoped; expose read-only node views |
@@ -156,4 +163,6 @@ Use **Option C**, with a documented path to revisit generations if needed.
 
 - Owner brief: primary objectives 1, 3, 4, 9; custom DOM requirement;
   no-unsafe rule; Phase 1 DOM tree deliverables.
+- ADR-0010 (document-tagged `NodeId`), ADR-0011 (DOM interfaces and
+  mutations), ADR-0013 (events).
 - `docs/ARCHITECTURE.md`, `docs/specs/02-dom.md`, `docs/specs/01-html.md`.

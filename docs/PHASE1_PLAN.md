@@ -1,6 +1,9 @@
 # Phase 1 Implementation Plan — HTML
 
 Status: completed for the documented scope, with deferred items listed at the end.
+This is the historical Phase 1 plan. Phase 2 later closed fragment parsing and
+replaced the Phase 1 `NodeId` mismatch limitation with document-tagged handles
+(ADR-0010); current contracts are in `docs/specs/` and ADRs 0010–0013.
 
 Phase 1 turns an HTML string into a DOM tree, recovers from malformed markup with recorded diagnostics, and serializes the tree back to HTML. It has no dependency on CSS, layout, JavaScript, or networking. The workspace uses the Rust standard library only; there are no external runtime or dev dependencies.
 

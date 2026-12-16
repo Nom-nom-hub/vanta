@@ -82,6 +82,8 @@ pub(crate) struct TreeBuilder {
     pub(crate) stopped: bool,
     pub(crate) pending_tokenizer_mode: Option<TokenizerMode>,
     pub(crate) current_span: ByteSpan,
+    pub(crate) fragment_context: Option<NodeId>,
+    pub(crate) fragment_form: bool,
 }
 
 pub(crate) fn parse(input: &str, options: ParseOptions) -> ParseResult {
@@ -147,7 +149,7 @@ pub(crate) fn parse(input: &str, options: ParseOptions) -> ParseResult {
 }
 
 impl TreeBuilder {
-    fn new(options: ParseOptions) -> Self {
+    pub(crate) fn new(options: ParseOptions) -> Self {
         let capacity = options.max_nodes.saturating_add(1).min(4096);
         Self {
             doc: Document::with_capacity(capacity),
@@ -169,7 +171,41 @@ impl TreeBuilder {
             stopped: false,
             pending_tokenizer_mode: None,
             current_span: ByteSpan::default(),
+            fragment_context: None,
+            fragment_form: false,
         }
+    }
+
+    pub(crate) fn new_fragment(
+        options: ParseOptions,
+        context: &crate::fragment::FragmentContext,
+    ) -> BuildResult<Self> {
+        let mut builder = Self::new(options);
+        builder.doc.set_quirks_mode(context.quirks_mode());
+        builder.fragment_form = context.form_ancestor();
+        let root = builder
+            .doc
+            .create_element(Namespace::Html, "html", Vec::new())
+            .map_err(Self::map_dom)?;
+        builder
+            .doc
+            .append_child(builder.doc.root(), root)
+            .map_err(Self::map_dom)?;
+        let context_node = builder
+            .doc
+            .create_element(
+                context.namespace(),
+                context.local_name().to_string(),
+                context.attributes().to_vec(),
+            )
+            .map_err(Self::map_dom)?;
+        builder.fragment_context = Some(context_node);
+        builder.open.push(root);
+        if context.namespace() == Namespace::Html && context.local_name() == "template" {
+            builder.template_modes.push(InsertionMode::InTemplate);
+        }
+        builder.reset_insertion_mode();
+        Ok(builder)
     }
 
     pub(crate) fn prepare_token(&mut self, token: Token) -> Option<Token> {
@@ -347,8 +383,11 @@ impl TreeBuilder {
     }
 
     pub(crate) fn adjusted_current_node(&self) -> Option<NodeId> {
-        // Phase 1 has no fragment parsing, so the adjusted current node is the
-        // current node.
+        if self.open.len() == 1
+            && let Some(context) = self.fragment_context
+        {
+            return Some(context);
+        }
         self.current_node()
     }
 
@@ -535,7 +574,15 @@ impl TreeBuilder {
     }
 
     pub(crate) fn has_template_on_stack(&self) -> bool {
+        self.has_open_html("template") || !self.template_modes.is_empty()
+    }
+
+    pub(crate) fn has_open_template(&self) -> bool {
         self.has_open_html("template")
+    }
+
+    pub(crate) fn has_form_pointer(&self) -> bool {
+        self.form.is_some() || self.fragment_form
     }
 
     pub(crate) fn is_scope_boundary(&self, id: NodeId, scope: Scope) -> bool {
@@ -712,11 +759,18 @@ impl TreeBuilder {
         }
         let mut last = false;
         let mut index = self.open.len() - 1;
+        // In the fragment case index 0 is replaced by the context element.
         loop {
             if index == 0 {
                 last = true;
             }
-            let node = self.open[index];
+            let node = if index == 0
+                && let Some(context) = self.fragment_context
+            {
+                context
+            } else {
+                self.open[index]
+            };
             self.mode = if (self.is_html(node, "td") || self.is_html(node, "th")) && !last {
                 InsertionMode::InCell
             } else if self.is_html(node, "tr") {

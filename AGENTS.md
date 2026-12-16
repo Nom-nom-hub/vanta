@@ -65,15 +65,15 @@ not merge.
 
 ## 3. Workspace map
 
-Active crates (Phase 1):
+Active crates (Phases 1–2):
 
 | Path | Responsibility |
 | --- | --- |
 | `Cargo.toml` (root) | Workspace definition and the small `vanta` facade crate |
 | `src/` | Facade re-exports for the active crates; no engine logic |
 | `crates/vanta-core/` | Shared low-level types: byte spans, source locations |
-| `crates/vanta-dom/` | Arena-backed document tree: nodes, elements, namespaced attributes, text, comments, doctypes, processing instructions, template contents |
-| `crates/vanta-html/` | HTML input handling, tokenizer, character references, tree builder, serializer, diagnostics |
+| `crates/vanta-dom/` | Arena-backed document tree, document-tagged `NodeId` handles, DOM interface views, traversal, checked mutations, attributes/class list, events foundation |
+| `crates/vanta-html/` | HTML input handling, tokenizer, character references, tree builder, fragment parsing/`innerHTML`/`outerHTML`, serializer, diagnostics |
 | `tests/` | Top-level integration tests and fixtures that use the public facade/APIs |
 | `benches/` | Reproducible benchmark harnesses (`phase1` benchmark) |
 | `examples/` | `parse_html` and `dump_tree` runnable diagnostics tools |
@@ -89,10 +89,12 @@ in `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`. Do **not** create empty crates
 or placeholder modules for them. Create a crate only when it contains real,
 tested code and its interfaces are specified.
 
-Current scope reminder: Phase 1 is the HTML subsystem and its minimal DOM
-foundation. It is implemented for the documented scope, with known gaps listed
-in `docs/KNOWN_GAPS.md`. CSS, layout, rendering, JavaScript, networking,
-storage, and browser UI are planned work, not present functionality.
+Current scope reminder: Phases 1–2 are the HTML subsystem and the Rust-level
+DOM layer (interfaces, mutations, traversal, events foundation, fragment
+parsing/`innerHTML`/`outerHTML`), implemented for the documented scope with
+known gaps listed in `docs/KNOWN_GAPS.md`. Web IDL/JavaScript bindings, live
+collections, selectors, CSS/layout, rendering, networking, storage, and browser
+UI are planned work, not present functionality.
 
 ## 4. Ownership and coordination
 

@@ -1,6 +1,6 @@
 # Subsystem specification: HTML (`vanta-html`)
 
-Status: **implemented for the Phase 1 scope** (reviewed 2026-12-16).
+Status: **Phase 1 implemented; Phase 2 adds fragment parsing and `innerHTML`/`outerHTML`** (reviewed 2026-12-16).
 Owner: `vanta-html`.
 Depends on: `vanta-core` (spans and locations), `vanta-dom` (document tree).
 Standard: WHATWG HTML Living Standard, parsing and serialization sections, as
@@ -14,17 +14,18 @@ conformance is not claimed; see section 11 and
 
 `vanta-html` turns HTML text into a `vanta_dom::Document` using a custom
 tokenizer and tree builder. It recovers from malformed markup according to
-HTML parsing rules, records diagnostics, and serializes DOM subtrees back to
-HTML text. It owns input preprocessing, tokenization, character reference
-resolution, tree construction, insertion modes, active formatting elements,
-and serialization.
+HTML parsing rules, records diagnostics, serializes DOM subtrees back to HTML
+text, and parses HTML fragments with context element rules. It owns input
+preprocessing, tokenization, character reference resolution, tree
+construction, insertion modes, active formatting elements, serialization, and
+the `innerHTML`/`outerHTML`/fragment API boundary.
 
 It does not own the DOM data structure, CSS, layout, rendering, script
 execution, network loading, or encoding sniffing.
 
 ## 2. Scope and non-goals
 
-In scope (Phase 1):
+In scope (Phase 1 plus Phase 2 fragment work):
 
 - Input preprocessing: BOM removal, CRLF/CR to LF normalization.
 - HTML tokenizer: data, tag, attribute, comment, DOCTYPE, processing
@@ -39,11 +40,15 @@ In scope (Phase 1):
   namespaces.
 - Typed parse diagnostics with byte spans and bounded storage.
 - HTML serialization of a document, node, or serialization-ready subtree.
+- Phase 2: HTML fragment parsing with `FragmentContext`, context element
+  tokenizer state/insertion-mode reset/form/quirks/foreign rules, and
+  `innerHTML`/`outerHTML` getters and setters with template contents.
 
-Non-goals (Phase 1):
+Non-goals:
 
 - Byte decoding, encoding sniffing, or charset selection. Input is UTF-8 `&str`.
-- Fragment parsing for `innerHTML`/`outerHTML` and context elements.
+- `insertAdjacentHTML`, `document.write`, script-driven parsing, or adoption
+  of nodes across documents/windows.
 - Executing scripts, loading subresources, resolving external entities, or
   applying CSP.
 - A streaming pull parser integrated with the network layer.
@@ -57,30 +62,59 @@ Inputs:
 
 - A UTF-8 string slice `&str`.
 - `ParseOptions` for parse bounds and the scripting flag.
-- A `&Document` and `NodeId` for serialization.
+- A `&Document` and `NodeId` for serialization, fragment contexts, and HTML
+  mutation.
+- `FragmentContext` for fragment parsing.
 
 Outputs:
 
 - `ParseResult` containing the `Document`, recorded `ParseError` values, and
   the count of diagnostics dropped after the cap.
+- `FragmentParseResult` containing a temporary `Document`, a detached
+  `DocumentFragment` node, diagnostics, and dropped count.
+- `MutationDiagnostics` (recoverable errors) or `HtmlMutationError` on setter
+  failure.
 - Serialized HTML as `String`.
 
-Public API contract (Phase 1):
+Public API contract (Phase 1 plus Phase 2 additions):
 
 ```rust
 pub fn parse_document(input: &str) -> ParseResult;
 pub fn parse_document_with_options(input: &str, options: ParseOptions) -> ParseResult;
 pub fn serialize_document(document: &Document) -> String;
 pub fn serialize_node(document: &Document, node: NodeId) -> String;
+pub fn serialize_node_checked(document: &Document, node: NodeId) -> Result<String, DomError>;
+pub fn serialize_children_checked(document: &Document, node: NodeId) -> Result<String, DomError>;
+pub fn parse_fragment(input: &str, context: &FragmentContext) -> FragmentParseResult;
+pub fn parse_fragment_with_options(input: &str, context: &FragmentContext, options: ParseOptions) -> FragmentParseResult;
+pub fn inner_html(document: &Document, element: NodeId) -> Result<String, DomError>;
+pub fn outer_html(document: &Document, element: NodeId) -> Result<String, DomError>;
+pub fn set_inner_html(document: &mut Document, element: NodeId, html: &str, options: ParseOptions) -> Result<MutationDiagnostics, HtmlMutationError>;
+pub fn set_outer_html(document: &mut Document, element: NodeId, html: &str, options: ParseOptions) -> Result<MutationDiagnostics, HtmlMutationError>;
 ```
 
-- `parse_document` uses `ParseOptions::default()`.
-- `parse_document_with_options` applies explicit bounds and flags.
+- `parse_document` uses `ParseOptions::default()`;
+  `parse_document_with_options` applies explicit bounds and flags.
 - `serialize_document` serializes the document's children (doctype and
   document element) in tree order.
 - `serialize_node` serializes the given node and its descendants. Serializing
-  a document node is equivalent to `serialize_document`. An unknown `NodeId`
-  returns an empty string; valid callers pass an ID from the same document.
+  a document node is equivalent to `serialize_document`. For legacy
+  compatibility an unknown `NodeId` returns an empty string.
+- `serialize_node_checked` and `serialize_children_checked` reject unknown or
+  foreign handles with `DomError::UnknownNode`/`DomError::ForeignNode`.
+- Fragment parsing returns a temporary document and a detached
+  `DocumentFragment` holding the synthetic root's children. Callers import
+  nodes into a target document through `vanta-dom`; the HTML setters do this
+  atomically.
+- `inner_html`/`outer_html` validate the element handle and return `Result`.
+  `innerHTML` on an HTML `<template>` reads/writes its template contents
+  fragment. `set_inner_html` and `set_outer_html` return recoverable parse
+  diagnostics; fatal parse errors return `HtmlMutationError::ParseFailure`
+  and DOM errors return `HtmlMutationError::Dom`. Failed setters leave the
+  target document unchanged. `set_outer_html` rejects a detached node or a
+  document-element target with `NoModificationAllowed`.
+- `HtmlDocumentExt` exposes the same four operations as methods on
+  `Document`.
 
 `ParseOptions` controls at least:
 
@@ -110,6 +144,17 @@ diagnostics. Internal state names and temporary buffers are not public API.
    tokenizer mode (`RCDATA`, `RAWTEXT`, script data, `PLAINTEXT`).
 4. **Return.** Return the document with diagnostics. On a node-limit failure,
    stop and return the partial document with a fatal diagnostic.
+5. **Fragment path (Phase 2).** Preprocess and tokenize with the tokenizer
+   state selected by `FragmentContext`. Build in a temporary `Document` with
+   a synthetic `html` root and a detached clone of the context element; the
+   builder uses the context for reset insertion mode, foreign/integration
+   rules, form pointer, and quirks mode. Move the synthetic root's children
+   into a detached `DocumentFragment` and return it with diagnostics.
+6. **`innerHTML`/`outerHTML` (Phase 2).** Parse into a temporary document,
+   reject fatal parses, import descendants into a staging fragment owned by
+   the target document, then replace the target's children or node. Get
+   operations use checked serialization (children for `innerHTML`, the node for
+   `outerHTML`).
 
 ### 4.1 Tokenizer states
 
@@ -256,7 +301,8 @@ equivalent DOM for well-formed input; tests assert this on fixtures.
   character tokens inserted in the same location coalesce into one text node.
 - Duplicate attributes are not present on an element created by the parser.
 - Serialization never borrows mutable DOM state and never panics on a valid
-  `Document` and an existing `NodeId`. Unknown IDs return an empty string.
+  `Document` and an existing `NodeId`. Legacy `serialize_node` returns an
+  empty string for an unknown ID; checked variants return an error.
 - Parsing is deterministic: the same normalized input and options yield the
   same tree, diagnostics, and dropped count.
 
@@ -293,14 +339,18 @@ equivalent DOM for well-formed input; tests assert this on fixtures.
   are handled by the tokenizer/tree builder rules.
 - Diagnostics may include byte spans and structural details; they must not
   include secrets because the parser receives only page content.
-- Serialized output is not safe to inject into another HTML context without
-  additional escaping. This is a documented non-goal.
+- Serialized output and `innerHTML`/`outerHTML` output are not sanitized.
+  Callers must not inject them into another HTML context without additional
+  escaping; this is a documented non-goal.
+- Fragment parsing and `innerHTML`/`outerHTML` reject foreign/unknown handles
+  through document-tagged `NodeId` checks and use a temporary document before
+  importing nodes.
 
 ## 9. Dependencies
 
 - `vanta-core`: `ByteSpan` and source location helpers for diagnostics.
-- `vanta-dom`: document arena and mutation API.
-- No third-party crates in Phase 1.
+- `vanta-dom`: document arena, DOM interfaces, mutation API, and events.
+- No third-party crates.
 
 ## 10. Test strategy
 
@@ -310,17 +360,20 @@ equivalent DOM for well-formed input; tests assert this on fixtures.
   and DOM layout invariants.
 - **Integration tests:** `tests/dom.rs`, `tests/tokenizer.rs`,
   `tests/tree_construction.rs`, `tests/error_recovery.rs`,
-  `tests/serializer.rs`, and `tests/fixtures.rs` cover full document
-  parse-to-DOM checks, malformed-input recovery fixtures, option limits (error
-  cap, node cap, scripting flag), foreign content, processing instructions,
-  serializer escaping/void elements/deep nesting, and invariant checks on
-  produced documents.
+  `tests/serializer.rs`, `tests/fixtures.rs`, and `tests/fragments.rs` cover
+  full document parse-to-DOM checks, malformed-input recovery fixtures, option
+  limits (error cap, node cap, scripting flag), foreign content, processing
+  instructions, serializer escaping/void elements/deep nesting, fragment
+  context rules, `innerHTML`/`outerHTML` diagnostics/atomicity, and invariant
+  checks on produced documents.
 - **Conformance:** `tools/tree_construction_probe.py <fixture-dir>` runs the
   WPT `html/syntax/parsing/resources/tree-construction` `.dat` fixtures
-  against `examples/dump_tree`. Latest measured result: 1973 total, 1757
-  passed, 10 failed, 206 fragment tests skipped. Six failures need script
-  execution; four are upstream `<selectedcontent>` cases not present in the
-  reviewed live specification. See [KNOWN_GAPS.md](../KNOWN_GAPS.md).
+  against `examples/dump_tree`, with fragment cases enabled via
+  `VANTA_FRAGMENT_CONTEXT` and reported separately. Latest measured result:
+  1973 total, 1963 passed, 10 failed, 0 fragment skipped; full-document 1757/
+  1767 and fragments 206/206. Six failures need script execution; four are
+  upstream `<selectedcontent>` cases not present in the reviewed live
+  specification. See [KNOWN_GAPS.md](../KNOWN_GAPS.md).
 - **Fuzzing:** not yet implemented; planned for later phases.
 - **Security checks:** hostile nesting, duplicate attributes, diagnostics
   truncation, malformed input corpora.
@@ -337,14 +390,17 @@ reported from real runs, not estimated.
 - **Phase 1 (implemented for this scope):** tokenizer, character references,
   tree builder, error recovery, processing instructions, foreign content,
   and serializer are implemented and covered by unit and workspace integration
-  tests. The workspace builds and tests pass.
-- Known limits: `&str` input only; no encoding sniffing; no fragment parsing;
-  no script execution; no streaming parser; no full conformance claim; token
-  and diagnostic spans refer to normalized input, not original byte offsets
-  when normalization changes length. Six scripted and four
-  `<selectedcontent>` WPT tree-construction fixture cases fail; 206 fragment
-  fixture cases are skipped. Full details are in
-  [KNOWN_GAPS.md](../KNOWN_GAPS.md).
+  tests.
+- **Phase 2 additions (implemented):** fragment parsing with context element
+  rules, `innerHTML`/`outerHTML` getters and setters with template contents,
+  checked serialization helpers, and all 206 fragment WPT probe cases enabled
+  and passing.
+- Known limits: `&str` input only; no encoding sniffing; no script execution;
+  no streaming parser; no `insertAdjacentHTML`/`document.write`; no full
+  conformance claim; token and diagnostic spans refer to normalized input, not
+  original byte offsets when normalization changes length. Six scripted and
+  four `<selectedcontent>` WPT tree-construction fixture cases fail. Full
+  details are in [KNOWN_GAPS.md](../KNOWN_GAPS.md).
 
 ## 12. Failure modes
 
@@ -357,5 +413,6 @@ reported from real runs, not estimated.
 | Misplaced table content | Foster-parenting tests | Foster parent text/elements; record parse error |
 | Deep or huge input | Node limit and diagnostics cap | Stop with fatal diagnostic or count dropped errors; bounded memory |
 | Unexpected parser state | Debug assertions and fuzz tests | No panic on valid `&str`; fix state handling in code |
-| Serializer called with an invalid or foreign `NodeId` | Callers must pass valid IDs from the same `Document` | An unknown ID returns an empty string; in-range IDs from another document cannot be detected because `NodeId` carries no owner tag |
+| Serializer or HTML API called with an invalid or foreign `NodeId` | Owner-tag/bounds checks in checked APIs | `ForeignNode`/`UnknownNode` error; legacy `serialize_node` returns an empty string for unknown IDs |
+| `innerHTML`/`outerHTML` setter parse failure | Fragment parse completeness check | Recoverable errors returned in diagnostics; fatal errors return `ParseFailure` and leave DOM unchanged |
 | Tokenizer switched to wrong text mode | Integration tests | Tree builder drives mode exclusively; text-mode exit restores data state |

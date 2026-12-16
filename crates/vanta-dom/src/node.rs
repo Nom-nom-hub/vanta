@@ -1,42 +1,62 @@
 use std::fmt;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 
 /// A compact handle to a node owned by a [`crate::Document`].
 ///
-/// The handle is a one-based index into the document arena. `Option<NodeId>`
-/// has the same size as `u32` because the inner value is non-zero.
-///
-/// Handles are valid only with the document that created them. Passing a
-/// handle from another document is a caller contract violation; callers must
-/// validate handles before sharing them across documents.
+/// The handle packs a document owner id and a one-based index into the
+/// document arena. `Option<NodeId>` has the same size as `NodeId` because the
+/// packed value is non-zero. A handle from another document is detected and
+/// rejected; it can never silently address a node in a different document.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NodeId(NonZeroU32);
+pub struct NodeId(NonZeroU64);
 
 impl NodeId {
-    /// The root document node is always at index 0 (raw value 1).
-    pub(crate) const ROOT: Self = Self(NonZeroU32::MIN);
-
-    pub(crate) fn from_index(index: usize) -> Option<Self> {
-        let raw = index.checked_add(1)?;
-        let raw = u32::try_from(raw).ok()?;
-        NonZeroU32::new(raw).map(Self)
+    pub(crate) fn new(document_id: NonZeroU32, index: usize) -> Option<Self> {
+        let one_based = u32::try_from(index.checked_add(1)?).ok()?;
+        let raw = (u64::from(document_id.get()) << 32) | u64::from(one_based);
+        NonZeroU64::new(raw).map(Self)
     }
 
     pub(crate) fn index(self) -> usize {
-        // The inner value is non-zero, so the subtraction cannot underflow.
-        self.0.get() as usize - 1
+        // The low 32 bits are always non-zero, so the subtraction cannot
+        // underflow.
+        (self.0.get() as u32) as usize - 1
     }
 
-    /// Returns the one-based raw handle value.
+    pub(crate) fn belongs_to(self, document_id: NonZeroU32) -> bool {
+        self.document_id() == document_id.get()
+    }
+
+    /// Returns the raw packed handle value: document id in the high 32 bits
+    /// and the one-based arena index in the low 32 bits.
     #[must_use]
-    pub fn raw(self) -> u32 {
+    pub fn raw(self) -> u64 {
         self.0.get()
+    }
+
+    /// Returns the id of the document that created this handle.
+    #[must_use]
+    pub fn document_id(self) -> u32 {
+        (self.0.get() >> 32) as u32
+    }
+
+    /// Returns the one-based arena index part of this handle. The index is
+    /// meaningful only together with the owning document.
+    #[must_use]
+    pub fn index_part(self) -> u32 {
+        self.0.get() as u32
     }
 }
 
 impl fmt::Debug for NodeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "NodeId({})", self.0.get())
+        write!(
+            f,
+            "NodeId({}@{}:{})",
+            self.raw(),
+            self.document_id(),
+            self.index_part()
+        )
     }
 }
 
@@ -161,6 +181,10 @@ impl Attribute {
     pub fn value(&self) -> &str {
         &self.value
     }
+
+    pub(crate) fn set_value(&mut self, value: impl Into<String>) {
+        self.value = value.into();
+    }
 }
 
 /// A doctype node's data.
@@ -233,6 +257,10 @@ impl ProcessingInstruction {
     pub fn data(&self) -> &str {
         &self.data
     }
+
+    pub(crate) fn set_data(&mut self, data: impl Into<String>) {
+        self.data = data.into();
+    }
 }
 
 /// The document's quirks mode, determined by the doctype.
@@ -280,14 +308,16 @@ impl ElementData {
     pub fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()
-            .find(|attr| attr.name == name)
+            .find(|attr| attr.prefix.is_none() && attr.namespace.is_none() && attr.name == name)
             .map(|attr| attr.value.as_str())
     }
 
     /// Returns true when an attribute with an exact name match exists.
     #[must_use]
     pub fn has_attribute(&self, name: &str) -> bool {
-        self.attributes.iter().any(|attr| attr.name == name)
+        self.attributes
+            .iter()
+            .any(|attr| attr.prefix.is_none() && attr.namespace.is_none() && attr.name == name)
     }
 
     /// Returns the template contents fragment for an HTML template element.
@@ -302,7 +332,7 @@ impl ElementData {
 pub enum NodeData {
     /// The root document node.
     Document,
-    /// A document fragment. Used for template contents.
+    /// A document fragment. Used for template contents and fragment parsing.
     DocumentFragment,
     /// A doctype node.
     Doctype(Doctype),
@@ -316,9 +346,10 @@ pub enum NodeData {
     ProcessingInstruction(ProcessingInstruction),
 }
 
-/// A DOM node stored in the document arena.
+/// Internal arena record. This is not the public script-facing `Node`
+/// interface; see [`crate::Node`].
 #[derive(Debug, Clone)]
-pub struct Node {
+pub(crate) struct NodeRecord {
     pub(crate) parent: Option<NodeId>,
     pub(crate) first_child: Option<NodeId>,
     pub(crate) last_child: Option<NodeId>,
@@ -327,7 +358,7 @@ pub struct Node {
     pub(crate) data: NodeData,
 }
 
-impl Node {
+impl NodeRecord {
     pub(crate) fn new(data: NodeData) -> Self {
         Self {
             parent: None,
@@ -337,41 +368,5 @@ impl Node {
             next_sibling: None,
             data,
         }
-    }
-
-    /// Returns the node payload.
-    #[must_use]
-    pub fn data(&self) -> &NodeData {
-        &self.data
-    }
-
-    /// Returns the parent node, if any.
-    #[must_use]
-    pub fn parent(&self) -> Option<NodeId> {
-        self.parent
-    }
-
-    /// Returns the first child, if any.
-    #[must_use]
-    pub fn first_child(&self) -> Option<NodeId> {
-        self.first_child
-    }
-
-    /// Returns the last child, if any.
-    #[must_use]
-    pub fn last_child(&self) -> Option<NodeId> {
-        self.last_child
-    }
-
-    /// Returns the previous sibling, if any.
-    #[must_use]
-    pub fn previous_sibling(&self) -> Option<NodeId> {
-        self.previous_sibling
-    }
-
-    /// Returns the next sibling, if any.
-    #[must_use]
-    pub fn next_sibling(&self) -> Option<NodeId> {
-        self.next_sibling
     }
 }

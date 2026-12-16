@@ -1,8 +1,8 @@
 # VANTA Security Threat Model
 
-Status: Phase 0 threat model, updated for the Phase 1 HTML subsystem
-(reviewed 2026-12-16).
-Scope: the whole browser architecture, with concrete Phase 1 controls. Later
+Status: Phase 0 threat model, updated for the Phase 1–2 HTML and DOM
+subsystems (reviewed 2026-12-16).
+Scope: the whole browser architecture, with concrete Phase 1–2 controls. Later
 phases add controls as their code lands; this document is updated with every
 trust-boundary change.
 
@@ -134,13 +134,15 @@ documented in the HTML specification and README.
 - Insertion and move operations go through DOM methods that reject cycles,
   wrong parents, and invalid node ids. The parser cannot reach private arena
   fields.
-- `NodeId` is compact and checked. Creation returns a typed error at capacity;
-  no unchecked `u32` cast may wrap.
+- `NodeId` is checked: its document owner id and index are validated before
+  arena access. Creation returns a typed error at capacity; no unchecked
+  `u32` cast may wrap.
 
 ### 6.4 Serialization and XSS / mXSS
 
 Serialization is a security-sensitive operation because browser APIs such as
-`innerHTML` (later) return serialized markup that is parsed again.
+`innerHTML` and `outerHTML` (Phase 2) return serialized markup that is parsed
+again.
 
 - Follow the HTML fragment serialization algorithm: escape `&`, U+00A0, `<`,
   and `>` in normal text nodes; do not escape inside raw-text parents
@@ -162,6 +164,10 @@ Serialization is a security-sensitive operation because browser APIs such as
 - Serialization does not sanitize. It is an encoder, not a security filter.
   Sanitization APIs, if ever added, must be designed separately and must not be
   confused with serialization.
+- `innerHTML`/`outerHTML` setters parse into a temporary document, return
+  recoverable diagnostics, reject foreign/unknown handles, and leave the
+  target document unchanged on fatal parse or DOM failure. They are not a
+  sanitizer and do not execute scripts.
 
 ### 6.5 DOM invariants
 
@@ -169,9 +175,9 @@ Serialization is a security-sensitive operation because browser APIs such as
   checked `append_child`, `insert_before`, and `remove_child`.
 - Moving an existing node detaches it first. Inserting an ancestor into its own
   descendant is rejected.
-- Out-of-range `NodeId`s are rejected. An in-range `NodeId` from another
-  document cannot be detected because Phase 1 has no owner tag in `NodeId`;
-  callers must pass IDs from the owning `Document`.
+- `NodeId` packs a document owner id and a one-based arena index (`NonZeroU64`).
+  Out-of-range handles and handles from another document are rejected with
+  `UnknownNode`/`ForeignNode` or `None` before any arena access (ADR-0010).
 - Text data belongs to `Text` nodes; attributes belong to element data;
   processing-instruction target/data belong to the PI node. No parser state
   points into input memory after parsing ends.
@@ -210,8 +216,8 @@ Serialization is a security-sensitive operation because browser APIs such as
 
 ## 8. Dependency and supply-chain security
 
-- Phase 1 uses only the Rust standard library and first-party crates. There are
-  no third-party dependencies to audit yet.
+- The workspace uses only the Rust standard library and first-party crates.
+  There are no third-party dependencies to audit yet.
 - New dependencies are recorded in `docs/DEPENDENCIES.md` with purpose,
   alternatives, licence, maintenance health, `unsafe` usage, and feature flags.
   Prefer minimal-feature builds and disable default features when safe.
@@ -241,18 +247,19 @@ address is invented here.
   isolation exists yet. Those controls are planned and are not claimed.
 - HTML parsing handles documents, not yet byte-stream encoding detection or
   character-encoding conversion. The network layer must own that policy.
-- Script execution and `innerHTML` do not exist yet, so mXSS and CSP behavior
-  are designed for but not exercised end to end. The serializer follows the
-  spec algorithm and is tested on escaping and round trips.
+- Script execution does not exist yet, so mXSS and CSP behavior are designed
+  for but not exercised end to end with live scripts. `innerHTML`/`outerHTML`
+  and the serializer follow the spec algorithm and are tested on escaping,
+  round trips, diagnostics, and failed-set atomicity.
 - The node cap prevents memory explosion but has not been calibrated against
   real sites; it must be revisable through options without weakening safety.
 - No fuzzing harness or sanitizer run is active yet; target-based fuzzing is
   planned in `docs/TESTING.md`. The external WPT tree-construction probe
-  passes 1757 of 1973 cases; 206 fragment tests are skipped (no fragment
-  parsing) and 10 known failures remain (six need script execution; four
-  expect `<selectedcontent>` behavior absent from the reviewed live spec). No
-  script execution, network access, or sanitizer exists, so end-to-end XSS,
-  CSP, and mXSS behavior is not exercised yet.
+  passes 1963 of 1973 cases, including all 206 fragment cases; 10 known
+  failures remain (six need script execution; four expect `<selectedcontent>`
+  behavior absent from the reviewed live spec). No script execution, network
+  access, or sanitizer exists, so end-to-end XSS, CSP, and mXSS behavior is not
+  exercised yet.
 - Third-party dependency review is a future gate, not a completed audit.
 - OS sandbox design depends on the target platforms selected in a later ADR.
 

@@ -1,14 +1,16 @@
 #![forbid(unsafe_code)]
-//! VANTA's custom HTML parser and serializer.
+//! VANTA's custom HTML parser, serializer, and fragment parsing hooks.
 //!
-//! Phase 1 implements a WHATWG-aligned tokenizer, tree builder, error
-//! recovery, and HTML serializer over an arena DOM. Input is already-decoded
-//! UTF-8 text; encoding sniffing and fragment parsing for `innerHTML` are
-//! outside Phase 1.
+//! The crate implements a WHATWG-aligned tokenizer, tree builder, error
+//! recovery, HTML serializer, HTML fragment parsing with context element
+//! rules, and `innerHTML`/`outerHTML` operations over the arena DOM. Input is
+//! already-decoded UTF-8 text; encoding sniffing is outside this phase.
 
 mod char_ref;
 mod entities;
 mod errors;
+mod fragment;
+mod html_mutation;
 mod input;
 mod quirks;
 mod serializer;
@@ -17,7 +19,16 @@ mod tokenizer;
 mod tree_builder;
 
 pub use errors::{ParseError, ParseErrorCode, ParseOptions, ParseResult};
-pub use serializer::{serialize_document, serialize_node};
+pub use fragment::{
+    FragmentContext, FragmentParseResult, parse_fragment, parse_fragment_with_options,
+};
+pub use html_mutation::{
+    HtmlDocumentExt, HtmlMutationError, MutationDiagnostics, inner_html, outer_html,
+    set_inner_html, set_outer_html,
+};
+pub use serializer::{
+    serialize_children_checked, serialize_document, serialize_node, serialize_node_checked,
+};
 pub use token::{
     DoctypeToken, ProcessingInstructionToken, TagToken, Token, TokenKind, TokenizerMode,
 };
