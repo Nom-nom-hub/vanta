@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VANTA — a browser engine written from scratch</title>
+<meta name="description" content="VANTA is a free, open-source, lightweight browser engine written in Rust from scratch. No Chromium, no WebKit, no borrowed engine.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <a class="mark" href="#top" aria-label="VANTA home">
+    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><path d="M2 3 L11 19 L20 3" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="miter"/></svg>
+    <span>VANTA</span>
+  </a>
+  <nav aria-label="Main">
+    <a href="#why">Why</a>
+    <a href="#built">What is built</a>
+    <a href="#roadmap">Roadmap</a>
+    <a href="#numbers">Numbers</a>
+    <a class="git" href="https://github.com/Nom-nom-hub/vanta">GitHub</a>
+  </nav>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <p class="kicker">A browser engine, written from scratch</p>
+    <h1>Every browser<br>you use is built<br>on someone else's<br><span class="accent">old engine.</span></h1>
+    <p class="lede">VANTA is a new one. A small, fast, safe browser engine in Rust. Own HTML parser. Own page model. Own CSS, layout, drawing and scripting. Free and open source under the MIT licence.</p>
+    <div class="actions">
+      <a class="btn solid" href="https://github.com/Nom-nom-hub/vanta">Read the code</a>
+      <a class="btn ghost" href="#roadmap">See where it stands</a>
+    </div>
+    <p class="status">Status: the HTML parser and page model work. There is no window yet. We say so plainly.</p>
+  </section>
+
+  <section id="why" class="band">
+    <h2>Why build another browser</h2>
+    <p class="big">One engine family runs almost every page you open. It is fast and it works. It is also huge, and every browser that wraps it carries all of it.</p>
+    <div class="grid3">
+      <article>
+        <h3>Light</h3>
+        <p>Low memory use is a design rule, not a wish. Every structure is chosen with its byte cost written down, and every claim gets measured.</p>
+      </article>
+      <article>
+        <h3>Fast</h3>
+        <p>Fast start, fast parsing, fast style and layout. Benchmarks live in the repo. We publish the numbers as they are, even when they are noisy.</p>
+      </article>
+      <article>
+        <h3>Safe</h3>
+        <p>A written threat model, TLS checks that are never turned off, no unsafe Rust without a documented review, and errors that are never swallowed.</p>
+      </article>
+    </div>
+    <p class="note">No Chromium. No WebKit, Blink, Gecko or Servo. No Electron or Tauri. General-purpose crates are allowed when they do not replace a core engine part. So far there are none at all: zero third-party dependencies.</p>
+  </section>
+
+  <section id="built" class="band alt">
+    <h2>What is real today</h2>
+    <ul class="have">
+      <li><strong>HTML parser</strong><span>Tokenizer, named character references, tree building with error recovery, tables, templates, SVG and MathML, and a serializer.</span></li>
+      <li><strong>Page model</strong><span>Documents, nodes, elements, text, comments, fragments, attributes, safe tree changes and events.</span></li>
+      <li><strong>Fragment parsing</strong><span>Reading and writing pieces of a page works. All 206 fragment cases in the official test suite pass.</span></li>
+      <li><strong>Docs that match the code</strong><span>Architecture, subsystem specs, decision records, threat model, roadmap, and a truthful list of known gaps.</span></li>
+    </ul>
+    <ul class="not-yet">
+      <li>CSS and style</li>
+      <li>Layout and drawing</li>
+      <li>JavaScript</li>
+      <li>Networking</li>
+      <li>A window you can use</li>
+    </ul>
+    <p class="note">Being built right now: the CSS engine.</p>
+  </section>
+
+  <section id="numbers" class="band">
+    <h2>Numbers, measured</h2>
+    <div class="stats">
+      <div><b>118</b><span>tests pass<br>0 fail</span></div>
+      <div><b>1757<span>/1767</span></b><span>full pages match the<br>official HTML suite</span></div>
+      <div><b>206<span>/206</span></b><span>HTML fragments<br>pass</span></div>
+      <div><b>0</b><span>third-party<br>dependencies</span></div>
+      <div><b>0</b><span>lines of<br>unsafe Rust</span></div>
+      <div><b>92<span>tests</span></b><span>pass through the<br>HTML parser</span></div>
+    </div>
+    <p class="note">The 10 HTML cases that do not pass are known and listed in the repo: 6 need JavaScript and 4 are a new HTML feature we do not support yet.</p>
+  </section>
+
+  <section id="roadmap" class="band alt">
+    <h2>Where it is going</h2>
+    <ol class="road">
+      <li class="done"><span>01</span><b>Foundation and HTML</b><i>done</i></li>
+      <li class="done"><span>02</span><b>Page model and events</b><i>done</i></li>
+      <li class="now"><span>03</span><b>CSS and style</b><i>building</i></li>
+      <li><span>04</span><b>Layout</b></li>
+      <li><span>05</span><b>Drawing with the GPU</b></li>
+      <li><span>06</span><b>JavaScript</b></li>
+      <li><span>07</span><b>Networking</b></li>
+      <li><span>08</span><b>The browser window</b></li>
+      <li><span>09</span><b>Security and site compatibility</b></li>
+    </ol>
+    <p class="note">The goal is a real browser, not a demo. A first window that shows a page is close. Matching modern sites takes much longer, and we will not claim it before it is proven.</p>
+  </section>
+
+  <section class="band cta">
+    <h2>Open source. MIT. Yours to read.</h2>
+    <p>Every decision is written down. Every gap is listed. If something is missing, the repo says so.</p>
+    <a class="btn solid" href="https://github.com/Nom-nom-hub/vanta">github.com/Nom-nom-hub/vanta</a>
+  </section>
+
+</main>
+
+<footer>
+  <span>VANTA</span>
+  <span>MIT Licence</span>
+  <a href="https://github.com/Nom-nom-hub/vanta">Source</a>
+</footer>
+
+</body>
+</html>
