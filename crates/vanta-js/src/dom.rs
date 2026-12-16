@@ -4,11 +4,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use vanta_css::{MatchContext, matches_selector_list, parse_selector_list};
-use vanta_dom::{Document, DomError, Namespace, NodeId};
+use vanta_dom::{Document, DomError, Namespace, NodeId, NodeType};
+use vanta_html::{FragmentContext, HtmlMutationError, ParseOptions};
 
 use crate::error::JsError;
 use crate::runtime::Runtime;
-use crate::value::{HostObject, NativeFn, ObjRef, Object, ObjectKind, Property, Value};
+use crate::value::{
+    HostObject, NativeFn, ObjRef, Object, ObjectKind, Property, PropertyKind, Value,
+};
 
 /// State of a JavaScript Event object.
 pub struct EventData {
@@ -127,6 +130,327 @@ fn extract_document_id(value: &Value) -> Option<u32> {
 
 fn text_from_value(rt: &mut Runtime, doc: &mut Document, value: &Value) -> Result<String, JsError> {
     rt.js_to_string(doc, value)
+}
+
+fn html_mutation_error(rt: &mut Runtime, error: HtmlMutationError) -> JsError {
+    match error {
+        HtmlMutationError::Dom(error) => dom_error(rt, error),
+        HtmlMutationError::ParseFailure { errors, .. } => rt.type_error(format!(
+            "HTML fragment parsing failed with {} diagnostic(s)",
+            errors.len()
+        )),
+    }
+}
+
+fn camel_to_data(key: &str) -> String {
+    let mut out = String::from("data-");
+    for ch in key.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('-');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn data_to_camel(name: &str) -> Option<String> {
+    let rest = name.strip_prefix("data-")?;
+    let mut out = String::new();
+    let mut upper = false;
+    for ch in rest.chars() {
+        if ch == '-' {
+            upper = true;
+        } else if upper {
+            out.extend(ch.to_uppercase());
+            upper = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    Some(out)
+}
+
+fn define_dataset_accessor(
+    rt: &mut Runtime,
+    id: NodeId,
+    object: &ObjRef,
+    key: &str,
+    attribute: &str,
+) {
+    let getter: NativeFn = {
+        let attribute = attribute.to_string();
+        Rc::new(move |rt, doc, _this, _args| {
+            match doc
+                .get_attribute(id, &attribute)
+                .map_err(|e| dom_error(rt, e))?
+            {
+                Some(value) => Ok(Value::string(value)),
+                None => Ok(Value::Undefined),
+            }
+        })
+    };
+    let setter: NativeFn = {
+        let attribute = attribute.to_string();
+        Rc::new(move |rt, doc, _this, args| {
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let text = text_from_value(rt, doc, &value)?;
+            doc.set_attribute(id, &attribute, text)
+                .map_err(|e| dom_error(rt, e))?;
+            Ok(Value::Undefined)
+        })
+    };
+    let get = rt.make_native_function(&format!("get {key}"), 0, getter);
+    let set = rt.make_native_function(&format!("set {key}"), 1, setter);
+    object
+        .borrow_mut()
+        .define_property(key, Property::accessor(Some(get), Some(set), true));
+}
+
+fn sync_dataset(rt: &mut Runtime, doc: &mut Document, id: NodeId) -> Result<(), JsError> {
+    let node = node_wrapper_rc(rt, id);
+    let dataset = {
+        let borrow = node.borrow();
+        match borrow.own_property("__vanta_dataset") {
+            Some(Property {
+                kind:
+                    PropertyKind::Data {
+                        value: Value::Object(object),
+                        ..
+                    },
+                ..
+            }) => Some(object.clone()),
+            _ => None,
+        }
+    };
+    let Some(object) = dataset else {
+        return Ok(());
+    };
+    let pending: Vec<(String, Value)> = object
+        .borrow()
+        .properties
+        .iter()
+        .filter_map(|(key, property)| {
+            if key.starts_with("__") {
+                return None;
+            }
+            match &property.kind {
+                PropertyKind::Data { value, .. } => Some((key.clone(), value.clone())),
+                PropertyKind::Accessor { .. } => None,
+            }
+        })
+        .collect();
+    for (key, value) in pending {
+        let attribute = camel_to_data(&key);
+        let text = rt.js_to_string(doc, &value)?;
+        doc.set_attribute(id, &attribute, text)
+            .map_err(|e| dom_error(rt, e))?;
+        object.borrow_mut().remove_own(&key);
+        define_dataset_accessor(rt, id, &object, &key, &attribute);
+    }
+    Ok(())
+}
+
+fn refresh_dataset_accessors(
+    rt: &mut Runtime,
+    doc: &Document,
+    id: NodeId,
+    object: &ObjRef,
+) -> Result<(), JsError> {
+    let names = doc.attribute_names(id).map_err(|e| dom_error(rt, e))?;
+    for name in names {
+        let Some(key) = data_to_camel(&name) else {
+            continue;
+        };
+        let exists = object.borrow().own_property(&key).is_some();
+        if !exists {
+            define_dataset_accessor(rt, id, object, &key, &name);
+        }
+    }
+    Ok(())
+}
+
+fn dataset_wrapper(rt: &mut Runtime, doc: &mut Document, id: NodeId) -> Result<ObjRef, JsError> {
+    sync_dataset(rt, doc, id)?;
+    let node = node_wrapper_rc(rt, id);
+    let existing = {
+        let borrow = node.borrow();
+        match borrow.own_property("__vanta_dataset") {
+            Some(Property {
+                kind:
+                    PropertyKind::Data {
+                        value: Value::Object(object),
+                        ..
+                    },
+                ..
+            }) => Some(object.clone()),
+            _ => None,
+        }
+    };
+    let object = if let Some(object) = existing {
+        object
+    } else {
+        let mut object = Object::new(Some(rt.intrinsics.object_proto.clone()));
+        object.class = "DOMStringMap".to_string();
+        let object = Rc::new(RefCell::new(object));
+        node.borrow_mut().define_property(
+            "__vanta_dataset",
+            Property::data_with(Value::Object(object.clone()), true, false, true),
+        );
+        object
+    };
+    refresh_dataset_accessors(rt, doc, id, &object)?;
+    Ok(object)
+}
+
+fn node_hidden_property(rt: &mut Runtime, id: NodeId, key: &str) -> Option<Value> {
+    let wrapper = node_wrapper_rc(rt, id);
+    let borrow = wrapper.borrow();
+    match borrow.own_property(key) {
+        Some(Property {
+            kind: PropertyKind::Data { value, .. },
+            ..
+        }) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn set_node_hidden_property(rt: &mut Runtime, id: NodeId, key: &str, value: Value) {
+    let wrapper = node_wrapper_rc(rt, id);
+    wrapper
+        .borrow_mut()
+        .define_property(key, Property::data_with(value, true, false, true));
+}
+
+fn element_tag_name(doc: &Document, id: NodeId) -> String {
+    doc.element(id)
+        .map(|element| element.local_name().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn find_ancestor_form(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let mut current = doc.parent(id);
+    while let Some(node) = current {
+        if doc.is_element_named(node, Namespace::Html, "form") {
+            return Some(node);
+        }
+        current = doc.parent(node);
+    }
+    None
+}
+
+fn is_form_control(doc: &Document, id: NodeId) -> bool {
+    let tag = element_tag_name(doc, id);
+    matches!(
+        tag.as_str(),
+        "input" | "select" | "textarea" | "button" | "fieldset" | "output"
+    )
+}
+
+fn form_controls(doc: &Document, form: NodeId) -> Vec<NodeId> {
+    doc.descendants(form)
+        .filter(|node| is_form_control(doc, *node))
+        .collect()
+}
+
+fn read_control_value(rt: &mut Runtime, doc: &Document, id: NodeId) -> Result<Value, JsError> {
+    if let Some(value) = node_hidden_property(rt, id, "__vanta_value") {
+        return Ok(value);
+    }
+    let tag = element_tag_name(doc, id);
+    let value = match tag.as_str() {
+        "textarea" => doc.text_content(id).ok().flatten().unwrap_or_default(),
+        "select" => {
+            let mut selected = None;
+            for node in doc.descendants(id) {
+                if doc.is_element_named(node, Namespace::Html, "option") {
+                    let is_selected = node_hidden_property(rt, node, "__vanta_selected")
+                        .map(|value| value.truthy())
+                        .unwrap_or_else(|| {
+                            doc.get_attribute(node, "selected").ok().flatten().is_some()
+                        });
+                    if is_selected {
+                        selected = Some(node);
+                        break;
+                    }
+                }
+            }
+            match selected {
+                Some(option) => doc
+                    .get_attribute(option, "value")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| doc.text_content(option).ok().flatten().unwrap_or_default()),
+                None => String::new(),
+            }
+        }
+        "option" => doc
+            .get_attribute(id, "value")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| doc.text_content(id).ok().flatten().unwrap_or_default()),
+        _ => doc
+            .get_attribute(id, "value")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    };
+    Ok(Value::string(value))
+}
+
+fn read_checked(rt: &mut Runtime, doc: &Document, id: NodeId) -> bool {
+    if let Some(value) = node_hidden_property(rt, id, "__vanta_checked") {
+        return value.truthy();
+    }
+    doc.get_attribute(id, "checked").ok().flatten().is_some()
+}
+
+fn read_selected(rt: &mut Runtime, doc: &Document, id: NodeId) -> bool {
+    if let Some(value) = node_hidden_property(rt, id, "__vanta_selected") {
+        return value.truthy();
+    }
+    doc.get_attribute(id, "selected").ok().flatten().is_some()
+}
+
+fn submit_control_form(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let tag = element_tag_name(doc, id);
+    let is_submit = match tag.as_str() {
+        "button" => {
+            let kind = doc
+                .get_attribute(id, "type")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "submit".to_string())
+                .to_ascii_lowercase();
+            kind.is_empty() || kind == "submit"
+        }
+        "input" => doc
+            .get_attribute(id, "type")
+            .ok()
+            .flatten()
+            .is_some_and(|kind| {
+                kind.eq_ignore_ascii_case("submit") || kind.eq_ignore_ascii_case("image")
+            }),
+        _ => false,
+    };
+    if is_submit {
+        find_ancestor_form(doc, id)
+    } else {
+        None
+    }
+}
+
+fn dispatch_submit(rt: &mut Runtime, doc: &mut Document, form: NodeId) -> Result<bool, JsError> {
+    rt.dispatch_event(doc, form, "submit", true, true)
+}
+
+fn set_active_element(rt: &mut Runtime, doc: &Document, value: Value) {
+    let document = rt.document_object(doc);
+    document.borrow_mut().define_property(
+        "__vanta_active_element",
+        Property::data_with(value, true, false, true),
+    );
 }
 
 fn parse_listener_options(
@@ -628,6 +952,7 @@ fn install_node_proto(rt: &mut Runtime) {
             if doc.element(id).is_none() {
                 return Err(rt.type_error("not an element"));
             }
+            sync_dataset(rt, doc, id)?;
             match doc.get_attribute(id, &name).map_err(|e| dom_error(rt, e))? {
                 Some(value) => Ok(Value::string(value)),
                 None => Ok(Value::Null),
@@ -646,6 +971,7 @@ fn install_node_proto(rt: &mut Runtime) {
             if doc.element(id).is_none() {
                 return Err(rt.type_error("not an element"));
             }
+            sync_dataset(rt, doc, id)?;
             let has = doc.has_attribute(id, &name).map_err(|e| dom_error(rt, e))?;
             Ok(Value::Bool(has))
         }),
@@ -734,6 +1060,34 @@ fn install_node_proto(rt: &mut Runtime) {
                 let text = text_from_value(rt, doc, arg)?;
                 let node = doc.create_text(text).map_err(|e| dom_error(rt, e))?;
                 doc.append_child(id, node).map_err(|e| dom_error(rt, e))?;
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "prepend",
+        0,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            let first = doc.first_child(id);
+            for arg in args {
+                let node = if arg.is_object()
+                    && arg.as_object().is_some_and(|object| {
+                        matches!(object.borrow().kind, ObjectKind::Host(HostObject::Node(_)))
+                    }) {
+                    extract_node(rt, arg)?
+                } else {
+                    let text = text_from_value(rt, doc, arg)?;
+                    doc.create_text(text).map_err(|e| dom_error(rt, e))?
+                };
+                if let Some(reference) = first {
+                    doc.insert_before(id, node, reference)
+                        .map_err(|e| dom_error(rt, e))?;
+                } else {
+                    doc.append_child(id, node).map_err(|e| dom_error(rt, e))?;
+                }
             }
             Ok(Value::Undefined)
         }),
@@ -864,6 +1218,381 @@ fn install_node_proto(rt: &mut Runtime) {
             Ok(Value::Bool(not_canceled))
         }),
     );
+    define_accessor(
+        rt,
+        &proto,
+        "innerHTML",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            sync_dataset(rt, doc, id)?;
+            let html = vanta_html::inner_html(doc, id).map_err(|e| dom_error(rt, e))?;
+            Ok(Value::string(html))
+        })),
+        Some(Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let html = text_from_value(rt, doc, &value)?;
+            vanta_html::set_inner_html(doc, id, &html, ParseOptions::default())
+                .map_err(|e| html_mutation_error(rt, e))?;
+            Ok(Value::Undefined)
+        })),
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "outerHTML",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            sync_dataset(rt, doc, id)?;
+            let html = vanta_html::outer_html(doc, id).map_err(|e| dom_error(rt, e))?;
+            Ok(Value::string(html))
+        })),
+        Some(Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let html = text_from_value(rt, doc, &value)?;
+            vanta_html::set_outer_html(doc, id, &html, ParseOptions::default())
+                .map_err(|e| html_mutation_error(rt, e))?;
+            Ok(Value::Undefined)
+        })),
+    );
+    define_method(
+        rt,
+        &proto,
+        "insertAdjacentHTML",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            let position_value = args.first().cloned().unwrap_or(Value::Undefined);
+            let position = text_from_value(rt, doc, &position_value)?.to_ascii_lowercase();
+            let html_value = args.get(1).cloned().unwrap_or(Value::Undefined);
+            let html = text_from_value(rt, doc, &html_value)?;
+            let (context_id, reference, append) = match position.as_str() {
+                "beforebegin" => {
+                    let parent = doc
+                        .parent(id)
+                        .ok_or_else(|| rt.type_error("element has no parent"))?;
+                    if doc
+                        .node(parent)
+                        .is_some_and(|node| node.node_type() == NodeType::Document)
+                    {
+                        return Err(rt.type_error("cannot insert before the document element"));
+                    }
+                    (parent, Some(id), false)
+                }
+                "afterbegin" => (id, doc.first_child(id), false),
+                "beforeend" => (id, None, true),
+                "afterend" => {
+                    let parent = doc
+                        .parent(id)
+                        .ok_or_else(|| rt.type_error("element has no parent"))?;
+                    if doc
+                        .node(parent)
+                        .is_some_and(|node| node.node_type() == NodeType::Document)
+                    {
+                        return Err(rt.type_error("cannot insert after the document element"));
+                    }
+                    (parent, doc.next_sibling(id), false)
+                }
+                _ => {
+                    return Err(
+                        rt.type_error(format!("invalid insertAdjacentHTML position '{position}'"))
+                    );
+                }
+            };
+            let context = if doc.element(context_id).is_some() {
+                FragmentContext::from_element(doc, context_id).map_err(|e| dom_error(rt, e))?
+            } else {
+                FragmentContext::html("body")
+            };
+            let parsed = vanta_html::parse_fragment(&html, &context);
+            if !parsed.is_complete() {
+                return Err(rt.type_error("HTML fragment parsing failed"));
+            }
+            let source_children: Vec<NodeId> = parsed.document.children(parsed.fragment).collect();
+            let mut imported = Vec::with_capacity(source_children.len());
+            for child in source_children {
+                let node = doc
+                    .import_node(&parsed.document, child)
+                    .map_err(|e| dom_error(rt, e))?;
+                imported.push(node);
+            }
+            for node in imported {
+                if append {
+                    doc.append_child(context_id, node)
+                        .map_err(|e| dom_error(rt, e))?;
+                } else if let Some(reference) = reference {
+                    doc.insert_before(context_id, node, reference)
+                        .map_err(|e| dom_error(rt, e))?;
+                } else {
+                    doc.append_child(context_id, node)
+                        .map_err(|e| dom_error(rt, e))?;
+                }
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "nextElementSibling",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            let mut current = doc.next_sibling(id);
+            while let Some(node) = current {
+                if doc.element(node).is_some() {
+                    return Ok(Value::Object(node_wrapper_rc(rt, node)));
+                }
+                current = doc.next_sibling(node);
+            }
+            Ok(Value::Null)
+        })),
+        None,
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "previousElementSibling",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            let mut current = doc.previous_sibling(id);
+            while let Some(node) = current {
+                if doc.element(node).is_some() {
+                    return Ok(Value::Object(node_wrapper_rc(rt, node)));
+                }
+                current = doc.previous_sibling(node);
+            }
+            Ok(Value::Null)
+        })),
+        None,
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "dataset",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            let object = dataset_wrapper(rt, doc, id)?;
+            Ok(Value::Object(object))
+        })),
+        None,
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "attributes",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            sync_dataset(rt, doc, id)?;
+            let names = doc.attribute_names(id).map_err(|e| dom_error(rt, e))?;
+            let mut items = Vec::with_capacity(names.len());
+            for name in names {
+                let value = doc
+                    .get_attribute(id, &name)
+                    .map_err(|e| dom_error(rt, e))?
+                    .unwrap_or_default();
+                let object = rt.new_object();
+                object
+                    .borrow_mut()
+                    .set_data("name", Value::string(name.clone()));
+                object
+                    .borrow_mut()
+                    .set_data("nodeName", Value::string(name));
+                object
+                    .borrow_mut()
+                    .set_data("value", Value::string(value.clone()));
+                object
+                    .borrow_mut()
+                    .set_data("nodeValue", Value::string(value));
+                items.push(Value::Object(object));
+            }
+            Ok(rt.new_array_value(items))
+        })),
+        None,
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "value",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            read_control_value(rt, doc, id)
+        })),
+        Some(Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let text = if value.is_null() || value.is_undefined() {
+                String::new()
+            } else {
+                text_from_value(rt, doc, &value)?
+            };
+            set_node_hidden_property(rt, id, "__vanta_value", Value::string(text));
+            Ok(Value::Undefined)
+        })),
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "checked",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            Ok(Value::Bool(read_checked(rt, doc, id)))
+        })),
+        Some(Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            set_node_hidden_property(rt, id, "__vanta_checked", Value::Bool(value.truthy()));
+            Ok(Value::Undefined)
+        })),
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "selected",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            Ok(Value::Bool(read_selected(rt, doc, id)))
+        })),
+        Some(Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("not an element"));
+            }
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            set_node_hidden_property(rt, id, "__vanta_selected", Value::Bool(value.truthy()));
+            Ok(Value::Undefined)
+        })),
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "form",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            match find_ancestor_form(doc, id) {
+                Some(form) => Ok(Value::Object(node_wrapper_rc(rt, form))),
+                None => Ok(Value::Null),
+            }
+        })),
+        None,
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "elements",
+        Some(Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            let items: Vec<Value> = form_controls(doc, id)
+                .into_iter()
+                .map(|node| Value::Object(node_wrapper_rc(rt, node)))
+                .collect();
+            Ok(rt.new_array_value(items))
+        })),
+        None,
+    );
+    define_method(
+        rt,
+        &proto,
+        "click",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            let not_canceled = rt.dispatch_event(doc, id, "click", true, true)?;
+            if not_canceled && let Some(form) = submit_control_form(doc, id) {
+                let _ = dispatch_submit(rt, doc, form)?;
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "submit",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            if !doc.is_element_named(id, Namespace::Html, "form") {
+                return Err(rt.type_error("submit() called on a non-form element"));
+            }
+            let _ = dispatch_submit(rt, doc, id)?;
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "requestSubmit",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            if !doc.is_element_named(id, Namespace::Html, "form") {
+                return Err(rt.type_error("requestSubmit() called on a non-form element"));
+            }
+            let _ = dispatch_submit(rt, doc, id)?;
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "focus",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            let wrapper = node_wrapper_rc(rt, id);
+            set_active_element(rt, doc, Value::Object(wrapper));
+            let _ = rt.dispatch_event(doc, id, "focus", false, false)?;
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "blur",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            set_active_element(rt, doc, Value::Null);
+            let _ = rt.dispatch_event(doc, id, "blur", false, false)?;
+            Ok(Value::Undefined)
+        }),
+    );
 }
 
 fn install_document_proto(rt: &mut Runtime) {
@@ -907,6 +1636,36 @@ fn install_document_proto(rt: &mut Runtime) {
             let value = args.first().cloned().unwrap_or(Value::Undefined);
             let text = text_from_value(rt, doc, &value)?;
             doc.set_title(&text).map_err(|e| dom_error(rt, e))?;
+            Ok(Value::Undefined)
+        })),
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "cookie",
+        Some(Rc::new(|rt, doc, this, _args| {
+            validate_document_receiver(rt, doc, &this)?;
+            let document = rt.document_object(doc);
+            let value = {
+                let borrow = document.borrow();
+                match borrow.own_property("__vanta_cookie") {
+                    Some(Property {
+                        kind: PropertyKind::Data { value, .. },
+                        ..
+                    }) => value.primitive_to_string(),
+                    _ => String::new(),
+                }
+            };
+            Ok(Value::string(value))
+        })),
+        Some(Rc::new(|rt, doc, this, args| {
+            validate_document_receiver(rt, doc, &this)?;
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let text = text_from_value(rt, doc, &value)?;
+            let document = rt.document_object(doc);
+            document
+                .borrow_mut()
+                .set_data("__vanta_cookie", Value::string(text));
             Ok(Value::Undefined)
         })),
     );
@@ -1104,6 +1863,46 @@ fn install_document_proto(rt: &mut Runtime) {
             let root = doc.root();
             let not_canceled = dispatch_event_with_object(rt, doc, root, &event_value)?;
             Ok(Value::Bool(not_canceled))
+        }),
+    );
+    define_accessor(
+        rt,
+        &proto,
+        "activeElement",
+        Some(Rc::new(|rt, doc, this, _args| {
+            validate_document_receiver(rt, doc, &this)?;
+            let document = rt.document_object(doc);
+            let active = {
+                let borrow = document.borrow();
+                match borrow.own_property("__vanta_active_element") {
+                    Some(Property {
+                        kind: PropertyKind::Data { value, .. },
+                        ..
+                    }) => Some(value.clone()),
+                    _ => None,
+                }
+            };
+            if let Some(value) = active {
+                return Ok(value);
+            }
+            match find_body(doc) {
+                Some(body) => Ok(Value::Object(node_wrapper_rc(rt, body))),
+                None => Ok(Value::Null),
+            }
+        })),
+        None,
+    );
+    define_method(
+        rt,
+        &proto,
+        "createComment",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            validate_document_receiver(rt, doc, &this)?;
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let text = text_from_value(rt, doc, &value)?;
+            let node = doc.create_comment(text).map_err(|e| dom_error(rt, e))?;
+            Ok(Value::Object(node_wrapper_rc(rt, node)))
         }),
     );
 }
@@ -1630,6 +2429,33 @@ pub(crate) fn invoke_listeners(
             rt.report_uncaught(error);
         }
     }
+    if !capture && !event.borrow().stop_immediate {
+        let handler_key = format!("on{event_type}");
+        let wrapper = if node == doc.root() {
+            rt.document_object(doc)
+        } else {
+            node_wrapper(rt, node)
+        };
+        let handler = {
+            let borrow = wrapper.borrow();
+            match borrow.own_property(&handler_key) {
+                Some(Property {
+                    kind: PropertyKind::Data { value, .. },
+                    ..
+                }) => Some(value.clone()),
+                _ => None,
+            }
+        };
+        if let Some(handler) = handler
+            && handler.is_callable()
+        {
+            let this = Value::Object(wrapper);
+            let result = rt.call_value(doc, &handler, this, std::slice::from_ref(event_value));
+            if let Err(error) = result {
+                rt.report_uncaught(error);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1743,4 +2569,40 @@ fn dispatch_event_inner(
         data.dispatching = false;
     }
     Ok(!event.borrow().canceled)
+}
+
+impl Runtime {
+    /// Reads the current form-control value for a node, when it is an input,
+    /// textarea, or select element.
+    pub fn control_value(&mut self, doc: &Document, node: NodeId) -> Option<String> {
+        let tag = element_tag_name(doc, node);
+        if !matches!(tag.as_str(), "input" | "textarea" | "select") {
+            return None;
+        }
+        read_control_value(self, doc, node)
+            .ok()
+            .map(|value| match value {
+                Value::String(text) => text.to_string(),
+                other => other.primitive_to_string(),
+            })
+    }
+
+    /// Stores a live form-control value without changing the `value` attribute.
+    pub fn set_control_value(&mut self, _doc: &Document, node: NodeId, value: String) {
+        set_node_hidden_property(self, node, "__vanta_value", Value::string(value));
+    }
+}
+
+impl Runtime {
+    /// Flushes lazy DOM wrappers (such as `dataset` writes) into the document.
+    pub fn sync_dom_attributes(&mut self, doc: &mut Document) {
+        let root = doc.root();
+        let elements: Vec<NodeId> = doc
+            .descendants(root)
+            .filter(|node| doc.element(*node).is_some())
+            .collect();
+        for id in elements {
+            let _ = sync_dataset(self, doc, id);
+        }
+    }
 }

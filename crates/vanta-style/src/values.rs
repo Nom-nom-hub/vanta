@@ -90,6 +90,17 @@ pub enum Overflow {
     Auto,
 }
 
+/// CSS `visibility` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Visibility {
+    /// Element is painted normally.
+    Visible,
+    /// Element is invisible but still participates in layout.
+    Hidden,
+    /// Table rows/columns are invisible and collapse their layout.
+    Collapse,
+}
+
 /// Flex main axis direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FlexDirection {
@@ -921,6 +932,8 @@ pub enum LonghandProperty {
     TextAlign,
     /// `display`.
     Display,
+    /// `visibility`.
+    Visibility,
     /// `width`.
     Width,
     /// `height`.
@@ -1029,7 +1042,7 @@ pub enum LonghandProperty {
 
 impl LonghandProperty {
     /// All longhands in canonical declaration order.
-    pub const ALL: [Self; 65] = [
+    pub const ALL: [Self; 66] = [
         Self::Color,
         Self::BackgroundColor,
         Self::BackgroundImage,
@@ -1043,6 +1056,7 @@ impl LonghandProperty {
         Self::FontStyle,
         Self::TextAlign,
         Self::Display,
+        Self::Visibility,
         Self::Width,
         Self::Height,
         Self::MaxWidth,
@@ -1114,6 +1128,7 @@ impl LonghandProperty {
             Self::FontStyle => "font-style",
             Self::TextAlign => "text-align",
             Self::Display => "display",
+            Self::Visibility => "visibility",
             Self::Width => "width",
             Self::Height => "height",
             Self::MaxWidth => "max-width",
@@ -1180,6 +1195,7 @@ impl LonghandProperty {
                 | Self::FontWeight
                 | Self::FontStyle
                 | Self::TextAlign
+                | Self::Visibility
                 | Self::WhiteSpace
                 | Self::LineHeight
         )
@@ -1232,6 +1248,8 @@ pub enum SpecifiedValue {
     TextAlign(TextAlign),
     /// Display type.
     Display(Display),
+    /// Visibility.
+    Visibility(Visibility),
     /// Width value.
     Width(SpecifiedLengthPercentageAuto),
     /// Height value.
@@ -1941,6 +1959,15 @@ fn parse_text_align(values: &[ComponentValue]) -> Option<TextAlign> {
         "right" => Some(TextAlign::Right),
         "center" => Some(TextAlign::Center),
         "justify" => Some(TextAlign::Justify),
+        _ => None,
+    }
+}
+
+fn parse_visibility(values: &[ComponentValue]) -> Option<Visibility> {
+    match single_ident(values)?.to_ascii_lowercase().as_str() {
+        "visible" => Some(Visibility::Visible),
+        "hidden" => Some(Visibility::Hidden),
+        "collapse" => Some(Visibility::Collapse),
         _ => None,
     }
 }
@@ -3090,6 +3117,10 @@ pub fn parse_property_value(
         "display" => single(
             LonghandProperty::Display,
             parse_display(value).map(SpecifiedValue::Display),
+        ),
+        "visibility" => single(
+            LonghandProperty::Visibility,
+            parse_visibility(value).map(SpecifiedValue::Visibility),
         ),
         "width" => single(
             LonghandProperty::Width,

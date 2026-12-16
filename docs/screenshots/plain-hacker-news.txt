@@ -2,25 +2,25 @@ vanta-headless summary
 requested_url: https://news.ycombinator.com/
 outcome: ok
 viewport: 1024x768 scale=1
-elapsed_ms: 594.671
+elapsed_ms: 2019.656
 final_url: https://news.ycombinator.com/
 http_status: 200
 title: Hacker News
 dom_node_count: 1207
 dom_arena_slots: 1207
-body_bytes: 32690
-timing_dns_ms: 6.741
-timing_connect_ms: 135.397
-timing_tls_ms: 70.504
-timing_write_ms: 0.007
-timing_read_ms: 65.698
-timing_request_total_ms: 209.903
+body_bytes: 32855
+timing_dns_ms: 7.800
+timing_connect_ms: 373.259
+timing_tls_ms: 308.253
+timing_write_ms: 0.013
+timing_read_ms: 68.119
+timing_request_total_ms: 456.488
 author_stylesheets_fetched: 1
 page_stylesheets_total: 2 (user-agent + inline + fetched)
 images_loaded: 3
 fonts_loaded: 0
 embedded_default_fonts: ready
-css_diagnostics: 29
+css_diagnostics: 28
 layout_diagnostics: 0
 scripts_total: 1
 scripts_executed: 1
@@ -28,11 +28,11 @@ scripts_executed: 1
 page_errors: 0
 html_errors: 2 (dropped=0)
   html_error: ParseError { code: MissingDoctype, span: ByteSpan { start: 0, end: 26 } }
-  html_error: ParseError { code: UnexpectedToken, span: ByteSpan { start: 32610, end: 32674 } }
+  html_error: ParseError { code: UnexpectedToken, span: ByteSpan { start: 32775, end: 32839 } }
 console_entries: 0
 uncaught_errors: 0
 render: painted=true full=true damage_rects=1 canvas=1024x768
-render_pixels_written: 3079913
+render_pixels_written: 3071297
 png_path: docs/screenshots/plain-hacker-news.png
 png_dimensions: 1024x768
 png_bytes: 3146804

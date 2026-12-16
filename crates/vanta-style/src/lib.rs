@@ -30,7 +30,7 @@ pub use values::{
     SpecifiedFontSize, SpecifiedFontWeight, SpecifiedGradientStop, SpecifiedLengthPercentage,
     SpecifiedLengthPercentageAuto, SpecifiedLineHeight, SpecifiedLinearGradient,
     SpecifiedRadialGradient, SpecifiedValue, SpecifiedVerticalAlign, TextAlign, VerticalAlign,
-    WhiteSpace, parse_property_value,
+    Visibility, WhiteSpace, parse_property_value,
 };
 
 // Re-export selector matching types needed by callers of the style engine.

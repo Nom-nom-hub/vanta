@@ -2,36 +2,35 @@ vanta-headless summary
 requested_url: https://example.com/
 outcome: ok
 viewport: 1024x768 scale=1
-elapsed_ms: 76.100
+elapsed_ms: 93.712
 final_url: https://example.com/
 http_status: 200
 title: Example Domain
-dom_node_count: 16
-dom_arena_slots: 16
+dom_node_count: 35
+dom_arena_slots: 35
 body_bytes: 577
-timing_dns_ms: 4.044
-timing_connect_ms: 8.921
-timing_tls_ms: 7.307
+timing_dns_ms: 3.305
+timing_connect_ms: 10.964
+timing_tls_ms: 9.159
 timing_write_ms: 0.006
-timing_read_ms: 13.815
-timing_request_total_ms: 28.976
+timing_read_ms: 12.130
+timing_request_total_ms: 29.101
 author_stylesheets_fetched: 0
-page_stylesheets_total: 2 (user-agent + inline + fetched)
+page_stylesheets_total: 3 (user-agent + inline + fetched)
 images_loaded: 0
 fonts_loaded: 0
 embedded_default_fonts: ready
 css_diagnostics: 0
 layout_diagnostics: 0
 scripts_total: 1
-scripts_executed: 0
-  script[0]: kind=external executed=false bytes=1963 url=https://example.com/s.js skip_reason=script threw or failed to parse
-page_errors: 1
-  page_error[0]: script at https://example.com/s.js: SyntaxError: spread elements is not supported in the Phase 6 JS subset (https://example.com/s.js:1:959)
+scripts_executed: 1
+  script[0]: kind=external executed=true bytes=1963 url=https://example.com/s.js skip_reason=-
+page_errors: 0
 html_errors: 0 (dropped=0)
 console_entries: 0
 uncaught_errors: 0
 render: painted=true full=true damage_rects=1 canvas=1024x768
-render_pixels_written: 2329600
+render_pixels_written: 2340681
 png_path: docs/screenshots/plain-example.png
 png_dimensions: 1024x768
 png_bytes: 3146804

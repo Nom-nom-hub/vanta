@@ -406,9 +406,11 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
   6 images, 0 web fonts, two tabs), Hacker News (567.817 ms, 2 images, 0 web
   fonts, two tabs), rust-lang.org (1,069.564 ms, 9 images, 45 web fonts), a
   refused-connection error page (exit 1, 34.113 ms), and a loading capture
-  against a local 4 s-delay server (30.915 ms). All six PNGs are 1024×768
-  RGBA8, 3,146,804 bytes each, and report `embedded_default_fonts: ready`;
-  all six were opened and visually inspected. See
+  against a local 4 s-delay server (30.915 ms). Phase 14 adds Wikipedia
+  (Web browser article) and BBC News to the same folder (eight PNG pairs now),
+  all 1024×768 RGBA8 and report `embedded_default_fonts: ready`; every PNG
+  was opened and inspected after the Phase 14 render. See
+  [docs/VISUAL_FIDELITY.md](docs/VISUAL_FIDELITY.md) and
   [docs/CHROME_DESIGN.md](docs/CHROME_DESIGN.md).
 - Phase 8 tests use only local loopback HTTP/raw TCP servers and temporary
   SQLite files; no test uses the public internet. They cover headless

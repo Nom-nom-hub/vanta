@@ -18,6 +18,7 @@ use vanta_security::{
 };
 use vanta_style::Stylesheet;
 
+mod network_host;
 mod prefetch;
 pub use prefetch::{
     CssImportLink, FetchOutcome, FetchedDocument, FetchedResource, LoadedAsset, LoadedFont,

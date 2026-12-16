@@ -83,6 +83,19 @@ pub enum StmtKind {
         /// Loop body.
         body: Box<Stmt>,
     },
+    /// `for (let x in object)` loop.
+    ForIn {
+        /// Declaration kind or `None` for an assignment target.
+        kind: Option<VarKind>,
+        /// Binding pattern or assignment target expression.
+        target: ForInTarget,
+        /// Object expression.
+        object: Expr,
+        /// Loop body.
+        body: Box<Stmt>,
+    },
+    /// Class declaration.
+    Class(ClassNode),
     /// `break` statement.
     Break(Option<String>),
     /// `continue` statement.
@@ -95,8 +108,8 @@ pub enum StmtKind {
     Try {
         /// Try block.
         block: Vec<Stmt>,
-        /// Optional catch parameter and block.
-        catch: Option<(Option<String>, Vec<Stmt>)>,
+        /// Optional catch parameter pattern and block.
+        catch: Option<(Option<Pattern>, Vec<Stmt>)>,
         /// Optional finally block.
         finally: Option<Vec<Stmt>>,
     },
@@ -121,11 +134,11 @@ pub enum StmtKind {
 /// A `var`/`let`/`const` declarator.
 #[derive(Debug, Clone)]
 pub struct VarDeclarator {
-    /// Binding name.
-    pub name: String,
+    /// Binding pattern.
+    pub pattern: Pattern,
     /// Initializer expression.
     pub init: Option<Expr>,
-    /// Name span.
+    /// Pattern span.
     pub span: Span,
 }
 
@@ -159,6 +172,19 @@ pub enum ForInit {
 pub enum ForOfTarget {
     /// Identifier assignment target (also used for declarations).
     Name { name: String, span: Span },
+    /// Destructuring binding pattern.
+    Pattern(Pattern),
+    /// General assignment target expression.
+    Expr(Expr),
+}
+
+/// `for...in` loop target.
+#[derive(Debug, Clone)]
+pub enum ForInTarget {
+    /// Identifier binding/assignment target.
+    Name { name: String, span: Span },
+    /// Destructuring binding pattern.
+    Pattern(Pattern),
     /// General assignment target expression.
     Expr(Expr),
 }
@@ -190,11 +216,119 @@ pub struct FunctionNode {
 /// A function parameter.
 #[derive(Debug, Clone)]
 pub struct Param {
-    /// Parameter binding name.
-    pub name: String,
+    /// Parameter binding pattern.
+    pub pattern: Pattern,
     /// Optional default value expression.
     pub default: Option<Expr>,
     /// Parameter span.
+    pub span: Span,
+}
+
+/// Binding pattern used by declarations, parameters, and destructuring.
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    /// Simple identifier binding.
+    Ident {
+        /// Binding name.
+        name: String,
+        /// Span.
+        span: Span,
+    },
+    /// Array destructuring pattern; `None` entries are holes.
+    Array {
+        /// Element patterns.
+        elements: Vec<Option<Pattern>>,
+        /// Span.
+        span: Span,
+    },
+    /// Object destructuring pattern.
+    Object {
+        /// Properties in source order.
+        properties: Vec<PatternProperty>,
+        /// Span.
+        span: Span,
+    },
+    /// Pattern with a default value (`x = 1`).
+    Default {
+        /// Target pattern.
+        target: Box<Pattern>,
+        /// Default expression.
+        default: Box<Expr>,
+        /// Span.
+        span: Span,
+    },
+    /// Rest pattern (`...rest`).
+    Rest {
+        /// Target pattern.
+        target: Box<Pattern>,
+        /// Span.
+        span: Span,
+    },
+}
+
+/// One property in an object destructuring pattern.
+#[derive(Debug, Clone)]
+pub enum PatternProperty {
+    /// Named or computed property.
+    Key {
+        /// Static property key (empty for computed keys).
+        key: String,
+        /// Computed key expression, if any.
+        computed: Option<Expr>,
+        /// Binding pattern for the value.
+        pattern: Pattern,
+        /// Span.
+        span: Span,
+    },
+    /// Rest property (`...rest`).
+    Rest {
+        /// Binding pattern.
+        pattern: Pattern,
+        /// Span.
+        span: Span,
+    },
+}
+
+/// A class declaration or expression.
+#[derive(Debug, Clone)]
+pub struct ClassNode {
+    /// Class name (required for declarations).
+    pub name: Option<String>,
+    /// Optional `extends` expression.
+    pub super_class: Option<Box<Expr>>,
+    /// Methods in source order.
+    pub methods: Vec<ClassMethod>,
+    /// Full span.
+    pub span: Span,
+}
+
+/// Class method kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodKind {
+    /// `constructor`
+    Constructor,
+    /// Instance method.
+    Method,
+    /// `static` method.
+    StaticMethod,
+    /// Getter.
+    Getter,
+    /// Setter.
+    Setter,
+}
+
+/// One class method.
+#[derive(Debug, Clone)]
+pub struct ClassMethod {
+    /// Method name.
+    pub key: String,
+    /// Computed key expression, if any.
+    pub computed: Option<Expr>,
+    /// Method kind.
+    pub kind: MethodKind,
+    /// Function body and parameters.
+    pub function: FunctionNode,
+    /// Span.
     pub span: Span,
 }
 
@@ -310,17 +444,75 @@ pub enum ExprKind {
         /// Arguments.
         args: Vec<Expr>,
     },
+    /// Spread element (`...expr`) inside an array, call, or object literal.
+    Spread(Box<Expr>),
+    /// Destructuring assignment (`[a, b] = value`).
+    DestructureAssign {
+        /// Assignment pattern.
+        pattern: Pattern,
+        /// Right-hand side expression.
+        value: Box<Expr>,
+    },
+    /// Optional/member/call chain (`a?.b.c()`).
+    Chain {
+        /// Base expression.
+        base: Box<Expr>,
+        /// Chain operations.
+        ops: Vec<ChainOp>,
+    },
+    /// Template literal.
+    Template {
+        /// Cooked text chunks (one more than expressions).
+        quasis: Vec<String>,
+        /// Interpolated expressions.
+        exprs: Vec<Expr>,
+    },
+    /// Class expression.
+    Class(ClassNode),
+    /// `super` reference.
+    Super,
     /// Comma/sequence expression.
     Sequence(Vec<Expr>),
+}
+
+/// One operation in a member/call chain.
+#[derive(Debug, Clone)]
+pub enum ChainOp {
+    /// Property access.
+    Member {
+        /// Property name or computed key.
+        property: MemberProperty,
+        /// True when written with `?.`.
+        optional: bool,
+        /// Span.
+        span: Span,
+    },
+    /// Call.
+    Call {
+        /// Arguments.
+        args: Vec<Expr>,
+        /// True when written with `?.(`.
+        optional: bool,
+        /// Span.
+        span: Span,
+    },
 }
 
 /// Object literal property.
 #[derive(Debug, Clone)]
 pub struct ObjectProperty {
-    /// Property key (literal converted to string).
-    pub key: String,
+    /// Static property key (literal converted to string), or `None` for spread.
+    pub key: Option<String>,
+    /// Computed property key expression, if any.
+    pub computed: Option<Expr>,
     /// Property value (or method function).
     pub value: Expr,
+    /// True for `...expr` spread properties.
+    pub spread: bool,
+    /// True for getter properties.
+    pub getter: bool,
+    /// True for setter properties.
+    pub setter: bool,
 }
 
 /// Member property.

@@ -88,17 +88,13 @@ fn syntax_errors_are_negative_tested() {
     let cases: &[(&str, &str)] = &[
         ("var x = ;", "unexpected"),
         ("function (", ""),
-        ("`template ${x}`", "template"),
-        ("class A {}", "class"),
         ("function* g() { yield 1; }", "generator"),
-        ("let [a, b] = values;", "destructuring"),
-        ("var o = { ...other };", "spread"),
-        ("for (var k in obj) {}", "for-in"),
         ("var s = \"unterminated;", "unterminated"),
         ("/* unterminated comment", "comment"),
         ("var x = 0b102;", ""),
-        ("a?.b", "optional chaining"),
         ("x => {", "unterminated"),
+        ("import x from \"y\";", "import"),
+        ("var n = 1n;", ""),
     ];
     for (source_text, fragment) in cases {
         let source = SourceFile::new("negative.js", *source_text);

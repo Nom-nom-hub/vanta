@@ -18,7 +18,7 @@ use crate::values::{
     RadialGradient, Sides, SpecifiedBackgroundImage, SpecifiedBackgroundSize, SpecifiedBorderWidth,
     SpecifiedColor, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLengthPercentage,
     SpecifiedLengthPercentageAuto, SpecifiedValue, SpecifiedVerticalAlign, TextAlign,
-    VerticalAlign, WhiteSpace, parse_legacy_color,
+    VerticalAlign, Visibility, WhiteSpace, parse_legacy_color,
 };
 
 /// Computed border side.
@@ -69,6 +69,8 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     /// Computed `display`.
     pub display: Display,
+    /// Computed `visibility`.
+    pub visibility: Visibility,
     /// Computed `width`.
     pub width: ComputedLengthPercentageAuto,
     /// Computed `height`.
@@ -154,6 +156,7 @@ impl ComputedStyle {
             font_style: FontStyle::Normal,
             text_align: TextAlign::Start,
             display: Display::Inline,
+            visibility: Visibility::Visible,
             width: ComputedLengthPercentageAuto::Auto,
             height: ComputedLengthPercentageAuto::Auto,
             max_width: None,
@@ -429,7 +432,7 @@ pub fn compute_styles(
 }
 
 fn consider(
-    winners: &mut [Option<CascadeWinner>; 65],
+    winners: &mut [Option<CascadeWinner>; 66],
     property: LonghandProperty,
     value: &SpecifiedValue,
     key: CascadeKey,
@@ -444,7 +447,7 @@ fn consider(
 }
 
 fn win(
-    winners: &[Option<CascadeWinner>; 65],
+    winners: &[Option<CascadeWinner>; 66],
     property: LonghandProperty,
 ) -> Option<&SpecifiedValue> {
     winners[property.index()]
@@ -463,7 +466,7 @@ fn compute_element_style(
     context: &MatchContext,
     root_font_size: f32,
 ) -> Result<ComputedStyle, StyleError> {
-    let mut winners: [Option<CascadeWinner>; 65] = std::array::from_fn(|_| None);
+    let mut winners: [Option<CascadeWinner>; 66] = std::array::from_fn(|_| None);
     let mut order = 0u64;
     for stylesheet in stylesheets {
         for rule in &stylesheet.rules {
@@ -1062,6 +1065,18 @@ fn compute_element_style(
         media,
     );
 
+    let visibility = resolve_discrete(
+        LonghandProperty::Visibility,
+        win(&winners, LonghandProperty::Visibility),
+        parent,
+        Visibility::Visible,
+        |style| style.visibility,
+        |value| match value {
+            SpecifiedValue::Visibility(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+
     let layout_excluded =
         display == Display::None || parent.is_some_and(|style| style.layout_excluded);
 
@@ -1083,6 +1098,7 @@ fn compute_element_style(
         font_style,
         text_align,
         display,
+        visibility,
         width,
         height,
         max_width,
@@ -1623,7 +1639,7 @@ fn resolve_background_size_value(
 
 #[allow(clippy::too_many_arguments)]
 fn resolve_background_layers(
-    winners: &[Option<CascadeWinner>; 65],
+    winners: &[Option<CascadeWinner>; 66],
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,

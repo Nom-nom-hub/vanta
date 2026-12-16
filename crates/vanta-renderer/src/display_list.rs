@@ -493,6 +493,9 @@ pub fn build_display_list(tree: &LayoutTree, images: &ImageTable) -> DisplayList
         let Some(layout_box) = tree.get(*box_id) else {
             continue;
         };
+        if layout_box.style.visibility != vanta_style::Visibility::Visible {
+            continue;
+        }
         let ancestor_clip = ancestor_clip_rect(tree, *box_id, viewport);
         set_clip(&mut commands, &mut clip_stack, viewport, ancestor_clip);
 
@@ -596,6 +599,7 @@ pub fn build_display_list(tree: &LayoutTree, images: &ImageTable) -> DisplayList
                         };
                         if owner.kind == BoxKind::Inline
                             && owner.node.is_some()
+                            && owner.style.visibility == vanta_style::Visibility::Visible
                             && !painted_decor.contains(&id)
                         {
                             chain.push(id);
@@ -630,23 +634,29 @@ pub fn build_display_list(tree: &LayoutTree, images: &ImageTable) -> DisplayList
                         if fragment.text.is_empty() || fragment.rect.width <= 0.0 {
                             continue;
                         }
-                        let (font_size, color, font_family, font_weight, font_italic) =
-                            match tree.get(fragment.box_id) {
-                                Some(owner) => (
+                        let (font_size, color, font_family, font_weight, font_italic) = match tree
+                            .get(fragment.box_id)
+                        {
+                            Some(owner)
+                                if owner.style.visibility == vanta_style::Visibility::Visible =>
+                            {
+                                (
                                     owner.style.font_size,
                                     owner.style.color,
                                     owner.style.font_family.clone(),
                                     owner.style.font_weight,
                                     owner.style.font_style != vanta_style::FontStyle::Normal,
-                                ),
-                                None => (
-                                    16.0,
-                                    Color::rgba(0, 0, 0, 1.0),
-                                    vec![FontFamily::Generic(vanta_style::GenericFamily::Serif)],
-                                    400.0,
-                                    false,
-                                ),
-                            };
+                                )
+                            }
+                            Some(_) => continue,
+                            None => (
+                                16.0,
+                                Color::rgba(0, 0, 0, 1.0),
+                                vec![FontFamily::Generic(vanta_style::GenericFamily::Serif)],
+                                400.0,
+                                false,
+                            ),
+                        };
                         commands.push(DrawCommand::TextRun {
                             rect: fragment.rect,
                             baseline: fragment.baseline,

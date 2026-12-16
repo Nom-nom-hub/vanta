@@ -126,6 +126,14 @@ pub enum TokenKind {
         /// Flag letters after the closing slash.
         flags: String,
     },
+    /// Template literal without substitutions (`` `text` ``).
+    TemplateNoSub(String),
+    /// Template literal head ending at `${`.
+    TemplateHead(String),
+    /// Template literal middle chunk between `}` and `${`.
+    TemplateMiddle(String),
+    /// Template literal tail chunk between `}` and the closing backtick.
+    TemplateTail(String),
     /// Reserved word.
     Keyword(Keyword),
     /// Punctuator.
@@ -155,6 +163,12 @@ impl Token {
     pub fn is_punct(&self, punct: Punct) -> bool {
         self.kind == TokenKind::Punct(punct)
     }
+
+    /// Returns true when the token is an identifier with the given text.
+    #[must_use]
+    pub fn is_contextual(&self, word: &str) -> bool {
+        matches!(&self.kind, TokenKind::Ident(name) if name == word)
+    }
 }
 
 /// Tokenizes a script into tokens ending with [`TokenKind::Eof`].
@@ -174,6 +188,7 @@ struct Lexer<'a> {
     tokens: Vec<Token>,
     paren_stack: Vec<bool>,
     last_rparen_allows_regex: bool,
+    template_stack: Vec<usize>,
 }
 
 impl<'a> Lexer<'a> {
@@ -185,6 +200,7 @@ impl<'a> Lexer<'a> {
             tokens: Vec::new(),
             paren_stack: Vec::new(),
             last_rparen_allows_regex: false,
+            template_stack: Vec::new(),
         }
     }
 
@@ -227,7 +243,11 @@ impl<'a> Lexer<'a> {
                 });
                 return Ok(self.tokens);
             };
-            let kind = if is_ident_start(ch) {
+            let kind = if ch == '}' && self.template_stack.last() == Some(&0) {
+                self.lex_template_continuation()?
+            } else if ch == '`' {
+                self.lex_template_start()?
+            } else if is_ident_start(ch) {
                 self.lex_ident()
             } else if ch.is_ascii_digit()
                 || (ch == '.' && self.peek_n(1).is_some_and(|c| c.is_ascii_digit()))
@@ -235,15 +255,18 @@ impl<'a> Lexer<'a> {
                 self.lex_number()?
             } else if ch == '"' || ch == '\'' {
                 self.lex_string(ch)?
-            } else if ch == '`' {
-                return Err(self.error(
-                    "template literals are not supported in the Phase 6 subset",
-                    start,
-                    start + 1,
-                ));
             } else if ch == '/' && self.regex_allowed() {
                 self.lex_regex()?
             } else {
+                if ch == '{' {
+                    if let Some(depth) = self.template_stack.last_mut() {
+                        *depth += 1;
+                    }
+                } else if ch == '}'
+                    && let Some(depth) = self.template_stack.last_mut()
+                {
+                    *depth = depth.saturating_sub(1);
+                }
                 self.lex_punct()?
             };
             self.tokens.push(Token {
@@ -540,6 +563,99 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn lex_template_start(&mut self) -> Result<TokenKind, ParseError> {
+        let start = self.pos;
+        self.bump(); // opening backtick
+        let (text, ended) = self.lex_template_chunk(start)?;
+        if ended {
+            Ok(TokenKind::TemplateNoSub(text))
+        } else {
+            self.template_stack.push(0);
+            Ok(TokenKind::TemplateHead(text))
+        }
+    }
+
+    fn lex_template_continuation(&mut self) -> Result<TokenKind, ParseError> {
+        let start = self.pos;
+        self.bump(); // closing '}' of substitution
+        self.template_stack.pop();
+        let (text, ended) = self.lex_template_chunk(start)?;
+        if ended {
+            Ok(TokenKind::TemplateTail(text))
+        } else {
+            self.template_stack.push(0);
+            Ok(TokenKind::TemplateMiddle(text))
+        }
+    }
+
+    /// Scans template characters until a closing backtick or `${`.
+    /// Returns `(cooked_text, ended_with_backtick)`.
+    fn lex_template_chunk(&mut self, start: usize) -> Result<(String, bool), ParseError> {
+        let mut out = String::new();
+        loop {
+            let Some(ch) = self.bump() else {
+                return Err(self.error("unterminated template literal", start, self.text.len()));
+            };
+            if ch == '`' {
+                return Ok((out, true));
+            }
+            if ch == '$' && self.peek() == Some('{') {
+                self.bump();
+                return Ok((out, false));
+            }
+            if ch == '\r' {
+                if self.peek() == Some('\n') {
+                    self.bump();
+                }
+                out.push('\n');
+                continue;
+            }
+            if ch != '\\' {
+                out.push(ch);
+                continue;
+            }
+            let Some(esc) = self.bump() else {
+                return Err(self.error("unterminated escape sequence", start, self.text.len()));
+            };
+            match esc {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000C}'),
+                'v' => out.push('\u{000B}'),
+                '0' => {
+                    if self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                        return Err(self.error(
+                            "legacy octal escapes are not supported",
+                            start,
+                            self.pos,
+                        ));
+                    }
+                    out.push('\0');
+                }
+                'x' => {
+                    let value = self.lex_hex_digits(2)?;
+                    let chr = char::from_u32(value)
+                        .ok_or_else(|| self.error("invalid hex escape", start, self.pos))?;
+                    out.push(chr);
+                }
+                'u' => {
+                    let chr = self.lex_unicode_escape(start)?;
+                    out.push(chr);
+                }
+                '\n' => {}
+                '\r' => {
+                    if self.peek() == Some('\n') {
+                        self.bump();
+                    }
+                }
+                '\u{2028}' | '\u{2029}' => {}
+                other => out.push(other),
+            }
+        }
+    }
+
     fn lex_hex_digits(&mut self, count: usize) -> Result<u32, ParseError> {
         let start = self.pos;
         let mut value = 0u32;
@@ -616,7 +732,14 @@ impl<'a> Lexer<'a> {
         match self.tokens.last().map(|token| &token.kind) {
             None => true,
             Some(TokenKind::Eof) => false,
-            Some(TokenKind::Number(_) | TokenKind::String(_) | TokenKind::RegExp { .. }) => false,
+            Some(
+                TokenKind::Number(_)
+                | TokenKind::String(_)
+                | TokenKind::RegExp { .. }
+                | TokenKind::TemplateNoSub(_)
+                | TokenKind::TemplateTail(_),
+            ) => false,
+            Some(TokenKind::TemplateHead(_) | TokenKind::TemplateMiddle(_)) => true,
             Some(TokenKind::Ident(_)) => false,
             Some(TokenKind::Keyword(keyword)) => !matches!(
                 keyword,

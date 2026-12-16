@@ -95,7 +95,10 @@ impl PageView {
         let mut decoded_images = HashMap::new();
         let image_assets = loaded.images.clone();
         for asset in image_assets {
-            let url = asset.url.as_string();
+            let url = asset
+                .data_url
+                .clone()
+                .unwrap_or_else(|| asset.url.as_string());
             if decoded_images.contains_key(&url) {
                 continue;
             }
@@ -210,8 +213,8 @@ impl PageView {
                 if let Some(element) = self.loaded.document.element(node)
                     && element.local_name().eq_ignore_ascii_case("img")
                     && let Ok(Some(src)) = self.loaded.document.get_attribute(node, "src")
-                    && let Ok(url) = self.loaded.final_url.join(src.trim())
-                    && let Some(&(id, width, height)) = self.decoded_images.get(&url.as_string())
+                    && let Some(key) = resolve_image_key(&self.loaded.final_url, src.trim())
+                    && let Some(&(id, width, height)) = self.decoded_images.get(&key)
                 {
                     image_table.insert_sized(node, id, width, height);
                     image_sizes.insert(node, Size::new(width as f32, height as f32));
@@ -219,9 +222,9 @@ impl PageView {
                 if let Some(style) = styles.get(node) {
                     for (layer_index, layer) in style.background_layers.iter().enumerate() {
                         if let vanta_style::ComputedBackgroundImage::Url(background) = &layer.image
-                            && let Ok(url) = self.loaded.final_url.join(background.trim())
-                            && let Some(&(id, width, height)) =
-                                self.decoded_images.get(&url.as_string())
+                            && let Some(key) =
+                                resolve_image_key(&self.loaded.final_url, background.trim())
+                            && let Some(&(id, width, height)) = self.decoded_images.get(&key)
                         {
                             image_table.insert_background_layer(
                                 node,
@@ -348,7 +351,12 @@ impl PageView {
                 .runtime
                 .dispatch_host_event(&mut self.loaded.document, target, init);
         match result {
-            Ok(not_canceled) => not_canceled,
+            Ok(not_canceled) => {
+                self.loaded
+                    .runtime
+                    .sync_dom_attributes(&mut self.loaded.document);
+                not_canceled
+            }
             Err(error) => {
                 self.event_error = Some(error.to_string());
                 true
@@ -369,6 +377,48 @@ impl PageView {
             ),
             _ => false,
         }
+    }
+
+    fn submit_form_ancestor(&self, node: NodeId) -> Option<NodeId> {
+        let element = self.loaded.document.element(node)?;
+        let tag = element.local_name().to_ascii_lowercase();
+        let is_submit = match tag.as_str() {
+            "button" => {
+                let kind = self
+                    .loaded
+                    .document
+                    .get_attribute(node, "type")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                kind.is_empty() || kind == "submit"
+            }
+            "input" => self
+                .loaded
+                .document
+                .get_attribute(node, "type")
+                .ok()
+                .flatten()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("submit")),
+            _ => false,
+        };
+        if !is_submit {
+            return None;
+        }
+        let mut current = Some(node);
+        while let Some(candidate) = current {
+            if self
+                .loaded
+                .document
+                .element(candidate)
+                .is_some_and(|element| element.local_name().eq_ignore_ascii_case("form"))
+            {
+                return Some(candidate);
+            }
+            current = self.loaded.document.parent(candidate);
+        }
+        None
     }
 
     fn anchor_href(&self, node: NodeId) -> Option<String> {
@@ -448,6 +498,10 @@ impl PageView {
             let init =
                 HostEventInit::new("click", true, true).with_pointer(f64::from(x), f64::from(y));
             let not_canceled = self.dispatch(up, &init);
+            if not_canceled && let Some(form) = self.submit_form_ancestor(up) {
+                let submit = HostEventInit::new("submit", true, true);
+                self.dispatch(form, &submit);
+            }
             if not_canceled
                 && let Some(href) = self.anchor_href(up)
                 && let Ok(url) = self.loaded.final_url.join(&href)
@@ -494,6 +548,25 @@ impl PageView {
         let Some(target) = target else {
             return false;
         };
+        if let Some(focused) = self.focused
+            && let Some(mut value) = self
+                .loaded
+                .runtime
+                .control_value(&self.loaded.document, focused)
+        {
+            if key == "Backspace" && value.pop().is_some() {
+                self.loaded
+                    .runtime
+                    .set_control_value(&self.loaded.document, focused, value);
+                let init = HostEventInit::new("input", true, false).with_data("");
+                self.dispatch(focused, &init);
+            } else if key == "Enter"
+                && let Some(form) = self.form_ancestor(focused)
+            {
+                let init = HostEventInit::new("submit", true, true);
+                self.dispatch(form, &init);
+            }
+        }
         let init = HostEventInit::new("keydown", true, true).with_key(key);
         self.dispatch(target, &init);
         self.rebuild();
@@ -505,10 +578,36 @@ impl PageView {
         let Some(target) = self.focused else {
             return false;
         };
+        if let Some(mut value) = self
+            .loaded
+            .runtime
+            .control_value(&self.loaded.document, target)
+        {
+            value.push_str(text);
+            self.loaded
+                .runtime
+                .set_control_value(&self.loaded.document, target, value);
+        }
         let init = HostEventInit::new("input", true, false).with_data(text);
         self.dispatch(target, &init);
         self.rebuild();
         true
+    }
+
+    fn form_ancestor(&self, node: NodeId) -> Option<NodeId> {
+        let mut current = self.loaded.document.parent(node);
+        while let Some(candidate) = current {
+            if self
+                .loaded
+                .document
+                .element(candidate)
+                .is_some_and(|element| element.local_name().eq_ignore_ascii_case("form"))
+            {
+                return Some(candidate);
+            }
+            current = self.loaded.document.parent(candidate);
+        }
+        None
     }
 
     /// Consumes and returns the runtime's captured console lines as a string.
@@ -638,4 +737,11 @@ fn collect_author_stylesheets(
         }
     }
     stylesheets.extend(ordered);
+}
+
+fn resolve_image_key(base: &Url, reference: &str) -> Option<String> {
+    if reference.len() >= 5 && reference[..5].eq_ignore_ascii_case("data:") {
+        return Some(reference.to_string());
+    }
+    base.join(reference).ok().map(|url| url.as_string())
 }

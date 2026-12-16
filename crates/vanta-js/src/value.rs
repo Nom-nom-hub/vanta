@@ -297,6 +297,10 @@ pub struct FunctionData {
     pub is_arrow: bool,
     /// Lexical `this` captured by arrow functions.
     pub lexical_this: Option<Value>,
+    /// Home object for `super` property lookup (class methods).
+    pub home_object: Option<ObjRef>,
+    /// Superclass constructor for `super(...)` calls.
+    pub super_constructor: Option<ObjRef>,
 }
 
 /// Bound function data (`Function.prototype.bind`).
@@ -391,6 +395,9 @@ pub struct Object {
     pub prototype: Option<ObjRef>,
     /// Own properties in insertion order.
     pub properties: Vec<(String, Property)>,
+    /// True after `Object.freeze`; own properties are non-writable and new
+    /// own properties are rejected.
+    pub frozen: bool,
     /// Kind-specific data.
     pub kind: ObjectKind,
 }
@@ -403,6 +410,7 @@ impl Object {
             class: "Object".to_string(),
             prototype,
             properties: Vec::new(),
+            frozen: false,
             kind: ObjectKind::Ordinary,
         }
     }
@@ -414,6 +422,7 @@ impl Object {
             class: "Array".to_string(),
             prototype,
             properties: Vec::new(),
+            frozen: false,
             kind: ObjectKind::Array { length },
         }
     }

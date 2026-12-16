@@ -12,3 +12,4 @@ publish = false
 [dependencies]
 vanta-css = { path = "../vanta-css" }
 vanta-dom = { path = "../vanta-dom" }
+vanta-html = { path = "../vanta-html" }

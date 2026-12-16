@@ -839,7 +839,7 @@ html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, li, section, article, header
 td, th { display: inline-block; }
 table, tr, td, th { text-align: start; }
 center { text-align: center; }
-head, style, script, title, meta, link { display: none; }
+head, style, script, title, meta, link, noscript { display: none; }
 html { font-family: \"Space Grotesk\", sans-serif; }
 body { margin: 8px; }
 code, pre, kbd, samp { font-family: \"JetBrains Mono\", monospace; }

@@ -1,154 +1,159 @@
-# Visual fidelity (Phase 13)
+# Visual fidelity (Phase 14)
 
-This report covers the six headless screenshots in `docs/screenshots/`,
+This report covers the eight headless screenshots in `docs/screenshots/`,
 rendered with the release `vanta-headless` binary at 1024x768, scale 1.
-Every PNG was opened and inspected after the Phase 13 changes.
+Every PNG was opened and inspected after the Phase 14 changes.
 
 ## General fixes behind the screenshots
 
-- **Floats and clearing:** `float: left|right` and `clear: left|right|both`
-  are parsed, computed, and laid out. Floated boxes are blockified, placed
-  out of normal flow, tracked per block formatting context, and inline line
-  boxes shorten and wrap beside active floats. Blocks with `clear` move below
-  the matching floats. Floats contribute to their container's height.
-- **Legacy colour attributes:** `bgcolor` on `body`, `table`, `tr`, `td`, and
-  `th` is mapped to `background-color` when no CSS `background-color`
-  declaration wins. CSS still overrides the attribute.
-- **Background layers and gradients:** `background-image`,
-  `background-size`, `background-repeat`, and `background-position` accept
-  comma-separated layer lists. `linear-gradient()` and `radial-gradient()`
-  are parsed and painted by the CPU rasterizer with per-pixel interpolation
-  and alpha blending; the GPU path uses an average-colour approximation.
-  `background-size` accepts explicit lengths/percentages (one or two values)
-  in addition to `auto`, `cover`, and `contain`. Layers paint last-to-first
-  so the first listed layer is on top.
-- **`vertical-align`:** `baseline`, `top`, `middle`, `bottom`, `text-top`,
-  `text-bottom`, `sub`, `super`, and length/percentage shifts align inline
-  text and atomic inline-block/replaced boxes in each line box.
-- **Viewport units:** `vh` and `vw` resolve against the media viewport width
-  and height for lengths, font sizes, borders, margins, padding, insets,
-  gaps, line heights, and background positions/sizes. Media-query lengths
-  still reject viewport units.
-- **Inline-block fallback:** a simple block child inside an inline element
-  (for example a vote-arrow `div` inside a link) becomes an inline-block
-  without an `UnsupportedBlockInsideInline` diagnostic. Complex nested block
-  cases keep the fallback diagnostic.
-- **Table-cell width distribution:** table rows with one auto-width cell
-  fill the row; rows with several cells distribute leftover width to auto
-  cells (weighted toward the widest natural cell), so right-aligned cells sit
-  at the row edge instead of touching the previous cell.
-- **JavaScript regex literals:** `vanta-js` now lexes and parses regex
-  literals with `/` division disambiguation, supports flags `g i m s u y`,
-  literals, anchors, classes, groups, alternation, and greedy/lazy
-  quantifiers, and provides `RegExp` (`test`, `exec`, `toString`) plus
-  regex-aware `String.prototype.match`. `hn.js` parses and runs its top-level
-  code.
+- **JavaScript syntax and built-ins:** spread/rest, array/object/parameter
+  destructuring, optional chaining, nullish coalescing, template literals,
+  classes (`constructor`, methods, statics, getters/setters, `extends`,
+  `super`, `instanceof`), `for...in`, arrow parameters with destructuring and
+  rest, object shorthand/computed/method/getter/setter literals, regex
+  lookahead/backreferences, regex-aware `String.replace`/`split`, `substr`,
+  `Array.splice`/`unshift`, `Object.freeze`/`isFrozen`/`getOwnPropertyNames`,
+  and a minimal `Symbol()` value.
+- **DOM APIs:** `innerHTML`/`outerHTML` get/set, `insertAdjacentHTML`,
+  `nextElementSibling`/`previousElementSibling`, `dataset`, `attributes`,
+  `createElement`/`createTextNode`/`createComment`, `append`/`prepend`,
+  `querySelector`/`querySelectorAll`, `classList`, live `value`/`checked`/
+  `selected`, `form`/`elements`, `click`/`submit`/`requestSubmit`/`focus`/
+  `blur`, inline `on<type>` handlers, `document.cookie`, and `window`
+  event listener methods.
+- **Script network:** `fetch`, `XMLHttpRequest`, `URL`, `URLSearchParams`,
+  `Headers`, `location`, and `encodeURIComponent`/`decodeURIComponent`/
+  `encodeURI`/`decodeURI`. Requests go through a host trait implemented by
+  `vanta-loader`, which reuses the existing cache, CORS, CSP `connect-src`,
+  mixed-content, Origin, and cookie/credentials rules. The JS engine opens no
+  sockets itself.
+- **Events and timers:** host click/key/input events reach `addEventListener`
+  and inline/`onclick` handlers; `preventDefault` cancels anchor activation
+  and submit default handling; `setTimeout`/`setInterval`/`clearInterval` are
+  supported with deterministic virtual time.
+- **Forms:** text inputs now have an intrinsic layout size, focusable hit
+  boxes, live typed values, Backspace editing, click-to-submit and Enter-to-
+  submit event dispatch. A search form can read its input and update the page
+  from a `submit` handler.
+- **CSS/rendering:** `visibility: hidden|collapse` hides boxes and fragments
+  while keeping layout; UA `noscript { display: none; }` hides raw fallback
+  markup; `data:` URLs decode to image bytes and are keyed correctly for
+  rendering. Form controls use default intrinsic sizes when CSS leaves them
+  `auto`.
+- **BBC first-paint cleanup:** `visibility` and `noscript` handling removed
+  the raw CSS/markup and dark overlay that appeared in the earlier Phase 14
+  render.
 
 ## Screenshot by screenshot
 
 ### `docs/screenshots/webfont-rust-lang.png` — https://www.rust-lang.org/
 
-- **Before (Phase 12):** the gear logo, navigation, select, hero, button and
-  "Why Rust?" section already rendered correctly.
-- **After (Phase 13):** unchanged and still correct. The gear logo, header
-  navigation, language select, hero, button, version and "Why Rust?" section
-  do not overlap or clip.
-- **Still wrong:** nothing visible in the 1024x768 viewport. Content below
-  the fold was not reviewed. `page_errors: 7` remains from scripts that use
-  unsupported JavaScript features.
+- Header navigation, language select, gear logo, hero, button, version and
+  "Why Rust?" section render without overlap or clipping.
+- `scripts_executed: 4`, `images_loaded: 13`, `fonts_loaded: 45`,
+  `layout_diagnostics: 0`, `page_errors: 0`. The four site scripts that
+  previously produced page errors now run cleanly.
+- **Still wrong:** nothing visible in the 1024x768 viewport; content below the
+  fold was not reviewed.
 
 ### `docs/screenshots/plain-gnu.png` — GNU software page
 
-- **Before (Phase 12):** the summary box stayed on the left and header icons
-  sat slightly low.
-- **Fixed:** the summary box now floats right and the intro paragraphs wrap
-  beside it; the GNU head, "GNU Operating System" text, search icon and
-  translations icon are vertically centred in the header.
-- **After:** 6 images load, the fundraiser banner, maroon navigation, heading,
-  rule, floating summary box and wrapped intro text render correctly.
-  `layout_diagnostics: 0`, `page_errors: 0`.
-- **Still wrong:** nothing visible in the 1024x768 viewport. The summary box
-  and wrapped text continue below the fold.
-- **Network note:** `www.gnu.org` timed out from the sandbox (HTTP 000 on
-  both HTTPS and HTTP). This PNG was rendered by `vanta-headless` from a
-  local mirror of the same page and assets (`http://127.0.0.1:8765/gnu.html`),
-  so the address bar shows the local URL and "NOT SECURE". The page
-  content, CSS and images are the GNU page snapshot.
+- Fundraiser banner, maroon navigation, heading, rule, floating summary box
+  and wrapped intro text render correctly.
+- `images_loaded: 6`, `layout_diagnostics: 0`, `page_errors: 0`.
+- **Network note:** `www.gnu.org` timed out from the sandbox, so this PNG was
+  rendered by `vanta-headless` from a local mirror of the same page and assets
+  (`http://127.0.0.1:8765/gnu.html`); the address bar shows the local URL and
+  "NOT SECURE". Page content, CSS and images are the GNU page snapshot.
 
 ### `docs/screenshots/plain-example.png` — https://example.com/
 
-- **Before (Phase 12):** the paragraph sat at the top because `25vh` padding
-  was unsupported.
-- **Fixed:** `vh` resolves against the viewport height, so the paragraph is
-  pushed down by the `25vh` top padding and stays centred horizontally with
-  `max-width: 26em`.
-- **After:** no stretched images, overlap, clipping or missing images.
-- **Still wrong:** the live page's external `s.js` still fails to parse
-  (`page_errors: 1`, spread syntax is unsupported); it does not affect the
-  visible page. The live page no longer contains the old `Example Domain`
-  heading.
+- Paragraph sits at the `25vh` top padding and stays centred with
+  `max-width: 26em`; no stretched images, overlap or clipping.
+- `scripts_executed: 1`, `layout_diagnostics: 0`, `page_errors: 0`. The
+  external `s.js` now parses and executes.
+- **Still wrong:** nothing visible in the viewport.
 
 ### `docs/screenshots/plain-hacker-news.png` — https://news.ycombinator.com/
 
-- **Before (Phase 12):** vote arrows were missing, the orange header and
-  beige page background were missing, `submit` and `login` touched, `hn.js`
-  failed to parse, and 30 `UnsupportedBlockInsideInline` diagnostics were
-  reported.
-- **Fixed:** legacy `bgcolor` paints the orange header bar and beige page
-  background; multiple background layers, gradients and explicit
-  `background-size` draw the vote arrows; simple block children inside
-  inline links become inline-blocks; table-cell width distribution moves
-  `login` to the right edge; regex literals let `hn.js` parse and execute.
-- **After:** orange header bar, beige background, HN logo, vote arrows,
-  story rows and subtext lines are visible; `submit` and `login` are
-  separated at opposite ends of the header; `layout_diagnostics: 0`,
-  `scripts_executed: 1`, `page_errors: 0`.
-- **Still wrong:** table layout is still approximate (no full CSS table
-  algorithm, column spanning, or `cellpadding`/`cellspacing` attributes), and
-  `hn.js` click handlers still need DOM/network APIs that are not implemented
-  (`innerHTML`/`outerHTML`, `nextElementSibling`, `insertAdjacentHTML`,
-  `fetch`, `XMLHttpRequest`, `URL`, `URLSearchParams`, `location`,
-  `encodeURIComponent`, `scrollIntoView`). The top-level script runs without
-  errors; interactive voting/collapsing is not verified.
+- Orange header bar, beige background, HN logo, vote arrows, story rows and
+  subtext lines render; `submit` and `login` sit at opposite ends.
+- `scripts_executed: 1`, `images_loaded: 3`, `layout_diagnostics: 0`,
+  `page_errors: 0`. The DOM/network APIs that `hn.js` click handlers need
+  (`innerHTML`, `nextElementSibling`, `fetch`, `URL`, `location`,
+  `encodeURIComponent`, etc.) are now present; interactive voting was not
+  clicked through in this screenshot run.
+- **Still wrong:** table layout remains approximate (no full CSS table
+  algorithm, column spanning, or `cellpadding`/`cellspacing`). `scrollIntoView`
+  is still missing.
+
+### `docs/screenshots/plain-wikipedia-web-browser.png` — https://en.wikipedia.org/wiki/Web_browser
+
+- Article title, site navigation, body paragraphs, infobox text and the lead
+  image render in the right order without raw CSS or overlapping blocks.
+- `images_loaded: 23`, `scripts_executed: 4` of 5 scripts, `page_errors: 0`,
+  `layout_diagnostics: 4` (two `UnsupportedBlockInsideInline`, two
+  `UnsupportedPositionSticky`).
+- **Still wrong:** sticky header elements stay in normal flow; a few icons
+  and style blocks are missing; the 4 layout diagnostics are visible only as
+  minor positioning differences, not broken layout.
+
+### `docs/screenshots/plain-bbc-news.png` — https://www.bbc.com/news
+
+- Top "Watch Live" row, BBC section navigation, edition bar and the lead
+  headline with its subheading render with correct contrast and no raw
+  fallback markup or dark overlay.
+- `images_loaded: 1`, `scripts_executed: 10` of 58 scripts,
+  `layout_diagnostics: 219` (mostly `UnsupportedDisplayGrid`,
+  `UnsupportedPositionSticky`, `UnsupportedBlockInsideInline`),
+  `page_errors: 66` (43 syntax errors in modern Next.js bundles, 2
+  `ReferenceError`s, and 21 WebP image decode failures).
+- **Still wrong:** the hero/top-story grid is empty and leaves a large blank
+  area because CSS grid layout is unsupported; most images are WebP and are
+  not decoded; the lead headline sits near the viewport edge, and the bottom
+  of the card row is clipped by the status bar. This is an honest first-paint
+  render, not BBC fidelity.
 
 ### `docs/screenshots/error-page.png` — http://127.0.0.1:1/
 
-- **Before/after:** centred error text, Retry button and F5 hint; no images.
-  Looks correct; no visible defects.
+- Centred error content, Retry button and F5 hint; no images, no visible
+  defects.
 
 ### `docs/screenshots/loading-state.png` — local slow HTTP server
 
-- **Before/after:** focused address bar with orange ring, orange progress
-  bar, "Loading..." status and New Tab page; no images. Looks correct; no
-  visible defects.
+- Focused address bar with orange ring, orange progress bar, "Loading..."
+  status and New Tab page; no images, no visible defects.
 
 ## Proof and checks
 
-- New tests in `tests/visual_phase13.rs` (7 tests): float right with text
-  wrapping and `clear`, legacy `bgcolor` with CSS override, multiple
-  background layers/gradients/explicit sizes and gradient display commands,
-  `vertical-align` for text and atomic boxes, `vh`/`vw` resolution, simple
-  block-in-inline conversion and table-cell width distribution, and regex
-  literal parse/run.
-- New tests in `crates/vanta-js/tests/regex_literals.rs` (4 tests) cover
-  regex/division disambiguation, flags/classes/groups/quantifiers, invalid
-  patterns, and `RegExp`/`String.match`.
-- `cargo test --workspace`: passed (all test binaries ok).
+- `tests/phase14.rs` (3 end-to-end tests against local HTTP servers):
+  a page runs `fetch('/api/data')` and inserts JSON with `innerHTML` (asserts
+  the resulting DOM text and inserted `.loaded` element); a click on a button
+  updates text, `classList` and `dataset`, verified in the document; typing
+  into a search input and clicking submit runs the `submit` handler and
+  updates the page with the typed query.
+- `crates/vanta-js/tests/syntax_phase14.rs` (10 tests) covers each new syntax
+  family, classes, destructuring, spread/rest, optional chaining/nullish,
+  templates, arrows and `for...in`; `dom_phase14.rs` (3 tests) covers DOM,
+  form and event APIs; `web_phase14.rs` (5 tests) covers URL/params/encoding,
+  host `fetch` resolve/reject, sync and async XHR, and timers;
+  `regex_literals.rs` (4 tests) covers regex literals and `RegExp`/`String.match`.
+- `cargo test --workspace`: all test binaries ok (67 `test result: ok`, no
+  failures).
 - `cargo fmt --all -- --check` and
   `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- Render summaries: Rust `images_loaded: 9`, `fonts_loaded: 45`,
-  `layout_diagnostics: 0`, `page_errors: 7`; GNU mirror `images_loaded: 6`,
-  `layout_diagnostics: 0`, `page_errors: 0`; Hacker News `images_loaded: 3`,
-  `layout_diagnostics: 0`, `scripts_executed: 1`, `page_errors: 0`;
-  example.com `layout_diagnostics: 0`, `page_errors: 1` (external `s.js`
-  spread syntax).
+- Render summaries: example.com `page_errors: 0`, `layout_diagnostics: 0`;
+  Hacker News `page_errors: 0`, `layout_diagnostics: 0`; rust-lang.org
+  `page_errors: 0`, `images_loaded: 13`, `layout_diagnostics: 0`; GNU mirror
+  `page_errors: 0`, `images_loaded: 6`; Wikipedia `page_errors: 0`,
+  `images_loaded: 23`, `layout_diagnostics: 4`; BBC `page_errors: 66`,
+  `images_loaded: 1`, `layout_diagnostics: 219`.
 
 ## Remaining general gaps
 
-Full CSS table layout (column spanning, `cellpadding`/`cellspacing`, complex
-row/column sizing), full float avoidance/clearance edge cases, `vmin`/`vmax`,
-`calc()`/`min()`/`max()`/`clamp()`, full named-colour and Color 4 spaces,
-`background-clip`/`background-origin`/`background-attachment`, gradient
-colour interpolation spaces and repeating gradients, GPU gradient rendering
-(the GPU path uses an average colour), and the remaining JavaScript syntax
-and DOM/network APIs listed in `docs/KNOWN_GAPS.md` are still unsupported.
+CSS grid layout and sticky positioning, WebP/JPEG/GIF/SVG image decoding,
+full CSS table layout, modern JavaScript still absent from the subset
+(generators, `async`/`await`, modules, `Map`/`Set`, `Proxy`, `Date`, typed
+arrays, BigInt, `eval`), full live collections, default form GET navigation,
+and the remaining DOM/event/network limits listed in
+`docs/KNOWN_GAPS.md` and `docs/specs/06-javascript.md`.

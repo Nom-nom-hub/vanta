@@ -3,10 +3,10 @@
 //!
 //! The supported syntax covers literals, `.`, anchors `^`/`$`, character
 //! classes and ranges, escapes (`\d`, `\w`, `\s`, `\n`, `\r`, `\t` and
-//! escaped punctuation), groups, alternation, and the usual `*`, `+`, `?`,
-//! `{m}`, `{m,}` and `{m,n}` quantifiers. Lookaround, named groups, and
-//! backreferences return a typed error instead of being silently treated as
-//! literals.
+//! escaped punctuation), groups, alternation, lookahead assertions, numbered
+//! backreferences, and the usual `*`, `+`, `?`, `{m}`, `{m,}` and `{m,n}`
+//! quantifiers. Lookbehind and named groups return a typed error instead of
+//! being silently treated as literals.
 
 /// Maximum number of matcher states produced by one node expansion.
 const MAX_STATES: usize = 4096;
@@ -196,6 +196,11 @@ enum Node {
     AnchorStart,
     AnchorEnd,
     WordBoundary,
+    Lookahead {
+        inner: Box<Node>,
+        positive: bool,
+    },
+    Backref(usize),
     Sequence(Vec<Node>),
     Alternation(Vec<Node>),
     Repeat {
@@ -307,9 +312,18 @@ impl PatternParser {
                             self.bump();
                         }
                         Some('=') | Some('!') => {
-                            return Err(RegexError::Unsupported(
-                                "lookahead assertions".to_string(),
-                            ));
+                            let positive = self.peek() == Some('=');
+                            self.bump();
+                            self.enter()?;
+                            let inner = self.parse_alternation()?;
+                            if self.bump() != Some(')') {
+                                return Err(RegexError::Syntax("missing ')'".to_string()));
+                            }
+                            self.leave();
+                            return Ok(Node::Lookahead {
+                                inner: Box::new(inner),
+                                positive,
+                            });
                         }
                         Some('<') => {
                             return Err(RegexError::Unsupported(
@@ -390,7 +404,18 @@ impl PatternParser {
             'f' => Ok(Node::Char('\u{000C}')),
             'v' => Ok(Node::Char('\u{000B}')),
             '0' => Ok(Node::Char('\0')),
-            '1'..='9' => Err(RegexError::Unsupported("backreferences".to_string())),
+            '1'..='9' => {
+                let mut index = ch.to_digit(10).unwrap_or(0) as usize;
+                while let Some(next) = self.peek() {
+                    if let Some(digit) = next.to_digit(10) {
+                        self.bump();
+                        index = index.saturating_mul(10).saturating_add(digit as usize);
+                    } else {
+                        break;
+                    }
+                }
+                Ok(Node::Backref(index))
+            }
             'x' => {
                 let value = self.parse_hex_digits(2)?;
                 Ok(Node::Char(value))
@@ -488,7 +513,9 @@ impl PatternParser {
             'r' => Ok(ClassItem::Literal('\r')),
             't' => Ok(ClassItem::Literal('\t')),
             'b' => Ok(ClassItem::Literal('\u{0008}')),
-            '1'..='9' => Err(RegexError::Unsupported("backreferences".to_string())),
+            '1'..='9' => Err(RegexError::Unsupported(
+                "backreferences in character classes".to_string(),
+            )),
             other => Ok(ClassItem::Literal(other)),
         }
     }
@@ -651,6 +678,37 @@ fn match_node(
             let right = chars.get(state.pos).is_some_and(|ch| is_word(*ch));
             if left != right {
                 Ok(vec![state])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        Node::Lookahead { inner, positive } => {
+            let result = match_node(inner, chars, state.clone(), flags, steps)?;
+            let matched = !result.is_empty();
+            if matched == *positive {
+                Ok(vec![state])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        Node::Backref(index) => {
+            let Some(Some((start, end))) = state.captures.get(*index).copied() else {
+                return Ok(Vec::new());
+            };
+            let captured = &chars[start..end];
+            if state.pos + captured.len() > chars.len() {
+                return Ok(Vec::new());
+            }
+            let slice = &chars[state.pos..state.pos + captured.len()];
+            let matches = slice
+                .iter()
+                .zip(captured.iter())
+                .all(|(a, b)| chars_equal(*a, *b, flags));
+            if matches {
+                Ok(vec![MatchState {
+                    pos: state.pos + captured.len(),
+                    captures: state.captures,
+                }])
             } else {
                 Ok(Vec::new())
             }

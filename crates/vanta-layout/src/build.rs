@@ -93,6 +93,27 @@ fn build_element(
         };
         replaced_attr_width = parse_dimension("width");
         replaced_attr_height = parse_dimension("height");
+    } else if tag.eq_ignore_ascii_case("input") || tag.eq_ignore_ascii_case("textarea") {
+        let kind = if tag.eq_ignore_ascii_case("input") {
+            document
+                .get_attribute(element, "type")
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        } else {
+            String::new()
+        };
+        if matches!(kind.as_str(), "checkbox" | "radio") {
+            replaced_attr_width = Some(13.0);
+            replaced_attr_height = Some(13.0);
+        } else if tag.eq_ignore_ascii_case("textarea") {
+            replaced_attr_width = Some(160.0);
+            replaced_attr_height = Some(48.0);
+        } else {
+            replaced_attr_width = Some(160.0);
+            replaced_attr_height = Some(22.0);
+        }
     }
     if style.layout_excluded || style.display == Display::None {
         return Ok(None);
@@ -115,7 +136,11 @@ fn build_element(
             BoxKind::GridFallback
         }
     };
-    if tag.eq_ignore_ascii_case("img") && kind == BoxKind::Inline {
+    if (tag.eq_ignore_ascii_case("img")
+        || tag.eq_ignore_ascii_case("input")
+        || tag.eq_ignore_ascii_case("textarea"))
+        && kind == BoxKind::Inline
+    {
         kind = BoxKind::InlineBlock;
     }
     // The root element, floated boxes, and out-of-flow boxes are blockified
@@ -150,9 +175,9 @@ fn build_element(
             .flatten()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
-        boxes[id.0].replaced_attr_width = replaced_attr_width;
-        boxes[id.0].replaced_attr_height = replaced_attr_height;
     }
+    boxes[id.0].replaced_attr_width = replaced_attr_width;
+    boxes[id.0].replaced_attr_height = replaced_attr_height;
     let mut children = Vec::new();
     if tag.eq_ignore_ascii_case("select") {
         // A closed select renders one line (the selected or first option),

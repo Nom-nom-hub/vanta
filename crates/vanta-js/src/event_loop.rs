@@ -10,12 +10,14 @@ use crate::runtime::{ErrorKind, Runtime};
 use crate::value::{ObjRef, ObjectKind, PromiseData, PromiseReaction, PromiseStatus, Value};
 
 /// A scheduled timer.
+#[derive(Clone)]
 pub(crate) struct TimerEntry {
     pub(crate) id: u32,
     pub(crate) due_ms: f64,
     pub(crate) callback: Value,
     pub(crate) args: Vec<Value>,
     pub(crate) cancelled: bool,
+    pub(crate) interval_ms: Option<f64>,
 }
 
 /// A queued microtask.
@@ -51,6 +53,33 @@ impl Runtime {
             callback,
             args,
             cancelled: false,
+            interval_ms: None,
+        });
+        id
+    }
+
+    /// Schedules a repeating timer and returns its numeric id.
+    pub(crate) fn schedule_interval(
+        &mut self,
+        callback: Value,
+        delay_ms: f64,
+        args: Vec<Value>,
+    ) -> u32 {
+        let id = self.next_timer_id;
+        self.next_timer_id = self.next_timer_id.wrapping_add(1).max(1);
+        let delay = if delay_ms.is_finite() && delay_ms > 0.0 {
+            delay_ms
+        } else {
+            0.0
+        };
+        let due_ms = self.now_ms + delay;
+        self.timers.push(TimerEntry {
+            id,
+            due_ms,
+            callback,
+            args,
+            cancelled: false,
+            interval_ms: Some(delay),
         });
         id
     }
@@ -137,6 +166,58 @@ impl Runtime {
         }
     }
 
+    /// Resolves `result_data` with `value`, adopting a returned promise's
+    /// eventual state so `.then()` chains flatten like ECMAScript promises.
+    fn settle_with_value(&mut self, result_data: &Rc<RefCell<PromiseData>>, value: Value) {
+        if let Value::Object(object) = &value {
+            let source = {
+                let borrow = object.borrow();
+                match &borrow.kind {
+                    ObjectKind::Promise(data) => Some(data.clone()),
+                    _ => None,
+                }
+            };
+            if let Some(source) = source {
+                let status = source.borrow().status.clone();
+                match status {
+                    PromiseStatus::Fulfilled(value) => self.resolve_promise(result_data, value),
+                    PromiseStatus::Rejected(reason) => self.reject_promise(result_data, reason),
+                    PromiseStatus::Pending => {
+                        let data_fulfilled = result_data.clone();
+                        let on_fulfilled = self.make_native_function(
+                            "promise adopt resolve",
+                            1,
+                            Rc::new(move |rt, _doc, _this, args| {
+                                let value = args.first().cloned().unwrap_or(Value::Undefined);
+                                rt.resolve_promise(&data_fulfilled, value);
+                                Ok(Value::Undefined)
+                            }),
+                        );
+                        let data_rejected = result_data.clone();
+                        let on_rejected = self.make_native_function(
+                            "promise adopt reject",
+                            1,
+                            Rc::new(move |rt, _doc, _this, args| {
+                                let reason = args.first().cloned().unwrap_or(Value::Undefined);
+                                rt.reject_promise(&data_rejected, reason);
+                                Ok(Value::Undefined)
+                            }),
+                        );
+                        source.borrow_mut().handled = true;
+                        let (dummy, _dummy_data) = self.new_promise();
+                        source.borrow_mut().reactions.push(PromiseReaction {
+                            on_fulfilled: Some(on_fulfilled),
+                            on_rejected: Some(on_rejected),
+                            result: dummy,
+                        });
+                    }
+                }
+                return;
+            }
+        }
+        self.resolve_promise(result_data, value);
+    }
+
     fn run_job(&mut self, doc: &mut Document, job: Job) {
         match job {
             Job::Callback(callback) => {
@@ -165,7 +246,7 @@ impl Runtime {
                 match handler {
                     Some(handler) => {
                         match self.call_value(doc, &handler, Value::Undefined, &[payload]) {
-                            Ok(value) => self.resolve_promise(&result_data, value),
+                            Ok(value) => self.settle_with_value(&result_data, value),
                             Err(error) if self.budget_exhausted => self.report_uncaught(error),
                             Err(error) => self.reject_promise(&result_data, error.value),
                         }
@@ -224,8 +305,14 @@ impl Runtime {
         let target = self.now_ms + delta;
         self.drain_microtasks(doc);
         while let Some(index) = self.next_timer_index(target) {
-            let timer = self.timers.remove(index);
-            self.now_ms = timer.due_ms;
+            let due_ms = self.timers[index].due_ms;
+            let timer = if self.timers[index].interval_ms.is_some() {
+                self.timers[index].due_ms = f64::INFINITY;
+                self.timers[index].clone()
+            } else {
+                self.timers.remove(index)
+            };
+            self.now_ms = due_ms;
             self.reset_step_budget();
             if let Err(error) = self.call_value(doc, &timer.callback, Value::Undefined, &timer.args)
             {
@@ -234,6 +321,12 @@ impl Runtime {
                 if exhausted {
                     break;
                 }
+            }
+            if let Some(interval) = timer.interval_ms
+                && let Some(entry) = self.timers.iter_mut().find(|entry| entry.id == timer.id)
+                && !entry.cancelled
+            {
+                entry.due_ms = self.now_ms + interval;
             }
             self.drain_microtasks(doc);
             if self.budget_exhausted {
@@ -294,7 +387,15 @@ impl Runtime {
             if due_ms > self.now_ms {
                 self.now_ms = due_ms;
             }
-            let timer = self.timers.remove(index);
+            let timer = if self.timers[index].interval_ms.is_some() {
+                // Keep repeating timers in the list while their callback runs so
+                // clearInterval() can cancel them. Park them at infinity so the
+                // scheduler cannot pick them again until rescheduled below.
+                self.timers[index].due_ms = f64::INFINITY;
+                self.timers[index].clone()
+            } else {
+                self.timers.remove(index)
+            };
             self.reset_step_budget();
             if let Err(error) = self.call_value(doc, &timer.callback, Value::Undefined, &timer.args)
             {
@@ -303,6 +404,12 @@ impl Runtime {
                 if exhausted {
                     return Err(error);
                 }
+            }
+            if let Some(interval) = timer.interval_ms
+                && let Some(entry) = self.timers.iter_mut().find(|entry| entry.id == timer.id)
+                && !entry.cancelled
+            {
+                entry.due_ms = self.now_ms + interval;
             }
             self.drain_microtasks(doc);
             if self.budget_exhausted {

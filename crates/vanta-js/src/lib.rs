@@ -16,6 +16,8 @@ mod eval;
 mod event_loop;
 mod host_event;
 mod json;
+/// Host network hook for script-driven requests.
+pub mod net;
 /// Recursive-descent parser.
 pub mod parser;
 /// First-party regular-expression parser and matcher.
@@ -26,10 +28,12 @@ pub mod source;
 /// Tokenizer types and entry point.
 pub mod token;
 mod value;
+mod web;
 mod web_storage;
 
 pub use error::{JsError, StackFrame};
 pub use host_event::HostEventInit;
+pub use net::{FetchRequest, FetchResponse, NetworkHost, NetworkHostRef};
 pub use parser::{ParserOptions, parse_script, parse_script_with};
 pub use runtime::{
     ConsoleEntry, ConsoleLevel, DEFAULT_STEP_LIMIT, ErrorKind, MAX_ARRAY_LENGTH, MAX_CONSOLE_BYTES,

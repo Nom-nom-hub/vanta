@@ -1,4 +1,4 @@
-# Known Gaps — Phase 13 with Phases 1–12
+# Known Gaps — Phase 14 with Phases 1–13
 
 Status date: 2026-12-16. This file lists what the Phase 7–9 networking stack,
 loader, security layer, browser shell/storage, Phase 6 JavaScript engine, Phase
@@ -377,15 +377,15 @@ Summary of what is not implemented or limited:
 
 | Area | Gap | Effect |
 | --- | --- | --- |
-| Unsupported syntax | No classes, `extends`/`super`, generators/`yield`, `async`/`await`, template literals, BigInt literals, destructuring (params/declarations/assignment), spread/rest, `for...in`, optional chaining (`?.`), object literal shorthand/computed keys/methods/getters/setters, `with`, `import`/`export`, HTML comments, line-continuation escapes, or `Function` constructor/`eval`. Regular-expression literals are supported (flags `g i m s u y`, literals, anchors, classes, groups, alternation, greedy/lazy quantifiers); lookaround, named groups, backreferences, and invalid ranges are rejected with syntax errors. | Scripts using the remaining constructs fail to parse; `hn.js` now parses and runs top-level code. |
-| Built-ins | Missing `Map`, `Set`, `WeakMap`, `WeakSet`, `Symbol`, `Date`, `Proxy`, `Reflect`, `Intl`, typed arrays/`ArrayBuffer`, `BigInt`, URI encode/decode functions, `setInterval`/`clearInterval`, `encodeURI` family, `performance`, `location`, `navigator`, `history`, `localStorage`. Partial `Array` (no `splice`, `unshift`, `flat`, `flatMap`, `fill`, `findIndex`, `reduceRight`, iterators), partial `String` (`match` is regex-aware; `replace`/`replaceAll`/`split`/`search` still accept string patterns only; no `substr`), partial `Number`/`Math`, no primitive wrapper internal slots (`new String/Number/Boolean` objects fail prototype methods). `RegExp` constructor and prototype `test`/`exec`/`toString` exist. | Many real pages and libraries will not run; see the spec for exact lists. |
-| Semantics gaps | No `Symbol` keys/properties, no property descriptors invariants beyond basic flags, no `Object.freeze`/`seal`/`preventExtensions`, no getters/setters in object literals, no `Object.prototype.__proto__`, no `Proxy` traps, no proper `Array.prototype` hole handling in all helpers, no `class` fields, no lexical `super`. `Object.prototype.toString` and `console` formatting are approximate. | Some ES behavior differs from ECMAScript on edge cases. |
+| Unsupported syntax | Supported by Phase 14: spread/rest, array/object/parameter destructuring, optional chaining, nullish coalescing, template literals (untagged), classes (`extends`/`super`, statics, getters/setters), `for...in`, object shorthand/computed/method/getter/setter literals, arrow parameters with destructuring/rest/defaults, and regex lookahead/backreferences. Still unsupported: generators/`yield`, `async`/`await`, BigInt literals, `new.target`, class fields, private members, tagged templates, `with`, `import`/`export`, HTML comments, line-continuation escapes, `Function` constructor/`eval`. | Modern framework bundles still fail to parse; BBC News reports 43 syntax errors across Next.js bundles. |
+| Built-ins | Added in Phase 14: `Symbol(description)` (minimal object, not a primitive symbol), `Object.freeze`/`isFrozen`/`getOwnPropertyNames`, `Array.splice`/`unshift`, `String.substr`, regex-aware `replace`/`split`, `setInterval`/`clearInterval`, `navigator` basics, `URL`/`URLSearchParams`/`Headers`/`location`, `fetch`/`XMLHttpRequest`, and URI encode/decode functions. Still missing: `Map`/`Set`/`WeakMap`/`WeakSet`, `Date`, `Proxy`/`Reflect`, `Intl`, typed arrays/`ArrayBuffer`, `BigInt`, full `Symbol`/well-known symbols, `performance`/`history`, `AbortController`, `Array.flat`/`flatMap`/`fill`/iterators, `String.search`, and `eval`. | Many libraries still fail; BBC reports 2 `ReferenceError`s after parsing failures. |
+| Semantics gaps | Classes/`super` calls and methods work, object literal getters/setters/shorthand/computed keys work, and `Promise` resolution adopts another promise. Still missing: full property-descriptor invariants, `Object.seal`/`preventExtensions`, class fields, full symbol keys/well-known symbols, `Proxy` traps, complete hole handling in all array helpers, and exact `Object.prototype.toString`/`console` formatting. | Some ES edge cases differ from ECMAScript. |
 | Strings | UTF-8 scalar-value length/indexing/slicing instead of UTF-16 code units; no surrogate values. | Results differ for astral-plane (non-BMP) characters and UTF-16 code-unit idioms. |
 | Memory model | `Rc`/`RefCell` reference counting with no GC; cyclic objects, closures, and prototype references leak until the whole `Runtime` is dropped. No heap quota, object count, or allocation accounting. `arguments`, wrapper caches, and timers can hold references alive. | Long-lived runtimes with cyclic object graphs grow without bound; no measured memory per object. |
 | Parser/interpreter limits | Parser nesting cap 64, call depth 256, JSON depth 256, prototype guard 10,000, array helper iteration cap 10,000,000, string repeat/pad cap 1,000,000; `run_event_loop` cap 10,000 timer tasks, microtask cap 10,000 per checkpoint. No bytecode/JIT; tree-walking with per-call AST cloning is slow. | Deeply nested legitimate scripts fail early; infinite timers/microtasks end with a recorded `RangeError`; performance is benchmark-baseline only. |
-| Promises/event loop | Promise constructor/`then`/`catch`/`finally` only; no thenable adoption (resolving with a promise stores it as a value), no `all`/`race`/`allSettled`/`any`, no async/await, no unhandled-rejection reporting. Virtual clock has no HTML timer nesting clamp, no real wall-clock scheduling, no intervals, no worker/network task sources, no rendering integration. | Promise interop differs from browsers; timers only advance when the host calls `advance_time` or `run_event_loop`; unhandled rejections are silent. |
-| DOM bindings | `getElementsByClassName`/`getElementsByTagName` exist on document/element wrappers. Still missing: `innerHTML`/`outerHTML`, `nextElementSibling`, `insertAdjacentHTML`, `style.cssText`, `dataset`, live `children` collections, `closest`, `matches`, `contains`, `insertBefore`/`replaceChild` (JS wrappers expose `appendChild`/`removeChild`/`append`), `remove()`, `cloneNode`, `DocumentFragment`, `Text`/`Comment` constructors, `fetch`, `XMLHttpRequest`, `URL`, `URLSearchParams`, `location`, `encodeURIComponent`, `scrollIntoView`, or `window` sizing/location APIs. `style` supports only 16 camelCase properties plus three methods; values are not CSS-validated. `querySelectorAll` returns a snapshot array. `classList` invalid-token errors are mapped to `TypeError` rather than `DOMException`. No `NodeList`/`HTMLCollection`/`DOMException` classes. | Scripts using broader DOM/network APIs fail with `TypeError`/`undefined`; `hn.js` top-level runs, but click handlers that call these APIs do not work. CSS validity and style errors only surface at re-style time. |
-| Events | Only `Event` (no `MouseEvent`, `KeyboardEvent`, `CustomEvent`, input events, `DOMContentLoaded`, `load`), no event classes hierarchy/`instanceof`, no inline `onclick` attributes, no default actions, no window event target, no shadow retargeting, no listener on non-Element/Document targets. JS listeners are separate from Phase 2 Rust listeners and host/preventDefault/passive details are minimal (no `inPassiveListener` beyond passive cancel block, no full signature/duplicate-callback edge cases with object listeners). `Event` created by host dispatch has no `isTrusted` distinction. | Real page interaction and Rust↔JS event interop are limited; tests dispatch synthetic events explicitly. |
+| Promises/event loop | Promise constructor/`then`/`catch`/`finally` with promise adoption; `setInterval`/`clearInterval` and `setTimeout`/`clearTimeout`; `fetch`/async XHR use the host network hook. No `all`/`race`/`allSettled`/`any`, no async/await, no unhandled-rejection reporting, no HTML timer nesting clamp, no real wall-clock scheduling while the browser is idle, and no worker/stream task sources. | Timers only advance when the host calls `advance_time`/`run_event_loop` or during loader script execution; unhandled rejections are silent. |
+| DOM bindings | Added in Phase 14: `innerHTML`/`outerHTML` get/set, `insertAdjacentHTML`, `nextElementSibling`/`previousElementSibling`, `dataset`, `attributes`, live `value`/`checked`/`selected`, `form`/`elements`, `createElement`/`createTextNode`/`createComment`, `append`/`prepend`, `click`/`submit`/`requestSubmit`/`focus`/`blur`, `document.cookie`, `activeElement`, and `window` listener methods. Still missing: `style.cssText`, live `children`/`childNodes`/`querySelectorAll` collections, `closest`/`matches`/`contains`, `insertBefore`/`replaceChild`, `remove()`, `cloneNode`, `DocumentFragment`, `scrollIntoView`, and `NodeList`/`HTMLCollection`/`DOMException` classes. `style` still has only 16 camelCase properties, and forms lack browser-default GET navigation. | Broad scripts work more often, but live-collection and layout-control APIs still fail; `hn.js` handlers have their APIs, while BBC bundles fail mostly on missing syntax/browser globals. |
+| Events | `addEventListener`/`removeEventListener`, inline `on<type>` handlers, `onclick`, bubbling/capture/once/passive, `preventDefault`, and host click/key/input/submit/focus/blur/wheel dispatch exist; `window` supports listener registration/dispatch in the runtime. Still no `MouseEvent`/`KeyboardEvent`/`CustomEvent` constructor hierarchy, no `DOMContentLoaded`/`load`, no `isTrusted` distinction, no shadow retargeting, no checkbox/radio default toggling or form GET navigation, and JS listeners remain separate from Phase 2 Rust listeners. | Interactive page scripts can update the DOM and handle clicks/forms, but browser-default behaviors and full event classes are incomplete. |
 | Testing and integration | No test262 harness/score, no fuzzing/property suite, no real-page corpus, no `document.currentScript`, no ES modules, no source maps, no Node differential beyond one fixture (used only as test expectation, never a dependency), no browser/render loop integration. Phase 7 `PageLoader` adds page-load classic `<script>` execution after parsing, but not parser-integrated scheduling or module scripts. | No ECMAScript conformance percentage or real-website compatibility claim; The Phase 8 shell executes page-load scripts through `PageLoader` only and does not pump JS timers/microtasks on wall-clock schedules while idle; DOM/JS event classes and default actions remain a narrow subset. |
 
 
@@ -486,10 +486,11 @@ startup, memory-per-tab, or binary-size measurement was taken.
   insertion checks, and reporting endpoints are not implemented. Inline
   `<style>` elements are checked (nonce-aware) but `style` attributes are not.
 - **CORS/same-origin:** checks apply to loader subresources with `crossorigin`
-  metadata; there is no JS Fetch/XHR, no preflight issuance (only validation
-  API), no redirect CORS method rewrite, and no `no-cors` opaque filtering
-  beyond rejecting disallowed cross-origin requests. Only simple GET loading
-  exists.
+  metadata. Phase 14 adds script `fetch`/XHR through the loader host, which
+  applies cache, CORS, CSP `connect-src`, mixed-content, Origin, and cookie
+  rules. Still no preflight issuance (only validation API), no CORS redirect
+  method rewrite, no `no-cors` opaque filtering, no streams/SSE/WebSocket,
+  and no `AbortController`.
 - **Mixed content/secure context:** active mixed content is blocked and
   `upgrade-insecure-requests` is honored; passive mixed content (images/media)
   is not applicable because images/media are not loaded. `navigator`/powerful
@@ -512,10 +513,13 @@ startup, memory-per-tab, or binary-size measurement was taken.
   fuzz targets ran for 10 seconds each; there is no long-running fuzzing/CI
   corpus, no MSRV CI matrix beyond local Rust 1.89+ build, and no proof of
   absence of bugs.
-- **Real pages:** seven sites were fetched and rendered headlessly; real JS
-  subset failures, missing resources, and CSP blocks remain (see
-  `docs/COMPATIBILITY_PHASE9.md`). No interactive browser-window session,
-  GPU path, or modern-site compatibility claim was verified.
+- **Real pages:** eight site views were rendered headlessly in Phase 14
+  (example.com, Hacker News, rust-lang.org, GNU mirror, Wikipedia Web browser,
+  BBC News, error page, loading page). example.com/Hacker News/rust-lang.org
+  now report `page_errors: 0`; BBC News still reports 66 page errors and only
+  renders a partial first paint (see `docs/VISUAL_FIDELITY.md`). No interactive
+  browser-window session, GPU path, or modern-site compatibility claim was
+  verified.
 
 
 ## Phase 10 image and font gaps
@@ -543,7 +547,8 @@ startup, memory-per-tab, or binary-size measurement was taken.
 - **Loading/security:** image/font fetches use the existing loader, cache,
   CORS, mixed-content, CSP, and subresource limit checks. `@import` media
   conditions are parsed but not evaluated; imported stylesheet cycles are
-  bounded by a visited set/depth limit. `data:` URLs are not fetched.
+  bounded by a visited set/depth limit. Phase 14 adds `data:` URL decoding for
+  images; data URL fonts and other schemes remain unsupported.
 - **Real-site evidence:** the Phase 10 seven-site run loaded images on six
   sites and web fonts on rust-lang; BBC's WebP images and MDN/BBC WOFF2 fonts
   remain placeholders/fallback. See `docs/COMPATIBILITY_PHASE10.md`.
@@ -595,9 +600,50 @@ startup, memory-per-tab, or binary-size measurement was taken.
   approximation (single auto cell fills the row; multiple auto cells share
   leftover width weighted toward the widest natural cell). No full CSS table
   algorithm, column spanning, or `cellpadding`/`cellspacing`.
-- **JavaScript on Hacker News:** `hn.js` parses and runs its top-level code
-  with regex literal support. Click handlers still depend on unimplemented
-  DOM/network APIs (`innerHTML`/`outerHTML`, `nextElementSibling`,
-  `insertAdjacentHTML`, `fetch`, `XMLHttpRequest`, `URL`, `URLSearchParams`,
-  `location`, `encodeURIComponent`, `scrollIntoView`), and `replace`/`split`/
-  `search` are not regex-aware yet.
+- **JavaScript on Hacker News (Phase 13 note; Phase 14 update):** `hn.js`
+  parses and runs its top-level code with regex literal support. Phase 14
+  supplies the DOM/network APIs its click handlers need (`innerHTML`/
+  `outerHTML`, `nextElementSibling`, `insertAdjacentHTML`, `fetch`,
+  `XMLHttpRequest`, `URL`, `URLSearchParams`, `location`, `encodeURIComponent`,
+  regex-aware `replace`/`split`); `scrollIntoView` and `String.search` remain
+  missing, and voting/collapsing was not manually clicked through.
+
+
+## Phase 14 scripting and real-page gaps (2026-12-16)
+
+- **JavaScript subset:** generators, `async`/`await`, BigInt, `Map`/`Set`/
+  `WeakMap`/`WeakSet`, `Date`, `Proxy`/`Reflect`, `Intl`, typed arrays,
+  `Function`/`eval`, full `Symbol`/well-known symbols, class fields/private
+  members, tagged templates, and ES modules (`type="module"` scripts are
+  skipped) are not implemented. BBC News has 43 syntax errors and 2
+  `ReferenceError`s from modern Next.js bundles.
+- **DOM/form limits:** `innerHTML`/`outerHTML` parse fragments with `vanta-html`
+  but are not sanitizers; `querySelectorAll`, `children`, and `childNodes`
+  remain snapshots; `insertBefore`/`replaceChild`/`remove`/`cloneNode`/
+  `scrollIntoView` are missing; checkboxes/radios have live `checked` state but
+  no browser-default toggling; a form `submit` event can be handled or
+  prevented, but an un-prevented form does not navigate to its `action` URL.
+  `dataset` writes are flushed to attributes when the DOM is next observed
+  (for example after event dispatch or `getAttribute`), because there is no
+  Proxy trap for immediate interception.
+- **Events/timers:** no `MouseEvent`/`KeyboardEvent`/`CustomEvent` classes, no
+  `DOMContentLoaded`/`load` events, no `isTrusted`, no shadow retargeting, and
+  no wall-clock timer pumping while the browser sits idle; intervals and
+  timeouts run under the deterministic virtual clock. Pointer button/modifier
+  fields are minimal.
+- **Network:** `fetch`/XHR are sequential and fully buffered through the loader
+  host; no streams, SSE, WebSocket, `AbortController`, preflight issuance,
+  binary `responseType`, upload progress, or persistent HTTP cache. Script
+  requests still honor CSP `connect-src`, CORS, mixed-content, Origin, and
+  cookie/credential rules; a runtime with no installed host rejects requests.
+- **Layout/CSS for real pages:** CSS grid and sticky positioning are still
+  unsupported, so BBC News leaves its top-story grid blank and Wikipedia
+  reports four layout diagnostics; WebP images are not decoded so BBC loads
+  only 1 image and reports 21 image errors. `visibility: hidden|collapse` and
+  UA `noscript { display: none; }` now hide content, and `data:` image URLs
+  decode, but `data:` fonts/other schemes remain unsupported.
+- **Screenshots:** eight PNG + TXT pairs are in `docs/screenshots/`
+  (`plain-wikipedia-web-browser` and `plain-bbc-news` added in Phase 14).
+  BBC News is an honest partial first paint (navigation/headline only, large
+  blank grid area), not full fidelity. GNU still uses the local mirror because
+  `www.gnu.org` timed out from the sandbox.

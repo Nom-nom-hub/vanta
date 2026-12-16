@@ -184,6 +184,8 @@ pub struct ResourcePlan {
     pub preloaded_fonts: Vec<usize>,
     /// Final document URL, used by the worker for cookie and CORS context.
     pub document_url: Option<Url>,
+    /// Inline `data:` image assets decoded during planning (original URL, bytes).
+    pub data_images: Vec<(String, Vec<u8>)>,
 }
 
 /// A parsed document plus its resource plan and pre-fetch errors.
@@ -746,6 +748,16 @@ pub fn plan_css_dependencies(
             }
         }
         for reference in collect_css_background_urls(&stylesheet) {
+            if reference.len() >= 5 && reference[..5].eq_ignore_ascii_case("data:") {
+                match decode_data_url(&reference) {
+                    Some(bytes) => prepared.plan.data_images.push((reference, bytes)),
+                    None => errors.push(PageError::Asset {
+                        url: reference,
+                        message: "invalid data: URL".to_string(),
+                    }),
+                }
+                continue;
+            }
             let target = match base.join(&reference) {
                 Ok(url) => url,
                 Err(error) => {
@@ -947,6 +959,16 @@ fn plan_resources_with_policy(
 
     let image_refs = collect_images(document, &mut errors);
     for image in image_refs {
+        if image.src.len() >= 5 && image.src[..5].eq_ignore_ascii_case("data:") {
+            match decode_data_url(&image.src) {
+                Some(bytes) => plan.data_images.push((image.src, bytes)),
+                None => errors.push(PageError::Asset {
+                    url: image.src,
+                    message: "invalid data: URL".to_string(),
+                }),
+            }
+            continue;
+        }
         let target = match final_url.join(&image.src) {
             Ok(url) => url,
             Err(error) => {
@@ -1120,6 +1142,8 @@ fn is_security_error(error: &PageError) -> bool {
 pub struct LoadedAsset {
     /// Final URL after redirects.
     pub url: Url,
+    /// Original `data:` URL for inline assets.
+    pub data_url: Option<String>,
     /// Raw response bytes.
     pub bytes: Vec<u8>,
     /// Response body size in bytes.
@@ -1244,6 +1268,7 @@ pub fn assemble_page_with_storage(
     } = prepared;
     let mut runtime = Runtime::new();
     runtime.install_secure_context(secure_context);
+    crate::network_host::install(&mut runtime, &final_url, &csp);
     if let Some(setup) = storage {
         runtime.install_web_storage(setup.origin, setup.host);
     }
@@ -1292,6 +1317,7 @@ pub fn assemble_page_with_storage(
                 }
                 images.push(LoadedAsset {
                     url: resource.final_url,
+                    data_url: None,
                     bytes: resource.bytes,
                     source_bytes: resource.source_bytes,
                 });
@@ -1306,6 +1332,14 @@ pub fn assemble_page_with_storage(
                 errors.push(PageError::Internal { message });
             }
         }
+    }
+    for (data_url, bytes) in &plan.data_images {
+        images.push(LoadedAsset {
+            url: final_url.clone(),
+            data_url: Some(data_url.clone()),
+            bytes: bytes.clone(),
+            source_bytes: bytes.len(),
+        });
     }
     for planned in &plan.fonts {
         let fetch_index = planned.fetch_index;
@@ -1353,6 +1387,7 @@ pub fn assemble_page_with_storage(
             }
             preloaded_fonts.push(LoadedAsset {
                 url: resource.final_url,
+                data_url: None,
                 bytes: resource.bytes,
                 source_bytes: resource.source_bytes,
             });
@@ -1525,4 +1560,73 @@ pub fn assemble_page_with_storage(
         csp,
         secure_context,
     }
+}
+
+fn decode_data_url(input: &str) -> Option<Vec<u8>> {
+    let rest = input.strip_prefix("data:").or_else(|| {
+        if input.len() >= 5 && input[..5].eq_ignore_ascii_case("data:") {
+            Some(&input[5..])
+        } else {
+            None
+        }
+    })?;
+    let (meta, payload) = rest.split_once(',')?;
+    let is_base64 = meta
+        .split(';')
+        .any(|part| part.trim().eq_ignore_ascii_case("base64"));
+    if is_base64 {
+        decode_base64(payload.trim())
+    } else {
+        Some(percent_decode(payload))
+    }
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => u32::from(byte - b'A'),
+            b'a'..=b'z' => u32::from(byte - b'a') + 26,
+            b'0'..=b'9' => u32::from(byte - b'0') + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buffer >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn percent_decode(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
 }

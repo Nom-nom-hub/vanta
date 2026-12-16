@@ -10,7 +10,7 @@ use crate::error::JsError;
 use crate::parser::parse_script;
 use crate::runtime::{Control, Runtime};
 use crate::source::{SourceFile, Span};
-use crate::value::{Object, ObjectKind, Property, Value};
+use crate::value::{ObjRef, Object, ObjectKind, Property, PropertyKind, Value};
 
 /// Hint for `ToPrimitive`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +218,19 @@ impl Runtime {
                 iterable,
                 body,
             } => self.exec_for_of(doc, *kind, target, iterable, body, None),
+            StmtKind::ForIn {
+                kind,
+                target,
+                object,
+                body,
+            } => self.exec_for_in(doc, *kind, target, object, body, None),
+            StmtKind::Class(class) => {
+                let value = self.eval_class(doc, class)?;
+                if let Some(name) = &class.name {
+                    self.declare_lexical(&self.env.clone(), name, value, true);
+                }
+                Ok(Control::Normal(Value::Undefined))
+            }
             StmtKind::Break(label) => Ok(Control::Break(label.clone())),
             StmtKind::Continue(label) => Ok(Control::Continue(label.clone())),
             StmtKind::Return(argument) => {
@@ -248,6 +261,7 @@ impl Runtime {
                         | StmtKind::DoWhile { .. }
                         | StmtKind::For { .. }
                         | StmtKind::ForOf { .. }
+                        | StmtKind::ForIn { .. }
                 ) {
                     self.exec_labeled_loop(doc, label, body)
                 } else {
@@ -290,6 +304,12 @@ impl Runtime {
                 iterable,
                 body,
             } => self.exec_for_of(doc, *kind, target, iterable, body, Some(label)),
+            StmtKind::ForIn {
+                kind,
+                target,
+                object,
+                body,
+            } => self.exec_for_in(doc, *kind, target, object, body, Some(label)),
             _ => self.exec_stmt(doc, body),
         };
         match result? {
@@ -309,41 +329,295 @@ impl Runtime {
         match kind {
             VarKind::Var => {
                 for declarator in decls {
-                    if let Some(init) = &declarator.init {
-                        let value = self.eval_expr(doc, init)?;
-                        self.declare_var(&declarator.name, Some(value));
-                    } else {
-                        self.declare_var(&declarator.name, None);
-                    }
+                    let value = match &declarator.init {
+                        Some(init) => self.eval_expr(doc, init)?,
+                        None => Value::Undefined,
+                    };
+                    self.bind_pattern_var(doc, &declarator.pattern, value)?;
                 }
             }
             VarKind::Let | VarKind::Const => {
                 let mutable = kind == VarKind::Let;
                 for declarator in decls {
-                    let env = self.env.clone();
-                    env.borrow_mut().bindings.insert(
-                        declarator.name.clone(),
-                        Binding {
-                            value: Value::Undefined,
-                            mutable,
-                            initialized: false,
-                        },
-                    );
+                    for name in pattern_names(&declarator.pattern) {
+                        self.env.borrow_mut().bindings.insert(
+                            name,
+                            Binding {
+                                value: Value::Undefined,
+                                mutable,
+                                initialized: false,
+                            },
+                        );
+                    }
                 }
                 for declarator in decls {
                     let value = match &declarator.init {
                         Some(init) => self.eval_expr(doc, init)?,
                         None => Value::Undefined,
                     };
-                    if let Some(binding) = self.env.borrow_mut().bindings.get_mut(&declarator.name)
-                    {
-                        binding.value = value;
-                        binding.initialized = true;
-                    }
+                    let env = self.env.clone();
+                    self.bind_pattern_lexical(doc, &declarator.pattern, value, &env, mutable)?;
                 }
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn bind_pattern_var(
+        &mut self,
+        doc: &mut Document,
+        pattern: &Pattern,
+        value: Value,
+    ) -> Result<(), JsError> {
+        match pattern {
+            Pattern::Ident { name, .. } => {
+                self.declare_var(name, Some(value));
+                Ok(())
+            }
+            Pattern::Default {
+                target, default, ..
+            } => {
+                let value = if value.is_undefined() {
+                    self.eval_expr(doc, default)?
+                } else {
+                    value
+                };
+                self.bind_pattern_var(doc, target, value)
+            }
+            Pattern::Rest { target, .. } => self.bind_pattern_var(doc, target, value),
+            Pattern::Array { elements, .. } => {
+                let items = self.iterable_values(doc, &value)?;
+                for (index, element) in elements.iter().enumerate() {
+                    let Some(element) = element else {
+                        continue;
+                    };
+                    if let Pattern::Rest { target, .. } = element {
+                        let rest = items.get(index..).unwrap_or(&[]).to_vec();
+                        let rest_value = self.new_array_value(rest);
+                        self.bind_pattern_var(doc, target, rest_value)?;
+                        break;
+                    }
+                    let item = items.get(index).cloned().unwrap_or(Value::Undefined);
+                    self.bind_pattern_var(doc, element, item)?;
+                }
+                Ok(())
+            }
+            Pattern::Object { properties, .. } => {
+                let mut excluded = Vec::new();
+                for property in properties {
+                    match property {
+                        PatternProperty::Key {
+                            key,
+                            computed,
+                            pattern,
+                            ..
+                        } => {
+                            let key = if let Some(expr) = computed {
+                                let key_value = self.eval_expr(doc, expr)?;
+                                self.js_to_string(doc, &key_value)?
+                            } else {
+                                key.clone()
+                            };
+                            excluded.push(key.clone());
+                            let item = self.get_property(doc, &value, &key)?;
+                            self.bind_pattern_var(doc, pattern, item)?;
+                        }
+                        PatternProperty::Rest { pattern, .. } => {
+                            let rest = self.object_rest(doc, &value, &excluded)?;
+                            self.bind_pattern_var(doc, pattern, rest)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn bind_pattern_lexical(
+        &mut self,
+        doc: &mut Document,
+        pattern: &Pattern,
+        value: Value,
+        env: &EnvRef,
+        mutable: bool,
+    ) -> Result<(), JsError> {
+        match pattern {
+            Pattern::Ident { name, .. } => {
+                env.borrow_mut().bindings.insert(
+                    name.clone(),
+                    Binding {
+                        value,
+                        mutable,
+                        initialized: true,
+                    },
+                );
+                Ok(())
+            }
+            Pattern::Default {
+                target, default, ..
+            } => {
+                let value = if value.is_undefined() {
+                    self.eval_expr(doc, default)?
+                } else {
+                    value
+                };
+                self.bind_pattern_lexical(doc, target, value, env, mutable)
+            }
+            Pattern::Rest { target, .. } => {
+                self.bind_pattern_lexical(doc, target, value, env, mutable)
+            }
+            Pattern::Array { elements, .. } => {
+                let items = self.iterable_values(doc, &value)?;
+                for (index, element) in elements.iter().enumerate() {
+                    let Some(element) = element else {
+                        continue;
+                    };
+                    if let Pattern::Rest { target, .. } = element {
+                        let rest = items.get(index..).unwrap_or(&[]).to_vec();
+                        let rest_value = self.new_array_value(rest);
+                        self.bind_pattern_lexical(doc, target, rest_value, env, mutable)?;
+                        break;
+                    }
+                    let item = items.get(index).cloned().unwrap_or(Value::Undefined);
+                    self.bind_pattern_lexical(doc, element, item, env, mutable)?;
+                }
+                Ok(())
+            }
+            Pattern::Object { properties, .. } => {
+                let mut excluded = Vec::new();
+                for property in properties {
+                    match property {
+                        PatternProperty::Key {
+                            key,
+                            computed,
+                            pattern,
+                            ..
+                        } => {
+                            let key = if let Some(expr) = computed {
+                                let key_value = self.eval_expr(doc, expr)?;
+                                self.js_to_string(doc, &key_value)?
+                            } else {
+                                key.clone()
+                            };
+                            excluded.push(key.clone());
+                            let item = self.get_property(doc, &value, &key)?;
+                            self.bind_pattern_lexical(doc, pattern, item, env, mutable)?;
+                        }
+                        PatternProperty::Rest { pattern, .. } => {
+                            let rest = self.object_rest(doc, &value, &excluded)?;
+                            self.bind_pattern_lexical(doc, pattern, rest, env, mutable)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn assign_pattern(
+        &mut self,
+        doc: &mut Document,
+        pattern: &Pattern,
+        value: Value,
+    ) -> Result<(), JsError> {
+        match pattern {
+            Pattern::Ident { name, span } => {
+                let expr = Expr {
+                    kind: ExprKind::Ident(name.clone()),
+                    span: *span,
+                };
+                let reference = self.eval_reference(doc, &expr)?;
+                let strict = self.current_strict();
+                self.set_reference(doc, &reference, value, strict)
+            }
+            Pattern::Default {
+                target, default, ..
+            } => {
+                let value = if value.is_undefined() {
+                    self.eval_expr(doc, default)?
+                } else {
+                    value
+                };
+                self.assign_pattern(doc, target, value)
+            }
+            Pattern::Rest { target, .. } => self.assign_pattern(doc, target, value),
+            Pattern::Array { elements, .. } => {
+                let items = self.iterable_values(doc, &value)?;
+                for (index, element) in elements.iter().enumerate() {
+                    let Some(element) = element else {
+                        continue;
+                    };
+                    if let Pattern::Rest { target, .. } = element {
+                        let rest = items.get(index..).unwrap_or(&[]).to_vec();
+                        let rest_value = self.new_array_value(rest);
+                        self.assign_pattern(doc, target, rest_value)?;
+                        break;
+                    }
+                    let item = items.get(index).cloned().unwrap_or(Value::Undefined);
+                    self.assign_pattern(doc, element, item)?;
+                }
+                Ok(())
+            }
+            Pattern::Object { properties, .. } => {
+                let mut excluded = Vec::new();
+                for property in properties {
+                    match property {
+                        PatternProperty::Key {
+                            key,
+                            computed,
+                            pattern,
+                            ..
+                        } => {
+                            let key = if let Some(expr) = computed {
+                                let key_value = self.eval_expr(doc, expr)?;
+                                self.js_to_string(doc, &key_value)?
+                            } else {
+                                key.clone()
+                            };
+                            excluded.push(key.clone());
+                            let item = self.get_property(doc, &value, &key)?;
+                            self.assign_pattern(doc, pattern, item)?;
+                        }
+                        PatternProperty::Rest { pattern, .. } => {
+                            let rest = self.object_rest(doc, &value, &excluded)?;
+                            self.assign_pattern(doc, pattern, rest)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn object_rest(
+        &mut self,
+        doc: &mut Document,
+        value: &Value,
+        excluded: &[String],
+    ) -> Result<Value, JsError> {
+        let object = self.new_object();
+        let keys: Vec<String> = match value {
+            Value::Object(source) => source
+                .borrow()
+                .properties
+                .iter()
+                .filter(|(name, property)| property.enumerable && !excluded.contains(name))
+                .map(|(name, _)| name.clone())
+                .collect(),
+            Value::String(text) => (0..text.chars().count())
+                .map(|index| index.to_string())
+                .filter(|name| !excluded.contains(name))
+                .collect(),
+            Value::Null | Value::Undefined => {
+                return Err(self.type_error("Cannot destructure null or undefined"));
+            }
+            _ => Vec::new(),
+        };
+        for key in keys {
+            let item = self.get_property(doc, value, &key)?;
+            object.borrow_mut().set_data(key, item);
+        }
+        Ok(Value::Object(object))
     }
 
     fn loop_flow(
@@ -439,27 +713,31 @@ impl Runtime {
                         let loop_env = Env::block(saved_env.clone());
                         self.env = loop_env.clone();
                         for declarator in decls {
-                            lexical_names.push(declarator.name.clone());
-                            self.env.borrow_mut().bindings.insert(
-                                declarator.name.clone(),
-                                Binding {
-                                    value: Value::Undefined,
-                                    mutable: lexical_mutable,
-                                    initialized: false,
-                                },
-                            );
+                            for name in pattern_names(&declarator.pattern) {
+                                lexical_names.push(name.clone());
+                                self.env.borrow_mut().bindings.insert(
+                                    name,
+                                    Binding {
+                                        value: Value::Undefined,
+                                        mutable: lexical_mutable,
+                                        initialized: false,
+                                    },
+                                );
+                            }
                         }
                         for declarator in decls {
                             let value = match &declarator.init {
                                 Some(expr) => self.eval_expr(doc, expr)?,
                                 None => Value::Undefined,
                             };
-                            if let Some(binding) =
-                                self.env.borrow_mut().bindings.get_mut(&declarator.name)
-                            {
-                                binding.value = value;
-                                binding.initialized = true;
-                            }
+                            let env = self.env.clone();
+                            self.bind_pattern_lexical(
+                                doc,
+                                &declarator.pattern,
+                                value,
+                                &env,
+                                lexical_mutable,
+                            )?;
                         }
                         current_env = loop_env;
                     }
@@ -531,38 +809,179 @@ impl Runtime {
                 let iteration_env = match kind {
                     Some(VarKind::Let) | Some(VarKind::Const) => {
                         let env = Env::block(saved_env.clone());
-                        if let ForOfTarget::Name { name, .. } = target {
-                            env.borrow_mut().bindings.insert(
-                                name.clone(),
-                                Binding {
-                                    value: item.clone(),
-                                    mutable: kind == Some(VarKind::Let),
-                                    initialized: true,
-                                },
-                            );
-                        }
                         self.env = env.clone();
+                        match target {
+                            ForOfTarget::Name { name, .. } => {
+                                env.borrow_mut().bindings.insert(
+                                    name.clone(),
+                                    Binding {
+                                        value: item.clone(),
+                                        mutable: kind == Some(VarKind::Let),
+                                        initialized: true,
+                                    },
+                                );
+                            }
+                            ForOfTarget::Pattern(pattern) => {
+                                self.bind_pattern_lexical(
+                                    doc,
+                                    pattern,
+                                    item.clone(),
+                                    &env,
+                                    kind == Some(VarKind::Let),
+                                )?;
+                            }
+                            ForOfTarget::Expr(_) => {}
+                        }
                         Some(env)
                     }
                     Some(VarKind::Var) => {
-                        if let ForOfTarget::Name { name, .. } = target {
-                            self.declare_var(name, Some(item.clone()));
+                        match target {
+                            ForOfTarget::Name { name, .. } => {
+                                self.declare_var(name, Some(item.clone()));
+                            }
+                            ForOfTarget::Pattern(pattern) => {
+                                self.bind_pattern_var(doc, pattern, item.clone())?;
+                            }
+                            ForOfTarget::Expr(_) => {}
                         }
                         None
                     }
                     None => {
-                        let reference = match target {
+                        match target {
                             ForOfTarget::Name { name, .. } => {
                                 let expr = Expr {
                                     kind: ExprKind::Ident(name.clone()),
                                     span: Span::default(),
                                 };
-                                self.eval_reference(doc, &expr)?
+                                let reference = self.eval_reference(doc, &expr)?;
+                                let strict = self.current_strict();
+                                self.set_reference(doc, &reference, item.clone(), strict)?;
                             }
-                            ForOfTarget::Expr(expr) => self.eval_reference(doc, expr)?,
-                        };
-                        let strict = self.current_strict();
-                        self.set_reference(doc, &reference, item.clone(), strict)?;
+                            ForOfTarget::Pattern(pattern) => {
+                                self.assign_pattern(doc, pattern, item.clone())?;
+                            }
+                            ForOfTarget::Expr(expr) => {
+                                let reference = self.eval_reference(doc, expr)?;
+                                let strict = self.current_strict();
+                                self.set_reference(doc, &reference, item.clone(), strict)?;
+                            }
+                        }
+                        None
+                    }
+                };
+                let statement_control = self.exec_stmt(doc, body)?;
+                let flow = self.loop_flow(statement_control, label)?;
+                if let Some(env) = iteration_env {
+                    self.env = saved_env.clone();
+                    drop(env);
+                }
+                match flow {
+                    None => {}
+                    Some(Control::Continue(None)) => continue,
+                    Some(other) => return Ok(other),
+                }
+            }
+            Ok(Control::Normal(Value::Undefined))
+        })();
+        self.env = saved_env;
+        result
+    }
+
+    fn exec_for_in(
+        &mut self,
+        doc: &mut Document,
+        kind: Option<VarKind>,
+        target: &ForInTarget,
+        object: &Expr,
+        body: &Stmt,
+        label: Option<&str>,
+    ) -> Result<Control, JsError> {
+        let value = self.eval_expr(doc, object)?;
+        let keys: Vec<String> = match &value {
+            Value::Object(obj) => {
+                let borrow = obj.borrow();
+                let mut keys: Vec<String> = borrow
+                    .properties
+                    .iter()
+                    .filter(|(_, property)| property.enumerable)
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                if let ObjectKind::Array { length } = borrow.kind {
+                    let mut indices: Vec<String> = (0..length).map(|i| i.to_string()).collect();
+                    indices.retain(|key| !keys.contains(key));
+                    indices.extend(keys);
+                    keys = indices;
+                }
+                keys
+            }
+            Value::String(text) => (0..text.chars().count()).map(|i| i.to_string()).collect(),
+            _ => Vec::new(),
+        };
+        let saved_env = self.env.clone();
+        let result = (|| -> Result<Control, JsError> {
+            for key in keys {
+                self.consume_step()?;
+                let item = Value::string(key);
+                let iteration_env = match kind {
+                    Some(VarKind::Let) | Some(VarKind::Const) => {
+                        let env = Env::block(saved_env.clone());
+                        self.env = env.clone();
+                        match target {
+                            ForInTarget::Name { name, .. } => {
+                                env.borrow_mut().bindings.insert(
+                                    name.clone(),
+                                    Binding {
+                                        value: item.clone(),
+                                        mutable: kind == Some(VarKind::Let),
+                                        initialized: true,
+                                    },
+                                );
+                            }
+                            ForInTarget::Pattern(pattern) => {
+                                self.bind_pattern_lexical(
+                                    doc,
+                                    pattern,
+                                    item.clone(),
+                                    &env,
+                                    kind == Some(VarKind::Let),
+                                )?;
+                            }
+                            ForInTarget::Expr(_) => {}
+                        }
+                        Some(env)
+                    }
+                    Some(VarKind::Var) => {
+                        match target {
+                            ForInTarget::Name { name, .. } => {
+                                self.declare_var(name, Some(item.clone()));
+                            }
+                            ForInTarget::Pattern(pattern) => {
+                                self.bind_pattern_var(doc, pattern, item.clone())?;
+                            }
+                            ForInTarget::Expr(_) => {}
+                        }
+                        None
+                    }
+                    None => {
+                        match target {
+                            ForInTarget::Name { name, .. } => {
+                                let expr = Expr {
+                                    kind: ExprKind::Ident(name.clone()),
+                                    span: Span::default(),
+                                };
+                                let reference = self.eval_reference(doc, &expr)?;
+                                let strict = self.current_strict();
+                                self.set_reference(doc, &reference, item.clone(), strict)?;
+                            }
+                            ForInTarget::Pattern(pattern) => {
+                                self.assign_pattern(doc, pattern, item.clone())?;
+                            }
+                            ForInTarget::Expr(expr) => {
+                                let reference = self.eval_reference(doc, expr)?;
+                                let strict = self.current_strict();
+                                self.set_reference(doc, &reference, item.clone(), strict)?;
+                            }
+                        }
                         None
                     }
                 };
@@ -588,7 +1007,7 @@ impl Runtime {
         &mut self,
         doc: &mut Document,
         block: &[Stmt],
-        catch: Option<&(Option<String>, Vec<Stmt>)>,
+        catch: Option<&(Option<Pattern>, Vec<Stmt>)>,
         finally: Option<&[Stmt]>,
     ) -> Result<Control, JsError> {
         let mut outcome = match self.exec_block(doc, block) {
@@ -601,15 +1020,14 @@ impl Runtime {
                 } else if let Some((param, catch_body)) = catch {
                     let saved_env = self.env.clone();
                     let catch_env = Env::block(saved_env.clone());
-                    if let Some(name) = param {
-                        catch_env.borrow_mut().bindings.insert(
-                            name.clone(),
-                            Binding {
-                                value: error.value.clone(),
-                                mutable: true,
-                                initialized: true,
-                            },
-                        );
+                    if let Some(pattern) = param {
+                        self.bind_pattern_lexical(
+                            doc,
+                            pattern,
+                            error.value.clone(),
+                            &catch_env,
+                            true,
+                        )?;
                     }
                     self.env = catch_env.clone();
                     let result = (|| -> Result<Control, JsError> {
@@ -698,31 +1116,105 @@ impl Runtime {
             ExprKind::Bool(value) => Ok(Value::Bool(*value)),
             ExprKind::Null => Ok(Value::Null),
             ExprKind::This => Ok(self.current_this()),
+            ExprKind::Super => {
+                let parent = self.super_prototype()?;
+                Ok(Value::Object(parent))
+            }
             ExprKind::Ident(name) => self.get_identifier(doc, name),
             ExprKind::Array(elements) => {
-                if elements.len() > crate::runtime::MAX_ARRAY_LENGTH as usize {
-                    return Err(self.range_error("array length exceeds the supported limit"));
-                }
                 let array_proto = self.intrinsics.array_proto.clone();
                 let mut object = Object::array(Some(array_proto), 0);
-                for (index, element) in elements.iter().enumerate() {
+                let mut index = 0usize;
+                for element in elements {
                     if let Some(element) = element {
+                        if let ExprKind::Spread(inner) = &element.kind {
+                            let spread = self.eval_expr(doc, inner)?;
+                            let items = self.iterable_values(doc, &spread)?;
+                            for item in items {
+                                if index >= crate::runtime::MAX_ARRAY_LENGTH as usize {
+                                    return Err(self
+                                        .range_error("array length exceeds the supported limit"));
+                                }
+                                object.set_data(index.to_string(), item);
+                                index += 1;
+                            }
+                            continue;
+                        }
+                        if index >= crate::runtime::MAX_ARRAY_LENGTH as usize {
+                            return Err(
+                                self.range_error("array length exceeds the supported limit")
+                            );
+                        }
                         let value = self.eval_expr(doc, element)?;
                         object.set_data(index.to_string(), value);
                     }
+                    index += 1;
                 }
                 if let ObjectKind::Array { length } = &mut object.kind {
-                    *length = elements.len() as u32;
+                    *length = index as u32;
                 }
                 Ok(Value::Object(Rc::new(std::cell::RefCell::new(object))))
             }
             ExprKind::Object(properties) => {
                 let object = self.new_object();
                 for property in properties {
+                    if property.spread {
+                        let ExprKind::Spread(inner) = &property.value.kind else {
+                            continue;
+                        };
+                        let source = self.eval_expr(doc, inner)?;
+                        if let Value::Object(source_obj) = &source {
+                            let keys: Vec<String> = source_obj
+                                .borrow()
+                                .properties
+                                .iter()
+                                .filter(|(_, p)| p.enumerable)
+                                .map(|(name, _)| name.clone())
+                                .collect();
+                            for key in keys {
+                                let value = self.get_property(doc, &source, &key)?;
+                                object.borrow_mut().set_data(key, value);
+                            }
+                        }
+                        continue;
+                    }
+                    let key = if let Some(computed) = &property.computed {
+                        let key_value = self.eval_expr(doc, computed)?;
+                        self.js_to_string(doc, &key_value)?
+                    } else {
+                        property.key.clone().unwrap_or_default()
+                    };
                     let value = self.eval_expr(doc, &property.value)?;
-                    object
-                        .borrow_mut()
-                        .define_property(property.key.clone(), Property::data(value));
+                    if property.getter || property.setter {
+                        let existing = object.borrow().own_property(&key).cloned();
+                        let (mut get, mut set) = match existing {
+                            Some(Property {
+                                kind: PropertyKind::Accessor { get, set },
+                                ..
+                            }) => (get, set),
+                            _ => (None, None),
+                        };
+                        if property.getter {
+                            get = Some(value);
+                        } else {
+                            set = Some(value);
+                        }
+                        object
+                            .borrow_mut()
+                            .define_property(key, Property::accessor(get, set, true));
+                    } else if key == "__proto__" && property.computed.is_none() {
+                        if value.is_null() {
+                            object.borrow_mut().prototype = None;
+                        } else if let Some(proto) = value.as_object() {
+                            object.borrow_mut().prototype = Some(proto.clone());
+                        } else {
+                            object.borrow_mut().set_data(key, value);
+                        }
+                    } else {
+                        object
+                            .borrow_mut()
+                            .define_property(key, Property::data(value));
+                    }
                 }
                 Ok(Value::Object(object))
             }
@@ -740,6 +1232,25 @@ impl Runtime {
                 let env = self.env.clone();
                 let lexical_this = self.current_this();
                 Ok(self.create_arrow_value(arrow, env, source, lexical_this))
+            }
+            ExprKind::Class(class) => self.eval_class(doc, class),
+            ExprKind::Template { quasis, exprs } => {
+                let mut out = String::new();
+                for (index, quasi) in quasis.iter().enumerate() {
+                    out.push_str(quasi);
+                    if let Some(expr) = exprs.get(index) {
+                        let value = self.eval_expr(doc, expr)?;
+                        let text = self.js_to_string(doc, &value)?;
+                        out.push_str(&text);
+                    }
+                }
+                Ok(Value::string(out))
+            }
+            ExprKind::Spread(_) => Err(self.syntax_error("unexpected spread element")),
+            ExprKind::DestructureAssign { pattern, value } => {
+                let value = self.eval_expr(doc, value)?;
+                self.assign_pattern(doc, pattern, value.clone())?;
+                Ok(value)
             }
             ExprKind::Unary { op, expr: operand } => {
                 if matches!(op, UnaryOp::Typeof)
@@ -852,40 +1363,63 @@ impl Runtime {
                 Ok(new_value)
             }
             ExprKind::Member { object, property } => {
+                if matches!(object.kind, ExprKind::Super) {
+                    let parent = self.super_prototype()?;
+                    let key = self.eval_member_key(doc, property)?;
+                    return self.get_property(doc, &Value::Object(parent), &key);
+                }
                 let base = self.eval_expr(doc, object)?;
                 let key = self.eval_member_key(doc, property)?;
                 self.get_property(doc, &base, &key)
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Member { object, property } = &callee.kind {
+                    if matches!(object.kind, ExprKind::Super) {
+                        let parent = self.super_prototype()?;
+                        let key = self.eval_member_key(doc, property)?;
+                        let function = self.get_property(doc, &Value::Object(parent), &key)?;
+                        let arg_values = self.eval_arguments(doc, args)?;
+                        self.set_span(expr.span);
+                        return self.call_value(doc, &function, self.current_this(), &arg_values);
+                    }
                     let base = self.eval_expr(doc, object)?;
                     let key = self.eval_member_key(doc, property)?;
                     let function = self.get_property(doc, &base, &key)?;
-                    let mut arg_values = Vec::with_capacity(args.len());
-                    for arg in args {
-                        arg_values.push(self.eval_expr(doc, arg)?);
-                    }
+                    let arg_values = self.eval_arguments(doc, args)?;
                     self.set_span(expr.span);
                     self.call_value(doc, &function, base, &arg_values)
+                } else if matches!(callee.kind, ExprKind::Super) {
+                    let Some(super_ctor) = self.current_super_constructor() else {
+                        return Err(self.type_error("super() is only valid in a derived class"));
+                    };
+                    let arg_values = self.eval_arguments(doc, args)?;
+                    self.set_span(expr.span);
+                    let this = self.current_this();
+                    let result = self.call_value(
+                        doc,
+                        &Value::Object(super_ctor),
+                        this.clone(),
+                        &arg_values,
+                    )?;
+                    if result.is_object() {
+                        Ok(result)
+                    } else {
+                        Ok(this)
+                    }
                 } else {
                     let function = self.eval_expr(doc, callee)?;
-                    let mut arg_values = Vec::with_capacity(args.len());
-                    for arg in args {
-                        arg_values.push(self.eval_expr(doc, arg)?);
-                    }
+                    let arg_values = self.eval_arguments(doc, args)?;
                     self.set_span(expr.span);
                     self.call_value(doc, &function, Value::Undefined, &arg_values)
                 }
             }
             ExprKind::New { callee, args } => {
                 let constructor = self.eval_expr(doc, callee)?;
-                let mut arg_values = Vec::with_capacity(args.len());
-                for arg in args {
-                    arg_values.push(self.eval_expr(doc, arg)?);
-                }
+                let arg_values = self.eval_arguments(doc, args)?;
                 self.set_span(expr.span);
                 self.construct_value(doc, &constructor, &arg_values)
             }
+            ExprKind::Chain { base, ops } => self.eval_chain(doc, base, ops),
             ExprKind::Sequence(items) => {
                 let mut last = Value::Undefined;
                 for item in items {
@@ -894,6 +1428,220 @@ impl Runtime {
                 Ok(last)
             }
         }
+    }
+
+    fn eval_arguments(&mut self, doc: &mut Document, args: &[Expr]) -> Result<Vec<Value>, JsError> {
+        let mut out = Vec::with_capacity(args.len());
+        for arg in args {
+            if let ExprKind::Spread(inner) = &arg.kind {
+                let value = self.eval_expr(doc, inner)?;
+                let items = self.iterable_values(doc, &value)?;
+                out.extend(items);
+            } else {
+                out.push(self.eval_expr(doc, arg)?);
+            }
+        }
+        Ok(out)
+    }
+
+    fn eval_chain(
+        &mut self,
+        doc: &mut Document,
+        base: &Expr,
+        ops: &[ChainOp],
+    ) -> Result<Value, JsError> {
+        let mut current = self.eval_expr(doc, base)?;
+        let mut receiver = Value::Undefined;
+        for op in ops {
+            match op {
+                ChainOp::Member {
+                    property, optional, ..
+                } => {
+                    if current.is_nullish() {
+                        if *optional {
+                            return Ok(Value::Undefined);
+                        }
+                        let name = if current.is_null() {
+                            "null"
+                        } else {
+                            "undefined"
+                        };
+                        return Err(self.type_error(format!("Cannot read properties of {name}")));
+                    }
+                    let key = self.eval_member_key(doc, property)?;
+                    receiver = current.clone();
+                    current = self.get_property(doc, &current, &key)?;
+                }
+                ChainOp::Call { args, optional, .. } => {
+                    if current.is_nullish() {
+                        if *optional {
+                            return Ok(Value::Undefined);
+                        }
+                        return Err(self.type_error("value is not a function"));
+                    }
+                    let arg_values = self.eval_arguments(doc, args)?;
+                    current = self.call_value(doc, &current, receiver.clone(), &arg_values)?;
+                    receiver = Value::Undefined;
+                }
+            }
+        }
+        Ok(current)
+    }
+
+    fn super_prototype(&mut self) -> Result<ObjRef, JsError> {
+        let Some(home) = self.current_home_object() else {
+            return Err(self.type_error("super is only valid inside a class method"));
+        };
+        let parent = home.borrow().prototype.clone();
+        parent.ok_or_else(|| self.type_error("super has no prototype"))
+    }
+
+    fn eval_class(&mut self, doc: &mut Document, class: &ClassNode) -> Result<Value, JsError> {
+        let source = self
+            .current_source()
+            .unwrap_or_else(|| Rc::new(SourceFile::new("<script>", "")));
+        let env = self.env.clone();
+        let super_ctor = if let Some(super_expr) = &class.super_class {
+            let value = self.eval_expr(doc, super_expr)?;
+            match value {
+                Value::Object(obj) if obj.borrow().is_callable() => Some(obj),
+                _ => return Err(self.type_error("class extends value is not a constructor")),
+            }
+        } else {
+            None
+        };
+        let super_proto = if let Some(super_ctor) = &super_ctor {
+            let proto = self.get_property(doc, &Value::Object(super_ctor.clone()), "prototype")?;
+            match proto {
+                Value::Object(obj) => Some(obj),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let proto = self.new_object_with_proto(Some(
+            super_proto.unwrap_or_else(|| self.intrinsics.object_proto.clone()),
+        ));
+        let constructor_method = class
+            .methods
+            .iter()
+            .find(|method| method.kind == MethodKind::Constructor);
+        let ctor_node = if let Some(method) = constructor_method {
+            method.function.clone()
+        } else {
+            let span = class.span;
+            let body = if super_ctor.is_some() {
+                let super_expr = Expr {
+                    kind: ExprKind::Super,
+                    span,
+                };
+                let arguments = Expr {
+                    kind: ExprKind::Ident("arguments".to_string()),
+                    span,
+                };
+                let spread = Expr {
+                    kind: ExprKind::Spread(Box::new(arguments)),
+                    span,
+                };
+                let call = Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(super_expr),
+                        args: vec![spread],
+                    },
+                    span,
+                };
+                vec![Stmt {
+                    kind: StmtKind::Expr(call),
+                    span,
+                }]
+            } else {
+                Vec::new()
+            };
+            FunctionNode {
+                name: class.name.clone(),
+                params: Vec::new(),
+                body,
+                strict: true,
+                span,
+            }
+        };
+        let ctor_value = self.create_function_value(&ctor_node, env.clone(), source.clone());
+        let Value::Object(ctor_obj) = ctor_value.clone() else {
+            return Err(self.type_error("class constructor creation failed"));
+        };
+        if let Some(name) = &class.name {
+            ctor_obj
+                .borrow_mut()
+                .set_data("name", Value::string(name.clone()));
+        }
+        ctor_obj.borrow_mut().define_property(
+            "prototype",
+            Property::data_with(Value::Object(proto.clone()), false, false, false),
+        );
+        proto
+            .borrow_mut()
+            .set_data("constructor", ctor_value.clone());
+        if let Some(super_ctor) = &super_ctor {
+            ctor_obj.borrow_mut().prototype = Some(super_ctor.clone());
+        }
+        {
+            let mut borrow = ctor_obj.borrow_mut();
+            if let ObjectKind::Function(function) = &mut borrow.kind {
+                function.home_object = Some(proto.clone());
+                function.super_constructor = super_ctor.clone();
+            }
+        }
+        for method in &class.methods {
+            if method.kind == MethodKind::Constructor {
+                continue;
+            }
+            let key = if let Some(computed) = &method.computed {
+                let key_value = self.eval_expr(doc, computed)?;
+                self.js_to_string(doc, &key_value)?
+            } else {
+                method.key.clone()
+            };
+            let method_value =
+                self.create_function_value(&method.function, env.clone(), source.clone());
+            let target = if method.kind == MethodKind::StaticMethod {
+                ctor_obj.clone()
+            } else {
+                proto.clone()
+            };
+            if let Value::Object(method_obj) = &method_value {
+                let mut borrow = method_obj.borrow_mut();
+                if let ObjectKind::Function(function) = &mut borrow.kind {
+                    function.home_object = Some(target.clone());
+                    function.super_constructor = super_ctor.clone();
+                }
+            }
+            match method.kind {
+                MethodKind::Getter | MethodKind::Setter => {
+                    let existing = target.borrow().own_property(&key).cloned();
+                    let (mut get, mut set) = match existing {
+                        Some(Property {
+                            kind: PropertyKind::Accessor { get, set },
+                            ..
+                        }) => (get, set),
+                        _ => (None, None),
+                    };
+                    if method.kind == MethodKind::Getter {
+                        get = Some(method_value);
+                    } else {
+                        set = Some(method_value);
+                    }
+                    target
+                        .borrow_mut()
+                        .define_property(key, Property::accessor(get, set, false));
+                }
+                _ => {
+                    target
+                        .borrow_mut()
+                        .define_property(key, Property::data_with(method_value, true, false, true));
+                }
+            }
+        }
+        Ok(ctor_value)
     }
 
     fn eval_member_key(
@@ -1396,7 +2144,7 @@ fn collect_var_names(stmt: &Stmt, out: &mut Vec<String>) {
             decls,
         } => {
             for declarator in decls {
-                out.push(declarator.name.clone());
+                out.extend(pattern_names(&declarator.pattern));
             }
         }
         StmtKind::Block(stmts) => {
@@ -1424,21 +2172,39 @@ fn collect_var_names(stmt: &Stmt, out: &mut Vec<String>) {
             }) = init
             {
                 for declarator in decls {
-                    out.push(declarator.name.clone());
+                    out.extend(pattern_names(&declarator.pattern));
                 }
             }
             collect_var_names(body, out);
         }
         StmtKind::ForOf {
             kind: Some(VarKind::Var),
-            target: ForOfTarget::Name { name, .. },
+            target,
             body,
             ..
         } => {
-            out.push(name.clone());
+            match target {
+                ForOfTarget::Name { name, .. } => out.push(name.clone()),
+                ForOfTarget::Pattern(pattern) => out.extend(pattern_names(pattern)),
+                ForOfTarget::Expr(_) => {}
+            }
             collect_var_names(body, out);
         }
         StmtKind::ForOf { body, .. } => collect_var_names(body, out),
+        StmtKind::ForIn {
+            kind: Some(VarKind::Var),
+            target,
+            body,
+            ..
+        } => {
+            match target {
+                ForInTarget::Name { name, .. } => out.push(name.clone()),
+                ForInTarget::Pattern(pattern) => out.extend(pattern_names(pattern)),
+                ForInTarget::Expr(_) => {}
+            }
+            collect_var_names(body, out);
+        }
+        StmtKind::ForIn { body, .. } => collect_var_names(body, out),
         StmtKind::Try {
             block,
             catch,
@@ -1466,6 +2232,7 @@ fn collect_var_names(stmt: &Stmt, out: &mut Vec<String>) {
             }
         }
         StmtKind::Function(_)
+        | StmtKind::Class(_)
         | StmtKind::Empty
         | StmtKind::Expr(_)
         | StmtKind::Break(_)
@@ -1477,5 +2244,35 @@ fn collect_var_names(stmt: &Stmt, out: &mut Vec<String>) {
             kind: VarKind::Let | VarKind::Const,
             ..
         } => {}
+    }
+}
+
+fn pattern_names(pattern: &Pattern) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_pattern_names(pattern, &mut out);
+    out
+}
+
+fn collect_pattern_names(pattern: &Pattern, out: &mut Vec<String>) {
+    match pattern {
+        Pattern::Ident { name, .. } => out.push(name.clone()),
+        Pattern::Array { elements, .. } => {
+            for element in elements.iter().flatten() {
+                collect_pattern_names(element, out);
+            }
+        }
+        Pattern::Object { properties, .. } => {
+            for property in properties {
+                match property {
+                    PatternProperty::Key { pattern, .. }
+                    | PatternProperty::Rest { pattern, .. } => {
+                        collect_pattern_names(pattern, out);
+                    }
+                }
+            }
+        }
+        Pattern::Default { target, .. } | Pattern::Rest { target, .. } => {
+            collect_pattern_names(target, out);
+        }
     }
 }

@@ -344,7 +344,7 @@ impl Engine<'_> {
                 }),
             }
         };
-        let explicit_content_height = if self.boxes[id.0].tag.as_deref() == Some("img") {
+        let explicit_content_height = if self.is_replaced_tag(id) {
             self.resolve_replaced(id, cb.width, cb.height, Some(content_width))
                 .map(|(_, height)| height)
                 .or(explicit_content_height)
@@ -827,9 +827,16 @@ impl Engine<'_> {
         (edges.margin_top, edges.margin_bottom)
     }
 
+    fn is_replaced_tag(&self, id: BoxId) -> bool {
+        matches!(
+            self.boxes[id.0].tag.as_deref(),
+            Some("img" | "input" | "textarea")
+        )
+    }
+
     fn replaced_size(&self, id: BoxId) -> Option<(f32, f32)> {
         let layout_box = &self.boxes[id.0];
-        if layout_box.tag.as_deref() != Some("img") {
+        if !self.is_replaced_tag(id) {
             return None;
         }
         let node = layout_box.node?;
@@ -862,7 +869,7 @@ impl Engine<'_> {
         forced_content_width: Option<f32>,
     ) -> Option<(f32, f32)> {
         let layout_box = &self.boxes[id.0];
-        if layout_box.tag.as_deref() != Some("img") {
+        if !self.is_replaced_tag(id) {
             return None;
         }
         let style = &layout_box.style;
@@ -1143,7 +1150,7 @@ impl Engine<'_> {
             | BoxKind::Flex
             | BoxKind::GridFallback => {
                 let style = &layout_box.style;
-                if layout_box.tag.as_deref() == Some("img") {
+                if self.is_replaced_tag(id) {
                     let width = layout_box
                         .replaced_attr_width
                         .or_else(|| self.replaced_size(id).map(|(width, _)| width));

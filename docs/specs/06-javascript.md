@@ -1,7 +1,7 @@
 # Subsystem specification: JavaScript (`vanta-js`)
 
-Status: **implemented for the documented Phase 6 subset** (2026-12-16). This
-document states exactly what the engine accepts and does; everything else is a
+Status: **implemented for the documented Phase 6–14 subset** (2026-12-16).
+This document states what the engine accepts and does; everything else is a
 known gap listed in [KNOWN_GAPS.md](../KNOWN_GAPS.md). There is no claim of
 ECMAScript conformance: the engine is a hand-written subset with no test262
 run.
@@ -10,16 +10,21 @@ run.
 
 `vanta-js` is VANTA's first-party JavaScript engine: tokenizer, recursive
 descent parser with early errors, AST, tree-walking interpreter, values and
-objects, built-ins, DOM bindings over the Phase 2 DOM, and a deterministic
-host-driven event loop. It uses only the Rust standard library, `vanta-dom`,
-and `vanta-css` (selector parsing/matching). It contains no `unsafe` code
+objects, built-ins, DOM bindings over the Phase 2 DOM, script-facing web APIs,
+and a deterministic host-driven event loop. It uses the Rust standard library,
+`vanta-dom`, `vanta-css` (selector parsing/matching), and `vanta-html`
+(first-party HTML fragment parsing for `innerHTML`/`outerHTML`/
+`insertAdjacentHTML`). It contains no `unsafe` code
 (`#![forbid(unsafe_code)]`) and embeds no existing JavaScript engine. Node.js
 is used only by one test to compute expected output; it is never a dependency
 and the test prints a skip if `node` is absent.
 
-It does not parse HTML/CSS, lay out or render pages, or perform network I/O.
-The browser shell is not wired to it in Phase 6; callers invoke
-`Runtime::run_script(&mut Document, source, origin)` directly.
+It does not parse whole documents, lay out or render pages, or open sockets.
+Network APIs (`fetch`, `XMLHttpRequest`) call a host trait (`net::NetworkHost`)
+installed by `vanta-loader`; the loader applies its existing cache, CORS, CSP
+`connect-src`, mixed-content, Origin, and cookie/credentials rules. Callers can
+invoke `Runtime::run_script(&mut Document, source, origin)` directly; the
+browser shell installs a host and drives scripts through `PageLoader`.
 
 ## 2. Source layout
 
@@ -37,7 +42,9 @@ The browser shell is not wired to it in Phase 6; callers invoke
 | `src/event_loop.rs` | Microtask queue, promise reactions, timers, virtual-clock loop. |
 | `src/builtins.rs` | Built-in constructors, prototypes, global functions, console, timers. |
 | `src/json.rs` | `JSON.parse` and `JSON.stringify`. |
-| `src/dom.rs` | DOM/Event/Style/ClassList wrappers, selector queries, event dispatch. |
+| `src/dom.rs` | DOM/Event/Style/ClassList/attributes/dataset/form wrappers, selector queries, event dispatch, HTML fragment mutation. |
+| `src/web.rs` | `URL`, `URLSearchParams`, `Headers`, `location`, `fetch`, `XMLHttpRequest`, URI encoding, and timer helpers. |
+| `src/net.rs` | `FetchRequest`, `FetchResponse`, `NetworkHost` host trait and shared host handle. |
 
 Design decisions are recorded in
 [ADR-0028](../ADR/ADR-0028-javascript-value-model.md),
@@ -64,24 +71,29 @@ Design decisions are recorded in
   value. Lone surrogates are rejected. Line continuations are not supported.
 - Punctuators: arithmetic, assignment (including compound), comparison
   (`== != === !== < <= > >=`), logical (`&& || ??`), bitwise (`& | ^ ~ << >> >>>`),
-  unary/postfix `++ --`, `**`, `=>`, `.`, `?.` rejected explicitly, comma,
-  `? :`, `() [] {} ;`, `...` rejected explicitly.
+  unary/postfix `++ --`, `**`, `=>`, `.`, optional chaining `?.`, comma,
+  `? :`, `() [] {} ;`, and spread/rest `...`.
 - **Regular-expression literals:** `/pattern/flags` is lexed and parsed with
   `/` division disambiguation (including control-condition parentheses).
   Flags `g i m s u y` are supported. Patterns support literals, `.`, anchors
   (`^ $`), `\d \w \s` and negated forms, character classes/ranges, capturing
   and non-capturing groups, alternation, and greedy/lazy quantifiers.
-  Lookaround, named groups, backreferences, and invalid ranges are rejected
-  with `SyntaxError`.
-- **Not lexed / parsed:** template literals, BigInt literals, private names,
-  decorators, shebang.
+  Lookahead assertions (`(?=...)`/`(?!...)`) and numbered backreferences are
+  supported; lookbehind, named groups, and invalid ranges are rejected with
+  `SyntaxError`.
+- **Template literals:** no-substitution and interpolated templates with
+  `${...}` expressions are lexed and parsed as untagged template expressions;
+  tagged templates are not supported.
+- **Not lexed / parsed:** BigInt literals, private names, decorators, shebang.
 
 ### 3.2 Statements and declarations
 
 Supported: empty statement, expression statement, block, `var`, `let`,
 `const`, function declarations (including nested block functions), `if`/`else`,
 `while`, `do...while`, `for(init;test;update)`, `for (x of expr)` (arrays and
-strings only), `break`/`continue` (unlabeled and labeled), `return`, `throw`,
+strings only), `for (x in obj)` (enumerable own/prototype keys), `class`
+declarations (including `extends`/`super`), `break`/`continue` (unlabeled and
+labeled), `return`, `throw`,
 `try`/`catch`/`finally` (optional catch binding), `switch` (fallthrough,
 `default`), labeled statements, `debugger` (no-op), automatic semicolon
 insertion at line breaks, before `}`, and at EOF.
@@ -96,16 +108,20 @@ value (actually an array object) in non-arrow functions.
 
 ### 3.3 Expressions and operators
 
-Supported: literals, identifiers, `this`, array literals (with holes), object
-literals (identifier/string keys and values; no shorthand, computed keys,
-methods, or getters/setters in literals), function expressions, arrow
-functions (`x => expr`, `(a, b) => { ... }`; simple identifier parameter lists
-only), grouping, member access (dot and bracket), calls, `new`, prefix/postfix
+Supported: literals, identifiers, `this`, array literals (with holes and
+spread elements), object literals (identifier/string/computed keys, shorthand
+properties, methods, getters/setters, and spread properties), function
+expressions, arrow functions (simple or destructured/rest/default parameter
+lists, expression or block body), template literals, class expressions
+(including `extends`/`super`), grouping, member access (dot and bracket and
+optional `?.`), calls and optional calls (`?.(...)`), `new`, prefix/postfix
 `++ --`, unary `+ - ! ~ typeof void delete`, binary arithmetic and `**`,
 comparisons, equality, bitwise/shift, logical `&& || ??` with short-circuit,
 conditional `?:`, assignment and compound assignments (`+= -= *= /= %= **=
 <<= >>= >>>= &= |= ^=`), comma/sequence, `in`, `instanceof`, `typeof`,
-`delete`.
+`delete`, and spread in calls/`new`/arrays/objects. Array/object/parameter
+destructuring (with defaults and rest) is supported in declarations,
+assignments, parameters, `catch`, and `for...of`/`for...in` bindings.
 
 `typeof` on an undeclared identifier yields `"undefined"`. `in` checks the
 prototype chain. `instanceof` walks the right-hand function's `.prototype`
@@ -123,9 +139,11 @@ a non-configurable property in strict mode throws `TypeError`.
 - Sloppy-mode `this` is `undefined`/`null` -> global object; strict mode keeps
   the provided value. `arguments` exists for non-arrow functions; arrow
   functions inherit `arguments` from the enclosing function. Default
-  parameter values are supported on normal functions (evaluated when the
-  argument is `undefined`). Rest parameters, destructuring parameters, spread
-  arguments, classes, generators, `async`/`await`, and `super` are not
+  parameter values, rest parameters, destructuring parameters, and spread
+  arguments are supported. User classes support `constructor`, prototype
+  methods, `static` methods, getters/setters, `extends`, `super(...)` and
+  `super.method(...)`, and `instanceof`; class fields and private members are
+  not supported. Generators/`yield`, `async`/`await`, and `new.target` are not
   supported and produce explicit syntax errors.
 - Values: `Undefined`, `Null`, `Bool`, `Number` (binary64), `String`
   (immutable UTF-8), `Object`. `typeof null` is `"object"`; `typeof` of a
@@ -142,8 +160,10 @@ a non-configurable property in strict mode throws `TypeError`.
 - **Numeric model:** all numbers are IEEE-754 binary64, including array
   lengths and bitwise results (ToInt32/ToUint32 modulo 2^32). `NaN`, `Infinity`,
   `-0`, and integer precision limits follow IEEE-754; `number_to_string`
-  produces ECMAScript-style decimal/exponent forms. No `BigInt`, `Symbol`, or
-  typed arrays.
+  produces ECMAScript-style decimal/exponent forms. No `BigInt` or typed
+  arrays. `Symbol(description)` exists as a minimal object with a
+  `description` property; it is not a primitive symbol with well-known
+  symbols or symbol-keyed properties.
 - **Strings:** Rust UTF-8 `Rc<str>`; `.length`, indexing, `charAt`, slicing,
   and searching count Unicode scalar values, **not** UTF-16 code units. Lone
   surrogates cannot exist as values. This differs from ECMAScript for astral
@@ -158,9 +178,9 @@ a non-configurable property in strict mode throws `TypeError`.
   `keys`, `values`, `entries`, `assign`, `create`, `getPrototypeOf`,
   `setPrototypeOf`, `hasOwn`, `is`, `defineProperty` (data or accessor,
   enumerable/configurable/writable flags; redefinition does not enforce full
-  ECMAScript attribute invariants), `toString`, `valueOf`, `hasOwnProperty`.
-  No `freeze`/`seal`/`preventExtensions`, proxies, or property enumeration
-  ordering beyond insertion order.
+  ECMAScript attribute invariants), `freeze`, `isFrozen`, `getOwnPropertyNames`,
+  `toString`, `valueOf`, `hasOwnProperty`. No `seal`/`preventExtensions`,
+  proxies, or property enumeration ordering beyond insertion order.
 
 ### 3.5 Exceptions and stack traces
 
@@ -206,28 +226,29 @@ walk guard is 10,000 links.
 - **`Object`**: constructor, prototype (`toString`, `valueOf`,
   `hasOwnProperty`), statics listed in 3.4.
 - **`Array`**: constructor (length or elements), `Array.isArray`, prototype:
-  `push`, `pop`, `shift`, `indexOf`, `includes`, `join`, `toString`, `slice`,
-  `concat`, `reverse`, `forEach`, `map`, `filter`, `reduce`, `some`, `every`,
-  `find`, `sort` (stable insertion sort; optional comparator). Not
-  implemented: `unshift`, `splice`, `flat`, `flatMap`, `fill`, `copyWithin`,
+  `push`, `pop`, `shift`, `unshift`, `splice`, `indexOf`, `includes`, `join`,
+  `toString`, `slice`, `concat`, `reverse`, `forEach`, `map`, `filter`,
+  `reduce`, `some`, `every`, `find`, `sort` (stable insertion sort; optional
+  comparator). Not implemented: `flat`, `flatMap`, `fill`, `copyWithin`,
   `findIndex`, `reduceRight`, `entries`/`keys`/`values` iterators, `at`,
-  `every` short-circuit is implemented, `toLocaleString`.
+  `toLocaleString`.
 - **`String`** (called with or without `new`): constructor,
   `String.fromCharCode`, `String.fromCodePoint`; prototype: `toString`,
   `valueOf`, `charAt`, `charCodeAt`, `codePointAt`, `at`, `indexOf`,
   `lastIndexOf`, `includes`, `startsWith`, `endsWith`, `slice`, `substring`,
   `toUpperCase`, `toLowerCase`, `trim`, `trimStart`, `trimEnd`, `concat`,
-  `repeat`, `split`, `replace`, `replaceAll`, `padStart`, `padEnd`, `match`.
-  `match` accepts a regex or string pattern and returns a match array (with
-  `index`/`input`) or `null`. `replace`/`replaceAll` accept a string pattern
-  (not a regex) and a string or function replacement (`$$`, `$&` supported).
-  `split` accepts a string or `undefined` separator. No `search`,
-  `localeCompare`, `normalize`, `substr`, or UTF-16 methods; string iterator
-  protocol is not implemented.
+  `repeat`, `split`, `replace`, `replaceAll`, `padStart`, `padEnd`, `match`,
+  `substr`. `match` accepts a regex or string pattern and returns a match
+  array (with `index`/`input`) or `null`. `replace`/`replaceAll` and `split`
+  accept a regex or string pattern; replacements may be a string or function
+  (`$$`, `$&`, capture substitutions where implemented). `split` accepts a
+  string or `undefined` separator. No `search`, `localeCompare`, `normalize`,
+  or UTF-16 methods; string iterator protocol is not implemented.
 - **`RegExp`**: constructor (`new RegExp(pattern, flags)`), prototype `test`,
-  `exec`, `toString`; regex literals evaluate to `RegExp` values. No
-  `lastIndex` mutation semantics, `replace`/`split`/`search` regex-aware
-  overloads, or `Symbol.match`/`Symbol.replace`.
+  `exec`, `toString`; regex literals evaluate to `RegExp` values. Patterns
+  support literals, anchors, classes, groups, alternation, quantifiers,
+  lookahead, and numbered backreferences. No `lastIndex` mutation semantics,
+  `String.search` regex overload, or `Symbol.match`/`Symbol.replace`.
 - **`Number`**: constructor, constants (`MAX_VALUE`, `MIN_VALUE`, `NaN`,
   `POSITIVE_INFINITY`, `NEGATIVE_INFINITY`, `MAX_SAFE_INTEGER`,
   `MIN_SAFE_INTEGER`, `EPSILON`), statics `isNaN`, `isFinite`, `isInteger`,
@@ -251,22 +272,38 @@ walk guard is 10,000 links.
 - **`Promise`**: constructor with executor, `Promise.resolve`,
   `Promise.reject`, prototype `then`, `catch`, `finally`. Reactions always run
   as microtasks; a missing handler forwards the value/rejection; a throwing
-  handler rejects the result promise. No thenable adoption (`resolve` stores a
-  promise value as-is), no combinators (`all`, `race`, `allSettled`, `any`),
-  no async/await, no unhandled-rejection reporting.
+  handler rejects the result promise; resolving with another promise adopts
+  its state. No combinators (`all`, `race`, `allSettled`, `any`), no
+  async/await, no unhandled-rejection reporting.
 - **Global functions/properties:** `parseInt`, `parseFloat`, `isNaN`,
-  `isFinite`, `queueMicrotask`, `setTimeout`, `clearTimeout`, `console`
-  (`log`, `info`, `warn`, `error`, `debug` capture into `Runtime`), `NaN`,
-  `Infinity`, `undefined`, `window`, `self`, `globalThis`, `document`
-  (lazy getter for the document passed to the runtime call), `Event`.
-- **Omitted built-ins:** `Map`, `Set`, `WeakMap`, `WeakSet`, `Symbol`, `Date`,
+  `isFinite`, `queueMicrotask`, `setTimeout`, `clearTimeout`, `setInterval`,
+  `clearInterval`, `encodeURIComponent`, `decodeURIComponent`, `encodeURI`,
+  `decodeURI`, `console` (`log`, `info`, `warn`, `error`, `debug` capture into
+  `Runtime`), `NaN`, `Infinity`, `undefined`, `window`, `self`, `globalThis`,
+  `document` (lazy getter for the document passed to the runtime call),
+  `Event`, `Symbol`, `URL`, `URLSearchParams`, `Headers`, `location`,
+  `navigator` (basic `userAgent`, `language`, `languages`), `fetch`,
+  `XMLHttpRequest`. Web Storage (`localStorage`/`sessionStorage`) is installed
+  by the loader/browser host.
+- **Web/network APIs:** `URL` (`href`, `origin`, `protocol`, `host`,
+  `hostname`, `port`, `pathname`, `search`, `hash`, `searchParams`,
+  `toString`, `URL.canParse`), `URLSearchParams` (`get`, `getAll`, `has`,
+  `set`, `append`, `delete`, `sort`, `toString`, iteration helpers),
+  `Headers` (`get`, `has`, `set`, `append`, `delete`, `forEach`), a `location`
+  object (`href`, `protocol`, `host`, `hostname`, `port`, `pathname`, `search`,
+  `hash`, `origin`), `fetch(url, options)` returning a `Response` Promise
+  (`text`, `json`, `ok`, `status`, `statusText`, `headers`, `url`), and
+  sync/async `XMLHttpRequest` (`open`, `setRequestHeader`, `send`, `abort`,
+  `status`, `statusText`, `responseText`, `response`, `readyState`, `onload`,
+  `onerror`, `onreadystatechange`). Requests always pass through
+  `NetworkHost`; a missing host rejects with a network error.
+- **Omitted built-ins:** `Map`, `Set`, `WeakMap`, `WeakSet`, `Date`,
   `Function` constructor, `eval`, `Proxy`, `Reflect`, `Intl`,
   `Atomics`, `TypedArray`/`ArrayBuffer`/`DataView`, `BigInt`, `WeakRef`,
-  `FinalizationRegistry`, `Iterator` helpers, `encodeURI`/`decodeURI`/
-  `encodeURIComponent`/`decodeURIComponent`/`escape`/`unescape`, `setInterval`/
-  `setTimeout` string callbacks, `performance`, `location`, `navigator`,
-  `history`, `localStorage`. `Object`/`Array`/`Number` completeness is limited
-  to the lists above.
+  `FinalizationRegistry`, `Iterator` helpers, `escape`/`unescape`,
+  `setTimeout`/`setInterval` string callbacks, `performance`, `history`,
+  `AbortController`, and full `Symbol`/well-known symbols. `Object`/`Array`/
+  `Number` completeness is limited to the lists above.
 
 ## 5. DOM bindings
 
@@ -276,24 +313,34 @@ All DOM writes call public Phase 2 `Document` APIs (`create_element`,
 subsequent `compute_styles` and `layout_document` calls see the mutation.
 
 - **`document` wrapper** (identity cached per document id): `getElementById`,
-  `querySelector`, `querySelectorAll`, `createElement` (HTML namespace,
-  lowercased tag name), `createTextNode`, `addEventListener`,
-  `removeEventListener`, `dispatchEvent`; accessors `documentElement`, `body`,
-  `title` (get/set), `URL`. `document.body` finds the first HTML `body`
-  descendant of `documentElement`. `querySelectorAll` returns a plain Array
-  snapshot, not a live `NodeList`.
+  `getElementsByClassName`, `getElementsByTagName`, `querySelector`,
+  `querySelectorAll`, `createElement` (HTML namespace, lowercased tag name),
+  `createTextNode`, `createComment`, `addEventListener`, `removeEventListener`,
+  `dispatchEvent`; accessors `documentElement`, `body`, `title` (get/set),
+  `cookie` (get/set, in-memory string), `activeElement`, `URL`.
+  `document.body` finds the first HTML `body` descendant of `documentElement`.
+  `querySelectorAll` returns a plain Array snapshot, not a live `NodeList`.
 - **Node/Element wrappers** (identity cached per `NodeId`): accessors
   `nodeType`, `nodeName`, `tagName`, `textContent` (get/set; Document returns
-  null), `id`, `className`, `parentNode`, `parentElement`, `firstChild`,
-  `lastChild`, `nextSibling`, `previousSibling`, `children`, `childNodes`,
-  `style`, `classList`; methods `getAttribute`, `hasAttribute`,
-  `setAttribute`, `removeAttribute`, `appendChild`, `removeChild`, `append`
+  null), `innerHTML` (get/set), `outerHTML` (get/set), `id`, `className`,
+  `parentNode`, `parentElement`, `firstChild`, `lastChild`, `nextSibling`,
+  `previousSibling`, `nextElementSibling`, `previousElementSibling`,
+  `children`, `childNodes`, `style`, `classList`, `dataset`, `attributes`,
+  `value`, `checked`, `selected`, `form`, `elements`; methods
+  `getAttribute`, `hasAttribute`, `setAttribute`, `removeAttribute`,
+  `insertAdjacentHTML`, `appendChild`, `removeChild`, `append`, `prepend`
   (nodes or strings), `getElementsByClassName`, `getElementsByTagName`,
-  `querySelector`, `querySelectorAll`, `addEventListener`,
-  `removeEventListener`, `dispatchEvent`. `querySelector`/`querySelectorAll`
-  search descendants only (not the scope element itself) using the Phase 3
-  CSS selector subset via `vanta_css::parse_selector_list` and
-  `matches_selector_list`; invalid selectors throw `SyntaxError`.
+  `querySelector`, `querySelectorAll`, `click`, `submit`, `requestSubmit`,
+  `focus`, `blur`, `addEventListener`, `removeEventListener`, `dispatchEvent`.
+  `innerHTML`/`outerHTML`/`insertAdjacentHTML` parse fragments with
+  `vanta-html` and reject invalid positions/contexts with `TypeError`.
+  `querySelector`/`querySelectorAll` search descendants only (not the scope
+  element itself) using the Phase 3 CSS selector subset via
+  `vanta_css::parse_selector_list` and `matches_selector_list`; invalid
+  selectors throw `SyntaxError`. Form controls keep a live value/checked/
+  selected state separate from the HTML attributes; `form.elements` walks
+  controls in tree order; `requestSubmit`/`submit` dispatch cancelable
+  `submit` events.
 - **`style`** (`CSSStyleDeclaration` wrapper) exposes 16 camelCase properties
   mapping to inline style declarations: `color`, `backgroundColor`, `width`,
   `height`, `display`, `fontSize`, `fontWeight`, `fontFamily`, `margin`,
@@ -309,9 +356,12 @@ subsequent `compute_styles` and `layout_document` calls see the mutation.
   Phase 2 `Document::class_list` validation rules; invalid tokens throw a
   DOM `TypeError`.
 - **Events**: `new Event(type, { bubbles, cancelable })` and host-created
-  events; accessors `type`, `bubbles`, `cancelable`, `defaultPrevented`,
-  `eventPhase`, `target`, `currentTarget`; methods `preventDefault`,
-  `stopPropagation`, `stopImmediatePropagation`, `dispatchEvent`. Dispatch
+  events (click, mousedown/mouseup/mousemove, keydown, input, submit, focus,
+  blur, wheel); accessors `type`, `bubbles`, `cancelable`, `defaultPrevented`,
+  `eventPhase`, `target`, `currentTarget`, pointer/button/key/data fields;
+  methods `preventDefault`, `stopPropagation`, `stopImmediatePropagation`,
+  `dispatchEvent`. Inline `on<type>` properties (including attribute handlers
+  parsed by `vanta-html`) and `addEventListener` both run. Dispatch
   runs capture (root to parent), target, and bubble (parent to root) phases;
   listeners honor `capture`, `once`, `passive` (passive listeners cannot cancel),
   duplicate suppression, and removal during dispatch. Listener exceptions are
@@ -325,16 +375,17 @@ subsequent `compute_styles` and `layout_document` calls see the mutation.
   dispatch enters through `Runtime::dispatch_event(doc, target, type, bubbles,
   cancelable)`. Phase 2 Rust listeners and JS listeners do not see each other's
   dispatch. No event classes beyond `Event` (no `MouseEvent`, `KeyboardEvent`,
-  input events), no inline handler attributes, no default actions, no shadow
-  DOM retargeting, and `window` is not an event target.
+  input events), no full default actions (form GET navigation and checkbox
+  toggling are not browser-default), no shadow DOM retargeting, and no
+  shadow/composed events; `window` supports listener registration and
+  dispatch in the runtime but is not a full browser event target.
 - Wrappers are not exposed as constructors except `Event`; `instanceof` checks
-  against `Node`/`Element`/`Document` constructors do not exist. There is no
-  `innerHTML`, `outerHTML`, `nextElementSibling`, `insertAdjacentHTML`,
-  `style.cssText`, `dataset`, live `children` collection, `closest`, `matches`,
-  or `contains`. There is no `fetch`, `XMLHttpRequest`, `URL`,
-  `URLSearchParams`, `location`, `encodeURIComponent`, or `scrollIntoView`.
-  `hn.js` top-level code runs, but its click handlers that use these APIs do
-  not work yet.
+  against `Node`/`Element`/`Document` constructors do not exist. Still absent:
+  `style.cssText`, live `children`/`childNodes` collections, `closest`,
+  `matches`, `contains`, `insertBefore`/`replaceChild`, `remove()`,
+  `cloneNode`, `DocumentFragment`, `scrollIntoView`, and full
+  `NodeList`/`HTMLCollection`/`DOMException` classes. `querySelectorAll`,
+  `children`, and `childNodes` remain snapshot arrays.
 
 ## 6. Event loop and scheduling
 
@@ -348,9 +399,10 @@ starts at 0):
   and records a `RangeError`.
 - **Timers:** `setTimeout(callback, delay, ...args)` schedules at
   `now_ms + max(0, delay)`; ids increase from 1; timers are ordered by due time
-  then id. `clearTimeout(id)` cancels. There is no HTML nesting clamp, no
-  setInterval, no string callback, and no Promise/interval job sources beyond
-  the above.
+  then id. `clearTimeout(id)` cancels. `setInterval(callback, delay, ...args)` reschedules
+  at `now + max(delay, 1)` until `clearInterval(id)`; intervals participate in
+  the same virtual clock and loop cap. There is no HTML nesting clamp, no
+  string callback, and no real wall-clock scheduling while idle.
 - **`run_script`** parses, runs top-level code, then drains microtasks before
   returning. A thrown top-level exception returns `Err(JsError)` (after
   draining).
@@ -367,7 +419,9 @@ starts at 0):
   timers. `run_event_loop` is the normal wait-until-idle driver; the host may
   drive ticks with `advance_time` between render opportunities.
 
-**No network exists in Phase 6** (no `fetch`/`XMLHttpRequest`/WebSocket).
+**Network:** `fetch`/`XMLHttpRequest` forward through `Runtime::network_fetch`
+to the installed `NetworkHost` (the loader supplies one with security checks).
+The engine never opens sockets and a runtime without a host rejects requests.
 
 ## 7. Public API
 
@@ -375,13 +429,16 @@ starts at 0):
 `StackFrame`, `SourceFile`, `Span`, `ParseError`, `ParseErrorKind`,
 `ParserOptions`, `parse_script`, `parse_script_with`, `tokenize`, token/AST
 types, `ConsoleEntry`, `ConsoleLevel`, `ErrorKind`, `Property`,
-`PropertyKind`, `ObjRef`, and the `dom` module's `EventData`.
+`PropertyKind`, `ObjRef`, `HostEventInit`, `FetchRequest`, `FetchResponse`,
+`NetworkHost`, `NetworkHostRef`, and the `dom` module's `EventData`.
 
 Key methods: `Runtime::new()`, `Runtime::run_script(&mut Document, &str, origin)
 -> Result<Value, JsError>`, `run_microtasks`, `advance_time`, `run_event_loop`,
 `dispatch_event`, `console_entries`, `console_output`, `uncaught_errors`,
 `clear_console`, `clear_uncaught_errors`, `now_ms`, `pending_timer_count`,
-`frames_now`, `object_proto`.
+`frames_now`, `object_proto`, `install_network_host`, `network_fetch`,
+`dispatch_host_event`, `control_value`, `set_control_value`,
+`sync_dom_attributes`.
 
 ## 8. Errors, limits, and security
 
@@ -415,5 +472,16 @@ Key methods: `Runtime::new()`, `Runtime::run_script(&mut Document, &str, origin)
   run small script **213.8 µs**, event-loop tick **0.8 µs** (1 timer macrotask
   + 1 promise microtask; script setup excluded). Full method in
   [PERFORMANCE.md](../PERFORMANCE.md).
+- Phase 14 tests: `crates/vanta-js/tests/syntax_phase14.rs` (10 tests) covers
+  spread/rest, destructuring, optional chaining, nullish coalescing, template
+  literals, arrows, classes/`extends`/`super`, `for...in`, object literals,
+  regex features and DOM usage from scripts; `dom_phase14.rs` (3 tests) covers
+  the new DOM, form, event and dataset APIs; `web_phase14.rs` (5 tests) covers
+  `URL`/`URLSearchParams`/`Headers`/encoding, host `fetch` success and
+  rejection, sync/async `XMLHttpRequest`, and intervals.
+- End-to-end `tests/phase14.rs` (3 tests) loads local test pages through
+  `PageLoader`/`BrowserSession`: script `fetch` inserts JSON via `innerHTML`,
+  a click updates text/`classList`/`dataset`, and typing plus submitting a
+  search form updates the page.
 - Known omissions and limits are recorded in [KNOWN_GAPS.md](../KNOWN_GAPS.md).
   No test262 or real-web compatibility claim is made.

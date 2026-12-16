@@ -2,7 +2,7 @@ vanta-headless summary
 requested_url: http://127.0.0.1:8765/gnu.html
 outcome: ok
 viewport: 1024x768 scale=1
-elapsed_ms: 139.785
+elapsed_ms: 189.508
 final_url: http://127.0.0.1:8765/gnu.html
 http_status: 200
 title: Software - GNU Project - Free Software Foundation
@@ -12,9 +12,9 @@ body_bytes: 56143
 timing_dns_ms: 0.000
 timing_connect_ms: 0.086
 timing_tls_ms: 0.000
-timing_write_ms: 0.013
-timing_read_ms: 0.603
-timing_request_total_ms: 0.792
+timing_write_ms: 0.016
+timing_read_ms: 1.212
+timing_request_total_ms: 1.440
 author_stylesheets_fetched: 3
 page_stylesheets_total: 8 (user-agent + inline + fetched)
 images_loaded: 6

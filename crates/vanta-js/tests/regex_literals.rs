@@ -68,8 +68,7 @@ fn should_support_regex_flags_classes_groups_and_quantifiers() {
 fn should_reject_invalid_or_unsupported_regex_literals() {
     for source in [
         "var r = /a/gg;",
-        "var r = /(?=a)b/;",
-        "var r = /(a)\\1/;",
+        "var r = /(?<=a)b/;",
         "var r = /[z-a]/;",
         "var r = /abc;",
     ] {

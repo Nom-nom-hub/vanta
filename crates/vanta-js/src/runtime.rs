@@ -6,11 +6,12 @@ use std::rc::Rc;
 
 use vanta_dom::{Document, NodeId};
 
-use crate::ast::{ArrowBody, ArrowFunction, FunctionNode};
+use crate::ast::{ArrowBody, ArrowFunction, FunctionNode, Pattern};
 use crate::dom::ListenerEntry;
 use crate::env::{Binding, Env, EnvRef};
 use crate::error::{JsError, StackFrame};
 use crate::event_loop::{Job, TimerEntry};
+use crate::net::{FetchRequest, FetchResponse, NetworkHostRef};
 use crate::source::{SourceFile, Span};
 use crate::value::{
     BoundData, FunctionBody, FunctionData, Intrinsics, NativeFn, ObjRef, Object, ObjectKind,
@@ -95,6 +96,8 @@ pub(crate) struct CallFrame {
     pub(crate) span: Span,
     pub(crate) this: Value,
     pub(crate) strict: bool,
+    pub(crate) home_object: Option<ObjRef>,
+    pub(crate) super_constructor: Option<ObjRef>,
 }
 
 /// Default maximum interpreter steps per top-level script or event-loop task.
@@ -140,6 +143,7 @@ pub struct Runtime {
     pub(crate) microtasks: VecDeque<Job>,
     pub(crate) rng_state: u64,
     pub(crate) env: EnvRef,
+    pub(crate) network_host: Option<NetworkHostRef>,
 }
 
 impl Default for Runtime {
@@ -253,6 +257,7 @@ impl Runtime {
             microtasks: VecDeque::new(),
             rng_state: 0x9E37_79B9_7F4A_7C15,
             env: global_env,
+            network_host: None,
         };
         crate::builtins::init(&mut runtime);
         crate::dom::init_prototypes(&mut runtime);
@@ -416,6 +421,8 @@ impl Runtime {
             span,
             this,
             strict,
+            home_object: None,
+            super_constructor: None,
         });
     }
 
@@ -436,6 +443,31 @@ impl Runtime {
 
     pub(crate) fn current_source(&self) -> Option<Rc<SourceFile>> {
         self.call_stack.last().map(|frame| frame.source.clone())
+    }
+
+    pub(crate) fn current_home_object(&self) -> Option<ObjRef> {
+        self.call_stack
+            .last()
+            .and_then(|frame| frame.home_object.clone())
+    }
+
+    pub(crate) fn current_super_constructor(&self) -> Option<ObjRef> {
+        self.call_stack
+            .last()
+            .and_then(|frame| frame.super_constructor.clone())
+    }
+
+    /// Installs the host network implementation used by script requests.
+    pub fn install_network_host(&mut self, host: NetworkHostRef) {
+        self.network_host = Some(host);
+    }
+
+    /// Performs a script-initiated request through the installed host.
+    pub(crate) fn network_fetch(&mut self, request: FetchRequest) -> Result<FetchResponse, String> {
+        let Some(host) = self.network_host.clone() else {
+            return Err("network access is not available in this context".to_string());
+        };
+        host.borrow_mut().fetch(request)
     }
 
     /// Captures the current call stack, innermost frame first.
@@ -995,6 +1027,15 @@ impl Runtime {
             }
             proto = cursor.borrow().prototype.clone();
         }
+        if obj.borrow().frozen {
+            return if strict {
+                Err(self.type_error(format!(
+                    "Cannot add property '{key}', object is not extensible"
+                )))
+            } else {
+                Ok(())
+            };
+        }
         obj.borrow_mut().define_property(key, Property::data(value));
         Ok(())
     }
@@ -1189,6 +1230,8 @@ impl Runtime {
             span: node.span,
             is_arrow: false,
             lexical_this: None,
+            home_object: None,
+            super_constructor: None,
         };
         let (obj, _) = self.make_function_object(function);
         Value::Object(obj)
@@ -1215,6 +1258,8 @@ impl Runtime {
             span: arrow.span,
             is_arrow: true,
             lexical_this: Some(lexical_this),
+            home_object: None,
+            super_constructor: None,
         };
         let (obj, _) = self.make_function_object(function);
         Value::Object(obj)
@@ -1342,6 +1387,10 @@ impl Runtime {
             this_binding,
             function.strict,
         );
+        if let Some(frame) = self.call_stack.last_mut() {
+            frame.home_object = function.home_object.clone();
+            frame.super_constructor = function.super_constructor.clone();
+        }
         let saved_env = self.env.clone();
         let env = Env::function(function.env.clone());
         self.env = env.clone();
@@ -1356,13 +1405,19 @@ impl Runtime {
                 self.declare_lexical(&env, fname, Value::Object(callee.clone()), true);
             }
             for (index, param) in function.params.iter().enumerate() {
+                if let Pattern::Rest { target, .. } = &param.pattern {
+                    let rest = args.get(index..).unwrap_or(&[]).to_vec();
+                    let value = self.new_array_value(rest);
+                    self.bind_pattern_lexical(doc, target, value, &env, true)?;
+                    break;
+                }
                 let mut value = args.get(index).cloned().unwrap_or(Value::Undefined);
                 if value.is_undefined()
                     && let Some(default) = &param.default
                 {
                     value = self.eval_expr(doc, default)?;
                 }
-                self.declare_lexical(&env, &param.name, value, true);
+                self.bind_pattern_lexical(doc, &param.pattern, value, &env, true)?;
             }
             match &function.body {
                 FunctionBody::Block(body) => {

@@ -32,6 +32,7 @@ pub(crate) fn init(rt: &mut Runtime) {
     install_timers(rt);
     install_event(rt);
     install_window(rt);
+    crate::web::init(rt);
 }
 
 fn define_method(rt: &Runtime, target: &ObjRef, name: &str, length: usize, func: NativeFn) {
@@ -291,6 +292,66 @@ fn install_object(rt: &mut Runtime) {
         "is",
         2,
         Rc::new(|_rt, _doc, _this, args| Ok(Value::Bool(same_value(&arg(args, 0), &arg(args, 1))))),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "getOwnPropertyNames",
+        1,
+        Rc::new(|rt, _doc, _this, args| {
+            let value = arg(args, 0);
+            let Value::Object(object) = value else {
+                return Err(rt.type_error("Object.getOwnPropertyNames called on a non-object"));
+            };
+            let keys: Vec<Value> = object
+                .borrow()
+                .properties
+                .iter()
+                .map(|(name, _)| Value::string(name.clone()))
+                .collect();
+            Ok(rt.new_array_value(keys))
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "freeze",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            if let Value::Object(object) = &value {
+                let mut borrow = object.borrow_mut();
+                borrow.frozen = true;
+                for (_, property) in &mut borrow.properties {
+                    property.configurable = false;
+                    if let PropertyKind::Data { writable, .. } = &mut property.kind {
+                        *writable = false;
+                    }
+                }
+                let _ = doc;
+            } else if value.is_null() || value.is_undefined() {
+                return Err(rt.type_error("Cannot convert undefined or null to object"));
+            }
+            Ok(value)
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "isFrozen",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            let _ = doc;
+            if value.is_null() || value.is_undefined() {
+                return Err(rt.type_error("Cannot convert undefined or null to object"));
+            }
+            let frozen = match &value {
+                Value::Object(object) => object.borrow().frozen,
+                _ => true,
+            };
+            Ok(Value::Bool(frozen))
+        }),
     );
     define_method(
         rt,
@@ -851,6 +912,95 @@ fn install_array(rt: &mut Runtime) {
                 rt.set_property(doc, &target, &other.to_string(), left, true)?;
             }
             Ok(target)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "unshift",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let length = array_length(rt, doc, &target)?;
+            let count = args.len();
+            let mut index = length;
+            while index > 0 {
+                index -= 1;
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                rt.set_property(doc, &target, &(index + count).to_string(), item, true)?;
+            }
+            for (offset, item) in args.iter().enumerate() {
+                rt.set_property(doc, &target, &offset.to_string(), item.clone(), true)?;
+            }
+            rt.set_property(
+                doc,
+                &target,
+                "length",
+                Value::Number((length + count) as f64),
+                true,
+            )?;
+            Ok(Value::Number((length + count) as f64))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "splice",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let length = array_length(rt, doc, &target)?;
+            let start_number = rt.js_to_number(doc, &arg(args, 0))?;
+            let start = if start_number.is_nan() {
+                0
+            } else if start_number < 0.0 {
+                ((length as isize) + start_number.trunc() as isize).max(0) as usize
+            } else {
+                (start_number.trunc() as usize).min(length)
+            };
+            let delete_count = if args.len() < 2 {
+                length - start
+            } else {
+                let n = rt.js_to_number(doc, &arg(args, 1))?;
+                if n.is_nan() || n <= 0.0 {
+                    0
+                } else if n.is_infinite() {
+                    length - start
+                } else {
+                    (n.trunc() as usize).min(length - start)
+                }
+            };
+            let mut removed = Vec::with_capacity(delete_count);
+            for i in 0..delete_count {
+                removed.push(rt.get_property(doc, &target, &(start + i).to_string())?);
+            }
+            let items: Vec<Value> = if args.len() > 2 {
+                args[2..].to_vec()
+            } else {
+                Vec::new()
+            };
+            let mut existing = Vec::with_capacity(length);
+            for i in 0..length {
+                existing.push(rt.get_property(doc, &target, &i.to_string())?);
+            }
+            let mut next = Vec::with_capacity(length - delete_count + items.len());
+            next.extend(existing.drain(..start));
+            next.extend(items.iter().cloned());
+            next.extend(existing.drain(delete_count..));
+            for i in 0..length {
+                rt.delete_property(&target, &i.to_string(), false)?;
+            }
+            for (i, item) in next.iter().enumerate() {
+                rt.set_property(doc, &target, &i.to_string(), item.clone(), true)?;
+            }
+            rt.set_property(
+                doc,
+                &target,
+                "length",
+                Value::Number(next.len() as f64),
+                true,
+            )?;
+            Ok(rt.new_array_value(removed))
         }),
     );
     define_method(
@@ -1494,6 +1644,43 @@ fn install_string(rt: &mut Runtime) {
     define_method(
         rt,
         &proto,
+        "substr",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let length = chars.len() as f64;
+            let start_value = arg(args, 0);
+            let start_number = if start_value.is_undefined() {
+                0.0
+            } else {
+                rt.js_to_number(doc, &start_value)?
+            };
+            let mut start = if start_number.is_nan() {
+                0.0
+            } else {
+                start_number.trunc()
+            };
+            if start < 0.0 {
+                start = (length + start).max(0.0);
+            }
+            let start = start.min(length) as usize;
+            let count_value = arg(args, 1);
+            let mut count = if count_value.is_undefined() {
+                length - start as f64
+            } else {
+                let n = rt.js_to_number(doc, &count_value)?;
+                if n.is_nan() { 0.0 } else { n.trunc() }
+            };
+            if count < 0.0 {
+                count = 0.0;
+            }
+            let end = (start + count as usize).min(chars.len());
+            Ok(Value::string(chars[start..end].iter().collect::<String>()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
         "substring",
         2,
         Rc::new(|rt, doc, this, args| {
@@ -1636,6 +1823,9 @@ fn install_string(rt: &mut Runtime) {
             }
             let parts: Vec<String> = if separator_value.is_undefined() {
                 vec![text]
+            } else if let Some((source, flags)) = regexp_info(&separator_value) {
+                let regex = compile_regex(rt, &source, &flags)?;
+                split_regex(rt, &regex, &text, limit)?
             } else {
                 let separator = rt.js_to_string(doc, &separator_value)?;
                 if separator.is_empty() {
@@ -1927,8 +2117,13 @@ fn replace_impl(
     all: bool,
 ) -> Result<Value, JsError> {
     let text = rt.js_to_string(doc, this)?;
-    let chars: Vec<char> = text.chars().collect();
     let pattern_value = arg(args, 0);
+    if let Some((source, flags)) = regexp_info(&pattern_value) {
+        let regex = compile_regex(rt, &source, &flags)?;
+        let global = regex.flags.global || all;
+        return replace_regex_impl(rt, doc, &text, &regex, global, &arg(args, 1));
+    }
+    let chars: Vec<char> = text.chars().collect();
     let pattern = rt.js_to_string(doc, &pattern_value)?;
     let replacement = arg(args, 1);
     let replacement_is_fn = replacement.is_callable();
@@ -2019,6 +2214,143 @@ fn replace_impl(
         }
     }
     let _ = replaced_any;
+    Ok(Value::string(out))
+}
+
+fn split_regex(
+    rt: &mut Runtime,
+    regex: &CompiledRegex,
+    text: &str,
+    limit: usize,
+) -> Result<Vec<String>, JsError> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut parts = Vec::new();
+    let mut cursor = 0usize;
+    let mut search = 0usize;
+    while search <= chars.len() && parts.len() < limit {
+        let Some(found) = find_regex(rt, regex, text, search)? else {
+            break;
+        };
+        if found.start == found.end {
+            if found.start == 0 {
+                search = 1;
+                continue;
+            }
+            parts.push(chars[cursor..found.start].iter().collect());
+            cursor = found.start;
+            search = found.start + 1;
+        } else {
+            parts.push(chars[cursor..found.start].iter().collect());
+            cursor = found.end;
+            search = found.end;
+        }
+        if parts.len() >= 10_000 {
+            break;
+        }
+    }
+    if parts.len() < limit {
+        parts.push(chars[cursor..].iter().collect());
+    }
+    Ok(parts)
+}
+
+fn replace_regex_impl(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    text: &str,
+    regex: &CompiledRegex,
+    global: bool,
+    replacement: &Value,
+) -> Result<Value, JsError> {
+    let chars: Vec<char> = text.chars().collect();
+    let replacement_is_fn = replacement.is_callable();
+    let replacement_text = if replacement_is_fn {
+        String::new()
+    } else {
+        rt.js_to_string(doc, replacement)?
+    };
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    let mut search = 0usize;
+    let mut count = 0usize;
+    loop {
+        let Some(found) = find_regex(rt, regex, text, search)? else {
+            break;
+        };
+        if found.start < cursor {
+            if found.end >= chars.len() {
+                break;
+            }
+            search = found.end + 1;
+            continue;
+        }
+        out.extend(chars[cursor..found.start].iter());
+        let matched: String = chars[found.start..found.end].iter().collect();
+        let inserted = if replacement_is_fn {
+            let mut call_args = vec![Value::string(matched.clone())];
+            for capture in found.captures.iter().skip(1) {
+                call_args.push(match capture {
+                    Some((start, end)) => {
+                        Value::string(chars[*start..*end].iter().collect::<String>())
+                    }
+                    None => Value::Undefined,
+                });
+            }
+            call_args.push(Value::Number(found.start as f64));
+            call_args.push(Value::string(text.to_string()));
+            let result = rt.call_value(doc, replacement, Value::Undefined, &call_args)?;
+            rt.js_to_string(doc, &result)?
+        } else {
+            let mut result = String::new();
+            let mut iter = replacement_text.chars().peekable();
+            while let Some(ch) = iter.next() {
+                if ch != '$' {
+                    result.push(ch);
+                    continue;
+                }
+                match iter.peek().copied() {
+                    Some('$') => {
+                        iter.next();
+                        result.push('$');
+                    }
+                    Some('&') => {
+                        iter.next();
+                        result.push_str(&matched);
+                    }
+                    Some(d @ '0'..='9') => {
+                        iter.next();
+                        let idx = d.to_digit(10).unwrap_or(0) as usize;
+                        if idx == 0 {
+                            result.push_str(&matched);
+                        } else if let Some(Some((s, e))) = found.captures.get(idx) {
+                            result.extend(chars[*s..*e].iter());
+                        }
+                    }
+                    _ => result.push('$'),
+                }
+            }
+            result
+        };
+        out.push_str(&inserted);
+        count += 1;
+        cursor = found.end;
+        if found.start == found.end {
+            if found.end < chars.len() {
+                out.push(chars[found.end]);
+            }
+            cursor = (found.end + 1).min(chars.len());
+            search = found.end + 1;
+        } else {
+            search = found.end;
+        }
+        if !global || cursor > chars.len() || count > 100_000 {
+            break;
+        }
+    }
+    if cursor <= chars.len() {
+        out.extend(chars[cursor..].iter());
+    }
+    let _ = search;
     Ok(Value::string(out))
 }
 
@@ -3049,6 +3381,25 @@ fn install_globals(rt: &mut Runtime) {
     define_method(
         rt,
         &rt.global.clone(),
+        "Symbol",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let description = match args.first() {
+                Some(value) if !value.is_undefined() => Some(rt.js_to_string(doc, value)?),
+                _ => None,
+            };
+            let object = rt.new_object();
+            if let Some(description) = description {
+                object
+                    .borrow_mut()
+                    .set_data("description", Value::string(description));
+            }
+            Ok(Value::Object(object))
+        }),
+    );
+    define_method(
+        rt,
+        &rt.global.clone(),
         "isNaN",
         1,
         Rc::new(|rt, doc, _this, args| {
@@ -3114,7 +3465,46 @@ fn install_timers(rt: &mut Runtime) {
     define_method(
         rt,
         &global,
+        "setInterval",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let callback = arg(args, 0);
+            if !callback.is_callable() {
+                return Err(rt.type_error("setInterval callback is not a function"));
+            }
+            let delay_value = arg(args, 1);
+            let delay = if delay_value.is_undefined() {
+                0.0
+            } else {
+                rt.js_to_number(doc, &delay_value)?
+            };
+            let extra = if args.len() > 2 {
+                args[2..].to_vec()
+            } else {
+                Vec::new()
+            };
+            let id = rt.schedule_interval(callback, delay, extra);
+            Ok(Value::Number(f64::from(id)))
+        }),
+    );
+    define_method(
+        rt,
+        &global,
         "clearTimeout",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let id_value = arg(args, 0);
+            let number = rt.js_to_number(doc, &id_value)?;
+            if number.is_finite() && number >= 0.0 && number <= f64::from(u32::MAX) {
+                rt.clear_timer(number.trunc() as u32);
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &global,
+        "clearInterval",
         1,
         Rc::new(|rt, doc, _this, args| {
             let id_value = arg(args, 0);
@@ -3167,6 +3557,90 @@ fn install_window(rt: &mut Runtime) {
     global
         .borrow_mut()
         .define_property("document", Property::accessor(Some(getter), None, true));
+    define_method(
+        rt,
+        &global,
+        "addEventListener",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let type_value = arg(args, 0);
+            let event_type = rt.js_to_string(doc, &type_value)?;
+            let callback = arg(args, 1);
+            if !callback.is_callable() {
+                return Err(rt.type_error("event listener must be a function"));
+            }
+            let options = arg(args, 2);
+            let (capture, once, passive) = if options.is_object() {
+                (
+                    rt.get_property(doc, &options, "capture")?.truthy(),
+                    rt.get_property(doc, &options, "once")?.truthy(),
+                    rt.get_property(doc, &options, "passive")?.truthy(),
+                )
+            } else {
+                (options.truthy(), false, false)
+            };
+            dom::add_listener(
+                rt,
+                doc.root(),
+                &event_type,
+                callback,
+                capture,
+                once,
+                passive,
+            );
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &global,
+        "removeEventListener",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let type_value = arg(args, 0);
+            let event_type = rt.js_to_string(doc, &type_value)?;
+            let callback = arg(args, 1);
+            let options = arg(args, 2);
+            let capture = if options.is_object() {
+                rt.get_property(doc, &options, "capture")?.truthy()
+            } else {
+                options.truthy()
+            };
+            dom::remove_listener(rt, doc.root(), &event_type, &callback, capture);
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &global,
+        "dispatchEvent",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let event_value = arg(args, 0);
+            let root = doc.root();
+            let not_canceled = dom::dispatch_event_with_object(rt, doc, root, &event_value)?;
+            Ok(Value::Bool(not_canceled))
+        }),
+    );
+    let navigator = rt.new_object();
+    navigator
+        .borrow_mut()
+        .set_data("userAgent", Value::string("VANTA/0.1"));
+    navigator
+        .borrow_mut()
+        .set_data("language", Value::string("en-US"));
+    navigator.borrow_mut().set_data(
+        "languages",
+        rt.new_array_value(vec![Value::string("en-US"), Value::string("en")]),
+    );
+    navigator
+        .borrow_mut()
+        .set_data("platform", Value::string("Linux x86_64"));
+    navigator.borrow_mut().set_data("onLine", Value::Bool(true));
+    navigator
+        .borrow_mut()
+        .set_data("cookieEnabled", Value::Bool(true));
+    define_global(rt, "navigator", Value::Object(navigator));
     // Keep the Promise status enum and host object type referenced for host
     // wrapper diagnostics.
     let _ = std::mem::size_of::<HostObject>();
