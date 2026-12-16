@@ -71,30 +71,28 @@ fn build_element(
         return Ok(None);
     };
     let tag = data.local_name().to_string();
-    let mut style = styles
+    let style = styles
         .get(element)
         .ok_or(LayoutError::MissingStyle(element))?
         .clone();
+    let mut replaced_attr_width = None;
+    let mut replaced_attr_height = None;
     if tag.eq_ignore_ascii_case("img") {
         let parse_dimension = |name: &str| -> Option<f32> {
-            document
-                .get_attribute(element, name)
+            let raw = document.get_attribute(element, name).ok().flatten()?;
+            let trimmed = raw.trim();
+            let numeric = trimmed
+                .strip_suffix("px")
+                .or_else(|| trimmed.strip_suffix("PX"))
+                .unwrap_or(trimmed)
+                .trim();
+            numeric
+                .parse::<f32>()
                 .ok()
-                .flatten()
-                .and_then(|value| value.trim().parse::<f32>().ok())
                 .filter(|value| value.is_finite() && *value > 0.0)
         };
-        if style.width == ComputedLengthPercentageAuto::Auto
-            && let Some(width) = parse_dimension("width")
-        {
-            style.width = ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Px(width));
-        }
-        if style.height == ComputedLengthPercentageAuto::Auto
-            && let Some(height) = parse_dimension("height")
-        {
-            style.height =
-                ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Px(height));
-        }
+        replaced_attr_width = parse_dimension("width");
+        replaced_attr_height = parse_dimension("height");
     }
     if style.layout_excluded || style.display == Display::None {
         return Ok(None);
@@ -107,6 +105,8 @@ fn build_element(
         Display::Inline => BoxKind::Inline,
         Display::InlineBlock => BoxKind::InlineBlock,
         Display::Flex => BoxKind::Flex,
+        Display::Table => BoxKind::Block,
+        Display::TableCell => BoxKind::InlineBlock,
         Display::Grid => {
             diagnostics.push(LayoutDiagnostic {
                 kind: LayoutDiagnosticKind::UnsupportedDisplayGrid,
@@ -147,35 +147,61 @@ fn build_element(
             .flatten()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+        boxes[id.0].replaced_attr_width = replaced_attr_width;
+        boxes[id.0].replaced_attr_height = replaced_attr_height;
     }
     let mut children = Vec::new();
-    for child in document.children(element) {
-        if let Some(text) = document.text_node(child) {
-            if !text.data().is_empty() {
-                let child_id = BoxId(boxes.len());
-                let mut text_style = anonymous_style(&style);
-                text_style.display = Display::Inline;
-                boxes.push(new_box(
-                    child_id,
-                    Some(child),
-                    Some(id),
-                    None,
-                    BoxKind::Text,
-                    text_style,
-                    Some(text.data().to_string()),
-                ));
+    if tag.eq_ignore_ascii_case("select") {
+        // A closed select renders one line (the selected or first option),
+        // not every option laid out next to each other.
+        if let Some(label) = select_display_text(document, element) {
+            let child_id = BoxId(boxes.len());
+            let mut text_style = anonymous_style(&style);
+            text_style.display = Display::Inline;
+            boxes.push(new_box(
+                child_id,
+                None,
+                Some(id),
+                None,
+                BoxKind::Text,
+                text_style,
+                Some(label),
+            ));
+            children.push(child_id);
+        }
+    } else {
+        for child in document.children(element) {
+            if let Some(text) = document.text_node(child) {
+                if kind == BoxKind::Flex && text.data().trim().is_empty() {
+                    // Whitespace-only text nodes are not rendered as flex items.
+                    continue;
+                }
+                if !text.data().is_empty() {
+                    let child_id = BoxId(boxes.len());
+                    let mut text_style = anonymous_style(&style);
+                    text_style.display = Display::Inline;
+                    boxes.push(new_box(
+                        child_id,
+                        Some(child),
+                        Some(id),
+                        None,
+                        BoxKind::Text,
+                        text_style,
+                        Some(text.data().to_string()),
+                    ));
+                    children.push(child_id);
+                }
+            } else if let Some(child_id) = build_element(
+                document,
+                styles,
+                child,
+                Some(id),
+                depth + 1,
+                boxes,
+                diagnostics,
+            )? {
                 children.push(child_id);
             }
-        } else if let Some(child_id) = build_element(
-            document,
-            styles,
-            child,
-            Some(id),
-            depth + 1,
-            boxes,
-            diagnostics,
-        )? {
-            children.push(child_id);
         }
     }
     if kind == BoxKind::Inline && children.iter().any(|child| is_block_level(&boxes[child.0])) {
@@ -200,6 +226,44 @@ fn build_element(
     Ok(Some(id))
 }
 
+fn collect_text(document: &Document, node: NodeId, out: &mut String) {
+    for child in document.children(node) {
+        if let Some(text) = document.text_node(child) {
+            out.push_str(text.data());
+        } else {
+            collect_text(document, child, out);
+        }
+    }
+}
+
+fn select_display_text(document: &Document, select: NodeId) -> Option<String> {
+    let mut first = None;
+    let mut selected = None;
+    for child in document.children(select) {
+        let Some(data) = document.element(child) else {
+            continue;
+        };
+        if !data.local_name().eq_ignore_ascii_case("option") {
+            continue;
+        }
+        if first.is_none() {
+            first = Some(child);
+        }
+        let is_selected = document
+            .get_attribute(child, "selected")
+            .ok()
+            .flatten()
+            .is_some();
+        if is_selected && selected.is_none() {
+            selected = Some(child);
+        }
+    }
+    let mut raw = String::new();
+    collect_text(document, selected.or(first)?, &mut raw);
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then_some(collapsed)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn new_box(
     id: BoxId,
@@ -220,6 +284,8 @@ fn new_box(
         style,
         text,
         alt: None,
+        replaced_attr_width: None,
+        replaced_attr_height: None,
         children: Vec::new(),
         out_of_flow,
         border_box: Rect::default(),
@@ -328,6 +394,10 @@ fn anonymous_style(parent: &ComputedStyle) -> ComputedStyle {
     style.display = Display::Block;
     style.width = ComputedLengthPercentageAuto::Auto;
     style.height = ComputedLengthPercentageAuto::Auto;
+    style.max_width = None;
+    style.min_width = None;
+    style.max_height = None;
+    style.min_height = None;
     style.margin = Sides::all(zero_margin);
     style.padding = Sides::all(ComputedLengthPercentage::Px(0.0));
     style.border = Sides::all(zero_border);

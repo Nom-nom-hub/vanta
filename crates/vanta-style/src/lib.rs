@@ -19,14 +19,14 @@ pub use stylesheet::{
     parse_stylesheet,
 };
 pub use values::{
-    AbsoluteFontSize, AlignContent, AlignItems, AlignSelf, BackgroundRepeat, BackgroundSize,
-    BorderStyle, BoxSizing, Color, ComputedLengthPercentage, ComputedLengthPercentageAuto,
-    CssWideKeyword, DeclarationParseError, Display, FlexDirection, FlexWrap, FontFamily, FontStyle,
-    GenericFamily, INITIAL_FONT_SIZE, JustifyContent, Length, LengthUnit, LineHeight,
-    LonghandProperty, MEDIUM_BORDER_WIDTH, ObjectFit, Overflow, Position, Sides,
-    SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize, SpecifiedFontWeight,
-    SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto, SpecifiedLineHeight, SpecifiedValue,
-    TextAlign, WhiteSpace, parse_property_value,
+    AbsoluteFontSize, AlignContent, AlignItems, AlignSelf, BackgroundPosition, BackgroundRepeat,
+    BackgroundSize, BorderStyle, BoxSizing, Color, ComputedLengthPercentage,
+    ComputedLengthPercentageAuto, CssWideKeyword, DeclarationParseError, Display, FlexDirection,
+    FlexWrap, FontFamily, FontStyle, GenericFamily, INITIAL_FONT_SIZE, JustifyContent, Length,
+    LengthUnit, LineHeight, LonghandProperty, MEDIUM_BORDER_WIDTH, ObjectFit, Overflow, Position,
+    Sides, SpecifiedBackgroundPosition, SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize,
+    SpecifiedFontWeight, SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto,
+    SpecifiedLineHeight, SpecifiedValue, TextAlign, WhiteSpace, parse_property_value,
 };
 
 // Re-export selector matching types needed by callers of the style engine.

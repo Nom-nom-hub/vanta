@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use vanta_dom::{Document, NodeId};
 use vanta_style::{
-    BoxSizing, ComputedLengthPercentage, ComputedLengthPercentageAuto, Overflow, Position,
-    StyleTree, TextAlign, WhiteSpace,
+    BoxSizing, ComputedLengthPercentage, ComputedLengthPercentageAuto, FlexDirection, Overflow,
+    Position, StyleTree, TextAlign, WhiteSpace,
 };
 
 use crate::build::build_box_tree;
@@ -219,6 +219,23 @@ pub(crate) fn resolve_len_pct(value: ComputedLengthPercentage, base: f32) -> f32
     }
 }
 
+fn resolve_constraint_content(
+    value: Option<ComputedLengthPercentage>,
+    base: Option<f32>,
+    box_sizing: BoxSizing,
+    chrome: f32,
+) -> Option<f32> {
+    let value = value?;
+    let total = match value {
+        ComputedLengthPercentage::Px(px) => px,
+        ComputedLengthPercentage::Percent(percent) => base? * percent / 100.0,
+    };
+    Some(match box_sizing {
+        BoxSizing::ContentBox => total.max(0.0),
+        BoxSizing::BorderBox => (total - chrome).max(0.0),
+    })
+}
+
 pub(crate) fn resolve_lpa(value: ComputedLengthPercentageAuto, base: f32) -> Option<f32> {
     match value {
         ComputedLengthPercentageAuto::Auto => None,
@@ -238,7 +255,14 @@ impl Engine<'_> {
             width: self.viewport.width,
             height: Some(self.viewport.height),
         };
-        let horizontal = self.resolve_horizontal(root, self.viewport.width, None, false, true)?;
+        let horizontal = self.resolve_horizontal(
+            root,
+            self.viewport.width,
+            Some(self.viewport.height),
+            None,
+            false,
+            true,
+        )?;
         let border_x = horizontal.edges.margin_left;
         let vertical_margins = self.vertical_margins(root, self.viewport.width);
         let mut horizontal = horizontal;
@@ -309,11 +333,10 @@ impl Engine<'_> {
                 }),
             }
         };
-        let explicit_content_height = if explicit_content_height.is_none()
-            && self.boxes[id.0].tag.as_deref() == Some("img")
-            && let Some((intrinsic_w, intrinsic_h)) = self.replaced_size(id)
-        {
-            Some((content_width * intrinsic_h / intrinsic_w).max(0.0))
+        let explicit_content_height = if self.boxes[id.0].tag.as_deref() == Some("img") {
+            self.resolve_replaced(id, cb.width, cb.height, Some(content_width))
+                .map(|(_, height)| height)
+                .or(explicit_content_height)
         } else {
             explicit_content_height
         };
@@ -391,7 +414,19 @@ impl Engine<'_> {
                 )?,
         };
 
-        let content_height = explicit_content_height.unwrap_or(natural_height.max(0.0));
+        let mut content_height = explicit_content_height.unwrap_or(natural_height.max(0.0));
+        if self.boxes[id.0].tag.as_deref() != Some("img") {
+            let max_height =
+                resolve_constraint_content(style.max_height, cb.height, style.box_sizing, chrome_v);
+            let min_height =
+                resolve_constraint_content(style.min_height, cb.height, style.box_sizing, chrome_v);
+            if let Some(maximum) = max_height {
+                content_height = content_height.min(maximum);
+            }
+            if let Some(minimum) = min_height {
+                content_height = content_height.max(minimum);
+            }
+        }
         let border_box_height = content_height + chrome_v;
         {
             let layout_box = &mut self.boxes[id.0];
@@ -444,7 +479,7 @@ impl Engine<'_> {
                 continue;
             }
             let child_horizontal =
-                self.resolve_horizontal(child, content_width, None, false, true)?;
+                self.resolve_horizontal(child, content_width, child_cb.height, None, false, true)?;
             let border_x = content_x + child_horizontal.edges.margin_left;
             let (child_mt, child_mb) = self.vertical_margins(child, content_width);
             let mut child_horizontal = child_horizontal;
@@ -583,10 +618,150 @@ impl Engine<'_> {
             .map(|size| (size.width.max(1.0), size.height.max(1.0)))
     }
 
+    fn replaced_ratio(&self, id: BoxId) -> Option<f32> {
+        if let Some((width, height)) = self.replaced_size(id) {
+            return Some(width / height);
+        }
+        let layout_box = &self.boxes[id.0];
+        match (
+            layout_box.replaced_attr_width,
+            layout_box.replaced_attr_height,
+        ) {
+            (Some(width), Some(height)) if width > 0.0 && height > 0.0 => Some(width / height),
+            _ => None,
+        }
+    }
+
+    /// Resolves the replaced box content size, preserving the intrinsic (or
+    /// HTML attribute) aspect ratio whenever at least one CSS side is `auto`.
+    pub(crate) fn resolve_replaced(
+        &self,
+        id: BoxId,
+        cb_width: f32,
+        cb_height: Option<f32>,
+        forced_content_width: Option<f32>,
+    ) -> Option<(f32, f32)> {
+        let layout_box = &self.boxes[id.0];
+        if layout_box.tag.as_deref() != Some("img") {
+            return None;
+        }
+        let style = &layout_box.style;
+        let edges = self.resolve_edges(id, cb_width);
+        let chrome_h = edges.border.horizontal() + edges.padding.horizontal();
+        let chrome_v = edges.border.vertical() + edges.padding.vertical();
+        let natural = self.replaced_size(id);
+        let attr_width = layout_box.replaced_attr_width;
+        let attr_height = layout_box.replaced_attr_height;
+        let ratio = self.replaced_ratio(id);
+        let box_sizing = style.box_sizing;
+        let resolve_css =
+            |value: ComputedLengthPercentageAuto, base: Option<f32>, chrome: f32| -> Option<f32> {
+                let total = match value {
+                    ComputedLengthPercentageAuto::Auto => return None,
+                    ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Px(px)) => px,
+                    ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Percent(
+                        pct,
+                    )) => base? * pct / 100.0,
+                };
+                Some(match box_sizing {
+                    BoxSizing::ContentBox => total.max(0.0),
+                    BoxSizing::BorderBox => (total - chrome).max(0.0),
+                })
+            };
+        let css_width = resolve_css(style.width, Some(cb_width), chrome_h);
+        let css_height = resolve_css(style.height, cb_height, chrome_v);
+        let (width_explicit, raw_width) = if let Some(forced) = forced_content_width {
+            (true, forced.max(0.0))
+        } else if let Some(width) = css_width {
+            (true, width)
+        } else {
+            (false, 0.0)
+        };
+        let (height_explicit, raw_height) = match css_height {
+            Some(height) => (true, height),
+            None => (false, 0.0),
+        };
+        let (mut content_width, mut content_height, preserve_ratio) =
+            match (width_explicit, height_explicit) {
+                (true, true) => (raw_width, raw_height, false),
+                (true, false) => {
+                    let height = ratio.map_or(0.0, |ratio| raw_width / ratio);
+                    (raw_width, height, true)
+                }
+                (false, true) => {
+                    let width = ratio.map_or_else(
+                        || natural.map_or(0.0, |(width, _)| width),
+                        |ratio| raw_height * ratio,
+                    );
+                    (width, raw_height, true)
+                }
+                (false, false) => {
+                    if let (Some(width), Some(height)) = (attr_width, attr_height) {
+                        (width, height, ratio.is_some())
+                    } else if let Some((width, height)) = natural {
+                        (width, height, true)
+                    } else if let Some(width) = attr_width {
+                        let height = ratio.map_or(0.0, |ratio| width / ratio);
+                        (width, height, true)
+                    } else {
+                        let height = attr_height?;
+                        let width = ratio.map_or(0.0, |ratio| height * ratio);
+                        (width, height, true)
+                    }
+                }
+            };
+        let max_width =
+            resolve_constraint_content(style.max_width, Some(cb_width), box_sizing, chrome_h);
+        let min_width =
+            resolve_constraint_content(style.min_width, Some(cb_width), box_sizing, chrome_h);
+        let max_height =
+            resolve_constraint_content(style.max_height, cb_height, box_sizing, chrome_v);
+        let min_height =
+            resolve_constraint_content(style.min_height, cb_height, box_sizing, chrome_v);
+        let clamp_width = |width: f32| {
+            let mut value = width.max(0.0);
+            if let Some(maximum) = max_width {
+                value = value.min(maximum);
+            }
+            if let Some(minimum) = min_width {
+                value = value.max(minimum);
+            }
+            value
+        };
+        let clamp_height = |height: f32| {
+            let mut value = height.max(0.0);
+            if let Some(maximum) = max_height {
+                value = value.min(maximum);
+            }
+            if let Some(minimum) = min_height {
+                value = value.max(minimum);
+            }
+            value
+        };
+        if preserve_ratio && let Some(ratio) = ratio.filter(|ratio| *ratio > 0.0) {
+            for _ in 0..2 {
+                content_width = clamp_width(content_width);
+                content_height = content_width / ratio;
+                let clamped_height = clamp_height(content_height);
+                if (clamped_height - content_height).abs() > f32::EPSILON {
+                    content_height = clamped_height;
+                    content_width = content_height * ratio;
+                }
+            }
+            content_width = clamp_width(content_width);
+            content_height = content_width / ratio;
+        } else {
+            content_width = clamp_width(content_width);
+            content_height = clamp_height(content_height);
+        }
+        Some((content_width.max(0.0), content_height.max(0.0)))
+    }
+
     pub(crate) fn resolve_horizontal(
         &self,
         id: BoxId,
         cb_width: f32,
+        cb_height: Option<f32>,
         forced_content_width: Option<f32>,
         shrink_to_fit: bool,
         allow_auto_margin_center: bool,
@@ -594,40 +769,74 @@ impl Engine<'_> {
         let style = &self.boxes[id.0].style;
         let mut edges = self.resolve_edges(id, cb_width);
         let chrome_h = edges.border.horizontal() + edges.padding.horizontal();
-        let (content_width, border_box_width, width_was_auto) = if let Some(forced) =
-            forced_content_width
-        {
-            let content = forced.max(0.0);
-            (content, content + chrome_h, false)
-        } else {
-            match style.width {
-                ComputedLengthPercentageAuto::Auto => {
-                    if let Some((intrinsic_w, _)) = self.replaced_size(id) {
-                        (intrinsic_w, intrinsic_w + chrome_h, true)
-                    } else if shrink_to_fit {
-                        let (min_main, max_main) = self.intrinsic_widths(id, cb_width);
-                        let available =
-                            (cb_width - edges.margin_left - edges.margin_right - chrome_h).max(0.0);
-                        let preferred = max_main.max(min_main);
-                        let content = preferred.min(available.max(min_main)).max(0.0);
-                        (content, content + chrome_h, true)
-                    } else {
-                        let available =
-                            (cb_width - edges.margin_left - edges.margin_right - chrome_h).max(0.0);
-                        (available, available + chrome_h, true)
+        let replaced = self.resolve_replaced(id, cb_width, cb_height, forced_content_width);
+        let (mut content_width, mut border_box_width, mut width_was_auto) =
+            if let Some((width, _)) = replaced {
+                let width = width.max(0.0);
+                (width, width + chrome_h, false)
+            } else if let Some(forced) = forced_content_width {
+                let content = forced.max(0.0);
+                (content, content + chrome_h, false)
+            } else {
+                match style.width {
+                    ComputedLengthPercentageAuto::Auto => {
+                        if shrink_to_fit {
+                            let (min_main, max_main) = self.intrinsic_widths(id, cb_width);
+                            let available =
+                                (cb_width - edges.margin_left - edges.margin_right - chrome_h)
+                                    .max(0.0);
+                            let preferred = max_main.max(min_main);
+                            let content = preferred.min(available.max(min_main)).max(0.0);
+                            (content, content + chrome_h, true)
+                        } else {
+                            let available =
+                                (cb_width - edges.margin_left - edges.margin_right - chrome_h)
+                                    .max(0.0);
+                            (available, available + chrome_h, true)
+                        }
+                    }
+                    ComputedLengthPercentageAuto::Length(inner) => {
+                        let total = resolve_len_pct(inner, cb_width).max(0.0);
+                        let border_box = if style.box_sizing == BoxSizing::BorderBox {
+                            total.max(chrome_h)
+                        } else {
+                            total + chrome_h
+                        };
+                        ((border_box - chrome_h).max(0.0), border_box, false)
                     }
                 }
-                ComputedLengthPercentageAuto::Length(inner) => {
-                    let total = resolve_len_pct(inner, cb_width).max(0.0);
-                    let border_box = if style.box_sizing == BoxSizing::BorderBox {
-                        total.max(chrome_h)
-                    } else {
-                        total + chrome_h
-                    };
-                    ((border_box - chrome_h).max(0.0), border_box, false)
-                }
+            };
+        if replaced.is_none() {
+            let max_width = resolve_constraint_content(
+                style.max_width,
+                Some(cb_width),
+                style.box_sizing,
+                chrome_h,
+            );
+            let min_width = resolve_constraint_content(
+                style.min_width,
+                Some(cb_width),
+                style.box_sizing,
+                chrome_h,
+            );
+            let mut constrained = false;
+            if let Some(maximum) = max_width
+                && content_width > maximum
+            {
+                content_width = maximum;
+                constrained = true;
             }
-        };
+            if let Some(minimum) = min_width
+                && content_width < minimum
+            {
+                content_width = minimum;
+                constrained = true;
+            }
+            if constrained && width_was_auto {
+                width_was_auto = false;
+            }
+            border_box_width = content_width + chrome_h;
+        }
         let mut margin_left = edges.margin_left;
         let mut margin_right = edges.margin_right;
         if allow_auto_margin_center && !width_was_auto {
@@ -664,9 +873,37 @@ impl Engine<'_> {
             BoxKind::Text => {
                 let text = layout_box.text.as_deref().unwrap_or("");
                 let style = &layout_box.style;
-                let full = self
-                    .metrics
-                    .text_width(&text.replace(['\n', '\t'], " "), style);
+                let flattened = text.replace(['\n', '\t'], " ");
+                let collapsed = match style.white_space {
+                    WhiteSpace::Pre | WhiteSpace::PreWrap => flattened,
+                    _ if text.trim().is_empty() => {
+                        let parent_is_flex = layout_box
+                            .parent
+                            .is_some_and(|parent| self.boxes[parent.0].kind == BoxKind::Flex);
+                        if parent_is_flex {
+                            String::new()
+                        } else {
+                            " ".to_string()
+                        }
+                    }
+                    _ => {
+                        let mut out = String::new();
+                        let mut in_whitespace = false;
+                        for ch in flattened.chars() {
+                            if ch.is_whitespace() {
+                                if !in_whitespace {
+                                    out.push(' ');
+                                    in_whitespace = true;
+                                }
+                            } else {
+                                out.push(ch);
+                                in_whitespace = false;
+                            }
+                        }
+                        out
+                    }
+                };
+                let full = self.metrics.text_width(&collapsed, style);
                 let min = match style.white_space {
                     WhiteSpace::Pre | WhiteSpace::PreWrap => text
                         .split('\n')
@@ -686,25 +923,44 @@ impl Engine<'_> {
             | BoxKind::Flex
             | BoxKind::GridFallback => {
                 let style = &layout_box.style;
-                if let Some((intrinsic_w, _)) = self.replaced_size(id) {
-                    return (intrinsic_w, intrinsic_w);
-                }
-                if let ComputedLengthPercentageAuto::Length(inner) = style.width {
-                    let chrome = layout_box.border.horizontal() + layout_box.padding.horizontal();
-                    let resolved = resolve_len_pct(inner, cb_width).max(0.0);
-                    let content = if style.box_sizing == BoxSizing::BorderBox {
-                        (resolved - chrome).max(0.0)
-                    } else {
-                        resolved
-                    };
-                    return (content, content);
+                if layout_box.tag.as_deref() == Some("img") {
+                    let width = layout_box
+                        .replaced_attr_width
+                        .or_else(|| self.replaced_size(id).map(|(width, _)| width));
+                    if let Some(width) = width {
+                        if let ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Px(
+                            px,
+                        )) = style.width
+                        {
+                            return (px.max(0.0), px.max(0.0));
+                        }
+                        return (width, width);
+                    }
                 }
                 let edges = self.resolve_edges(id, cb_width);
                 let chrome = edges.border.horizontal() + edges.padding.horizontal();
+                if let ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Px(px)) =
+                    style.width
+                {
+                    let content = if style.box_sizing == BoxSizing::BorderBox {
+                        (px - chrome).max(0.0)
+                    } else {
+                        px.max(0.0)
+                    };
+                    return (content, content);
+                }
+                let flex_row = layout_box.kind == BoxKind::Flex
+                    && matches!(
+                        style.flex_direction,
+                        FlexDirection::Row | FlexDirection::RowReverse
+                    );
                 let mut max_width = 0.0_f32;
                 let mut min_width = 0.0_f32;
                 let mut inline_sum = 0.0_f32;
                 let mut inline_min = 0.0_f32;
+                let mut flex_sum_max = 0.0_f32;
+                let mut flex_sum_min = 0.0_f32;
+                let mut flex_count = 0usize;
                 for child in &layout_box.children {
                     if self.boxes[child.0].out_of_flow {
                         continue;
@@ -717,7 +973,11 @@ impl Engine<'_> {
                     let child_margins = child_edges.margin_left + child_edges.margin_right;
                     let child_outer_max = child_max + child_chrome + child_margins;
                     let child_outer_min = child_min + child_chrome + child_margins;
-                    if matches!(
+                    if flex_row {
+                        flex_sum_max += child_outer_max;
+                        flex_sum_min += child_outer_min;
+                        flex_count += 1;
+                    } else if matches!(
                         child_box.kind,
                         BoxKind::Inline | BoxKind::InlineBlock | BoxKind::Text
                     ) {
@@ -728,8 +988,12 @@ impl Engine<'_> {
                         min_width = min_width.max(child_outer_min);
                     }
                 }
-                max_width = max_width.max(inline_sum) + chrome;
-                min_width = min_width.max(inline_min) + chrome;
+                if flex_row {
+                    let gaps = style.column_gap * flex_count.saturating_sub(1) as f32;
+                    return (flex_sum_min + gaps, flex_sum_max + gaps);
+                }
+                max_width = max_width.max(inline_sum);
+                min_width = min_width.max(inline_min);
                 (min_width, max_width.max(min_width))
             }
         }
@@ -820,7 +1084,7 @@ impl Engine<'_> {
                     let extra_space = pending_space.as_ref().map_or(0.0, |space| space.2);
                     if wrap_allowed
                         && !placed.is_empty()
-                        && line_width + extra_space + word_width > available_width
+                        && line_width + extra_space + word_width > available_width + 0.05
                     {
                         pending_space = None;
                         finish_line(
@@ -892,7 +1156,7 @@ impl Engine<'_> {
                     let extra_space = pending_space.as_ref().map_or(0.0, |space| space.2);
                     if wrap_allowed
                         && !placed.is_empty()
-                        && line_width + extra_space + outer_width > available_width
+                        && line_width + extra_space + outer_width > available_width + 0.05
                     {
                         pending_space = None;
                         finish_line(
@@ -1068,7 +1332,8 @@ impl Engine<'_> {
                 }
             }
             BoxKind::InlineBlock | BoxKind::Block | BoxKind::Flex | BoxKind::GridFallback => {
-                let horizontal = self.resolve_horizontal(id, available_width, None, true, false)?;
+                let horizontal =
+                    self.resolve_horizontal(id, available_width, cb.height, None, true, false)?;
                 let child_cb = ContainingBlock {
                     x: 0.0,
                     y: 0.0,
@@ -1361,18 +1626,23 @@ fn finish_line(
         *line_width = 0.0;
         return;
     }
-    let mut line_height_max = strut_height;
+    let mut max_ascent = strut_height * 0.8;
+    let mut max_descent = strut_height * 0.2;
     for item in placed.iter() {
         match item {
             PlacedItem::Text { line_height, .. } => {
-                line_height_max = line_height_max.max(*line_height);
+                max_ascent = max_ascent.max(*line_height * 0.8);
+                max_descent = max_descent.max(*line_height * 0.2);
             }
             PlacedItem::Atomic { outer_height, .. } => {
-                line_height_max = line_height_max.max(*outer_height);
+                // Inline-block and replaced boxes use their bottom margin edge
+                // as the baseline when they have no in-flow line boxes.
+                max_ascent = max_ascent.max(*outer_height);
             }
             PlacedItem::Edge { .. } => {}
         }
     }
+    let line_height_max = max_ascent + max_descent;
     let align = block_style.text_align;
     if align == TextAlign::Justify && !*justify_reported {
         *justify_reported = true;
@@ -1387,6 +1657,7 @@ fn finish_line(
         TextAlign::Center => ((available_width - used_width) / 2.0).max(0.0),
     };
     let line_y = *current_line_y;
+    let line_baseline = line_y + max_ascent;
     let mut cursor_x = x + offset;
     let mut fragments = Vec::new();
     for item in placed.drain(..) {
@@ -1397,12 +1668,16 @@ fn finish_line(
                 width,
                 line_height,
             } => {
-                let baseline = line_y + line_height * 0.8;
                 fragments.push(InlineFragment {
                     box_id,
                     text,
-                    rect: Rect::new(cursor_x, line_y, width, line_height),
-                    baseline,
+                    rect: Rect::new(
+                        cursor_x,
+                        line_baseline - line_height * 0.8,
+                        width,
+                        line_height,
+                    ),
+                    baseline: line_baseline,
                 });
                 cursor_x += width;
             }
@@ -1411,7 +1686,7 @@ fn finish_line(
                     box_id,
                     text: String::new(),
                     rect: Rect::new(cursor_x, line_y, width, 0.0),
-                    baseline: line_y + strut_height * 0.8,
+                    baseline: line_baseline,
                 });
                 cursor_x += width;
             }
@@ -1424,7 +1699,7 @@ fn finish_line(
                 ..
             } => {
                 let target_x = cursor_x + margin_left;
-                let target_y = line_y + (line_height_max - outer_height) + margin_top;
+                let target_y = line_baseline - outer_height + margin_top;
                 let current_x = engine.boxes[box_id.0].border_box.x;
                 let current_y = engine.boxes[box_id.0].border_box.y;
                 engine.translate_inflow_subtree(box_id, target_x - current_x, target_y - current_y);
@@ -1440,7 +1715,7 @@ fn finish_line(
         }
     }
     let rect = Rect::new(x, line_y, available_width, line_height_max);
-    let baseline = line_y + line_height_max * 0.8;
+    let baseline = line_baseline;
     lines.push(LineBox {
         rect,
         baseline,

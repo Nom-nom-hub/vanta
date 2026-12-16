@@ -2,7 +2,7 @@ vanta-headless summary
 requested_url: http://127.0.0.1:18765/slow
 outcome: loading
 viewport: 1024x768 scale=1
-elapsed_ms: 30.915
+elapsed_ms: 33.689
 final_url: http://127.0.0.1:18765/slow
 title: http://127.0.0.1:18765/slow
 embedded_default_fonts: ready

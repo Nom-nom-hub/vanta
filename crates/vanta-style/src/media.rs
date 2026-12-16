@@ -88,6 +88,20 @@ impl MediaQueryList {
         parse_media_query_list(values)
     }
 
+    /// Parses a media query list from a raw media attribute string.
+    #[must_use]
+    pub fn parse_str(input: &str) -> Option<Self> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let parsed = vanta_css::parse_component_value_list(trimmed);
+        if !parsed.diagnostics.is_empty() {
+            return None;
+        }
+        parse_media_query_list(&parsed.values).ok()
+    }
+
     /// Evaluates the list against a media context.
     #[must_use]
     pub fn matches(&self, context: &MediaContext) -> bool {

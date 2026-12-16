@@ -223,11 +223,18 @@ impl Surface {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FillRule {
+    NonZero,
+    EvenOdd,
+}
+
 struct Style {
     fill: Option<Rgba>,
     stroke: Option<Rgba>,
     stroke_width: f32,
     opacity: f32,
+    fill_rule: FillRule,
 }
 
 fn parse_color(text: &str) -> Option<Option<Rgba>> {
@@ -353,11 +360,17 @@ fn parse_style(element: &Element, parent: &Style) -> Style {
     {
         fill_alpha = parsed.clamp(0.0, 1.0);
     }
+    let fill_rule = match attr_or_style(element, &style_attr, "fill-rule") {
+        Some(value) if value.eq_ignore_ascii_case("evenodd") => FillRule::EvenOdd,
+        Some(value) if value.eq_ignore_ascii_case("nonzero") => FillRule::NonZero,
+        _ => parent.fill_rule,
+    };
     Style {
         fill: fill.map(|c| c.multiply_alpha(opacity * fill_alpha)),
         stroke: stroke.map(|c| c.multiply_alpha(opacity)),
         stroke_width,
         opacity,
+        fill_rule,
     }
 }
 
@@ -619,6 +632,72 @@ fn parse_points(text: &str) -> Vec<(f32, f32)> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn append_arc(
+    out: &mut Vec<(f32, f32)>,
+    x0: f32,
+    y0: f32,
+    mut rx: f32,
+    mut ry: f32,
+    rotation: f32,
+    large_arc: bool,
+    sweep: bool,
+    x2: f32,
+    y2: f32,
+) {
+    rx = rx.abs();
+    ry = ry.abs();
+    if rx < 1e-6 || ry < 1e-6 {
+        out.push((x2, y2));
+        return;
+    }
+    let (sin_phi, cos_phi) = rotation.to_radians().sin_cos();
+    let dx = (x0 - x2) / 2.0;
+    let dy = (y0 - y2) / 2.0;
+    let x1p = cos_phi * dx + sin_phi * dy;
+    let y1p = -sin_phi * dx + cos_phi * dy;
+    let lambda = x1p * x1p / (rx * rx) + y1p * y1p / (ry * ry);
+    if lambda > 1.0 {
+        let scale = lambda.sqrt();
+        rx *= scale;
+        ry *= scale;
+    }
+    let rx2 = rx * rx;
+    let ry2 = ry * ry;
+    let x1p2 = x1p * x1p;
+    let y1p2 = y1p * y1p;
+    let numerator = (rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2).max(0.0);
+    let denominator = (rx2 * y1p2 + ry2 * x1p2).max(1e-12);
+    let sign = if large_arc != sweep { 1.0 } else { -1.0 };
+    let coefficient = sign * (numerator / denominator).sqrt();
+    let cxp = coefficient * (rx * y1p / ry);
+    let cyp = coefficient * (-ry * x1p / rx);
+    let cx = cos_phi * cxp - sin_phi * cyp + (x0 + x2) / 2.0;
+    let cy = sin_phi * cxp + cos_phi * cyp + (y0 + y2) / 2.0;
+    let ux = (x1p - cxp) / rx;
+    let uy = (y1p - cyp) / ry;
+    let vx = (-x1p - cxp) / rx;
+    let vy = (-y1p - cyp) / ry;
+    let theta1 = uy.atan2(ux);
+    let mut dtheta = (ux * vy - uy * vx).atan2(ux * vx + uy * vy);
+    if !sweep && dtheta > 0.0 {
+        dtheta -= std::f32::consts::TAU;
+    }
+    if sweep && dtheta < 0.0 {
+        dtheta += std::f32::consts::TAU;
+    }
+    let steps = (dtheta.abs() / (std::f32::consts::PI / 16.0))
+        .ceil()
+        .clamp(1.0, 128.0) as usize;
+    for step in 1..=steps {
+        let angle = theta1 + dtheta * step as f32 / steps as f32;
+        let (sin_t, cos_t) = angle.sin_cos();
+        let x = cos_phi * rx * cos_t - sin_phi * ry * sin_t + cx;
+        let y = sin_phi * rx * cos_t + cos_phi * ry * sin_t + cy;
+        out.push((x, y));
+    }
+}
+
 fn subpaths_from_path_data(data: &str) -> Vec<Vec<(f32, f32)>> {
     let mut number = String::new();
     let mut command = None;
@@ -629,6 +708,8 @@ fn subpaths_from_path_data(data: &str) -> Vec<Vec<(f32, f32)>> {
     let mut y = 0.0_f32;
     let mut start = (0.0_f32, 0.0_f32);
     let mut prev_cmd = ' ';
+    let mut last_cubic_ctrl = (0.0_f32, 0.0_f32);
+    let mut last_quad_ctrl = (0.0_f32, 0.0_f32);
     let mut commands = 0usize;
 
     let flush_number = |number: &mut String, args: &mut Vec<f32>| {
@@ -646,7 +727,9 @@ fn subpaths_from_path_data(data: &str) -> Vec<Vec<(f32, f32)>> {
                    start: &mut (f32, f32),
                    current: &mut Vec<(f32, f32)>,
                    subpaths: &mut Vec<Vec<(f32, f32)>>,
-                   prev_cmd: &mut char| {
+                   prev_cmd: &mut char,
+                   last_cubic_ctrl: &mut (f32, f32),
+                   last_quad_ctrl: &mut (f32, f32)| {
         let mut i = 0usize;
         let mut local_cmd = cmd;
         loop {
@@ -718,6 +801,37 @@ fn subpaths_from_path_data(data: &str) -> Vec<Vec<(f32, f32)>> {
                             + t * t * t * y3;
                         current.push((cx, cy));
                     }
+                    *last_cubic_ctrl = (x2, y2);
+                    *x = x3;
+                    *y = y3;
+                }
+                'S' => {
+                    let Some(v) = take(&mut i, 4) else { break };
+                    let (x0, y0) = (*x, *y);
+                    let (x1, y1) = if *prev_cmd == 'C' || *prev_cmd == 'S' {
+                        (2.0 * x0 - last_cubic_ctrl.0, 2.0 * y0 - last_cubic_ctrl.1)
+                    } else {
+                        (x0, y0)
+                    };
+                    let (x2, y2, x3, y3) = if relative {
+                        (x0 + v[0], y0 + v[1], x0 + v[2], y0 + v[3])
+                    } else {
+                        (v[0], v[1], v[2], v[3])
+                    };
+                    for step in 1..=16 {
+                        let t = step as f32 / 16.0;
+                        let mt = 1.0 - t;
+                        let cx = mt * mt * mt * x0
+                            + 3.0 * mt * mt * t * x1
+                            + 3.0 * mt * t * t * x2
+                            + t * t * t * x3;
+                        let cy = mt * mt * mt * y0
+                            + 3.0 * mt * mt * t * y1
+                            + 3.0 * mt * t * t * y2
+                            + t * t * t * y3;
+                        current.push((cx, cy));
+                    }
+                    *last_cubic_ctrl = (x2, y2);
                     *x = x3;
                     *y = y3;
                 }
@@ -736,6 +850,54 @@ fn subpaths_from_path_data(data: &str) -> Vec<Vec<(f32, f32)>> {
                         let cy = mt * mt * y0 + 2.0 * mt * t * y1 + t * t * y2;
                         current.push((cx, cy));
                     }
+                    *last_quad_ctrl = (x1, y1);
+                    *x = x2;
+                    *y = y2;
+                }
+                'T' => {
+                    let Some(v) = take(&mut i, 2) else { break };
+                    let (x0, y0) = (*x, *y);
+                    let (x1, y1) = if *prev_cmd == 'Q' || *prev_cmd == 'T' {
+                        (2.0 * x0 - last_quad_ctrl.0, 2.0 * y0 - last_quad_ctrl.1)
+                    } else {
+                        (x0, y0)
+                    };
+                    let (x2, y2) = if relative {
+                        (x0 + v[0], y0 + v[1])
+                    } else {
+                        (v[0], v[1])
+                    };
+                    for step in 1..=12 {
+                        let t = step as f32 / 12.0;
+                        let mt = 1.0 - t;
+                        let cx = mt * mt * x0 + 2.0 * mt * t * x1 + t * t * x2;
+                        let cy = mt * mt * y0 + 2.0 * mt * t * y1 + t * t * y2;
+                        current.push((cx, cy));
+                    }
+                    *last_quad_ctrl = (x1, y1);
+                    *x = x2;
+                    *y = y2;
+                }
+                'A' => {
+                    let Some(v) = take(&mut i, 7) else { break };
+                    let (x0, y0) = (*x, *y);
+                    let (x2, y2) = if relative {
+                        (x0 + v[5], y0 + v[6])
+                    } else {
+                        (v[5], v[6])
+                    };
+                    append_arc(
+                        current,
+                        x0,
+                        y0,
+                        v[0],
+                        v[1],
+                        v[2],
+                        v[3] != 0.0,
+                        v[4] != 0.0,
+                        x2,
+                        y2,
+                    );
                     *x = x2;
                     *y = y2;
                 }
@@ -780,18 +942,27 @@ fn subpaths_from_path_data(data: &str) -> Vec<Vec<(f32, f32)>> {
                     &mut current,
                     &mut subpaths,
                     &mut prev_cmd,
+                    &mut last_cubic_ctrl,
+                    &mut last_quad_ctrl,
                 );
                 args.clear();
             }
             command = Some(ch);
             number.clear();
-        } else if ch.is_ascii_digit() || matches!(ch, '.' | '-' | '+' | 'e' | 'E') {
+        } else if ch == '-' || ch == '+' {
+            // A sign starts a new number even when it directly follows one
+            // (`3.2-3.11` is two numbers in SVG path data).
+            flush_number(&mut number, &mut args);
+            number.push(ch);
+        } else if ch == '.' {
+            if number.contains('.') {
+                flush_number(&mut number, &mut args);
+            }
+            number.push(ch);
+        } else if ch.is_ascii_digit() || matches!(ch, 'e' | 'E') {
             number.push(ch);
         } else {
             flush_number(&mut number, &mut args);
-            if ch == '-' || ch == '+' {
-                number.push(ch);
-            }
         }
     }
     flush_number(&mut number, &mut args);
@@ -807,6 +978,8 @@ fn subpaths_from_path_data(data: &str) -> Vec<Vec<(f32, f32)>> {
                 &mut current,
                 &mut subpaths,
                 &mut prev_cmd,
+                &mut last_cubic_ctrl,
+                &mut last_quad_ctrl,
             );
         }
     }
@@ -833,6 +1006,27 @@ fn point_in_polygon(points: &[(f32, f32)], x: f32, y: f32) -> bool {
         j = i;
     }
     inside
+}
+
+fn winding_number(points: &[(f32, f32)], x: f32, y: f32) -> i32 {
+    if points.len() < 3 {
+        return 0;
+    }
+    let mut winding = 0i32;
+    let mut j = points.len() - 1;
+    for i in 0..points.len() {
+        let (xi, yi) = points[i];
+        let (xj, yj) = points[j];
+        if yj <= y {
+            if yi > y && (xi - xj) * (y - yj) - (x - xj) * (yi - yj) > 0.0 {
+                winding += 1;
+            }
+        } else if yi <= y && (xi - xj) * (y - yj) - (x - xj) * (yi - yj) < 0.0 {
+            winding -= 1;
+        }
+        j = i;
+    }
+    winding
 }
 
 fn distance_to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
@@ -1068,13 +1262,17 @@ fn render_element(
             let data = element.attr("d").unwrap_or("");
             let subpaths = subpaths_from_path_data(data);
             if let Some(color) = style.fill {
-                for sub in &subpaths {
-                    if sub.len() < 3 {
-                        continue;
-                    }
-                    let bbox = transformed_bbox(sub, world);
+                let all_points: Vec<(f32, f32)> = subpaths.iter().flatten().copied().collect();
+                if all_points.len() >= 3 {
+                    let bbox = transformed_bbox(&all_points, world);
+                    let fill_rule = style.fill_rule;
                     fill_bbox(surface, bbox, world, color, |ux, uy| {
-                        point_in_polygon(sub, ux, uy)
+                        let winding: i32 =
+                            subpaths.iter().map(|sub| winding_number(sub, ux, uy)).sum();
+                        match fill_rule {
+                            FillRule::NonZero => winding != 0,
+                            FillRule::EvenOdd => winding.rem_euclid(2) != 0,
+                        }
                     });
                 }
             }
@@ -1177,6 +1375,7 @@ pub fn decode_svg(bytes: &[u8], limits: &ImageLimits) -> Result<Image, ImageErro
         None => Matrix::IDENTITY,
     };
     let default_style = Style {
+        fill_rule: FillRule::NonZero,
         fill: Some(Rgba {
             r: 0,
             g: 0,

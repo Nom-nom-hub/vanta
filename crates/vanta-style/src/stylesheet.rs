@@ -835,7 +835,10 @@ pub fn parse_inline_style(input: &str) -> InlineStyle {
 /// Minimal documented user-agent stylesheet. It is not applied automatically;
 /// callers may include it in the stylesheet slice with `Origin::UserAgent`.
 pub const DEFAULT_USER_AGENT_CSS: &str = "\
-html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, li, section, article, header, footer, main, nav, aside, pre, blockquote, form, fieldset, figure, figcaption { display: block; }
+html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, li, section, article, header, footer, main, nav, aside, pre, blockquote, form, fieldset, figure, figcaption, table, tr, tbody, thead, tfoot, center { display: block; }
+td, th { display: inline-block; }
+table, tr, td, th { text-align: start; }
+center { text-align: center; }
 head, style, script, title, meta, link { display: none; }
 html { font-family: \"Space Grotesk\", sans-serif; }
 body { margin: 8px; }
@@ -848,6 +851,7 @@ h5 { font-size: 0.83em; font-weight: bold; }
 h6 { font-size: 0.67em; font-weight: bold; }
 strong, b { font-weight: bold; }
 em, i { font-style: italic; }
+img { max-width: 100%; height: auto; }
 ";
 
 /// Parses the optional default user-agent stylesheet.

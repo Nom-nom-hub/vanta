@@ -81,6 +81,10 @@ pub struct LayoutBox {
     pub text: Option<String>,
     /// `alt` text for image elements (used when no image is available).
     pub alt: Option<String>,
+    /// HTML `width` attribute hint in CSS pixels for `<img>`.
+    pub replaced_attr_width: Option<f32>,
+    /// HTML `height` attribute hint in CSS pixels for `<img>`.
+    pub replaced_attr_height: Option<f32>,
     /// Child boxes in tree order, including out-of-flow boxes.
     pub children: Vec<BoxId>,
     /// True for `position: absolute` or `position: fixed` boxes.

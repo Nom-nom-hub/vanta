@@ -60,13 +60,20 @@ pub(crate) fn layout_out_of_flow(engine: &mut Engine<'_>) -> Result<(), LayoutEr
                     let outer_width =
                         (cb.width - left - right - margin_left - margin_right).max(0.0);
                     let content_width = (outer_width - chrome_h).max(0.0);
-                    engine.resolve_horizontal(id, cb.width, Some(content_width), true, false)?
+                    engine.resolve_horizontal(
+                        id,
+                        cb.width,
+                        cb.height,
+                        Some(content_width),
+                        true,
+                        false,
+                    )?
                 } else {
-                    engine.resolve_horizontal(id, cb.width, None, true, false)?
+                    engine.resolve_horizontal(id, cb.width, cb.height, None, true, false)?
                 }
             }
             ComputedLengthPercentageAuto::Length(_) => {
-                engine.resolve_horizontal(id, cb.width, None, false, false)?
+                engine.resolve_horizontal(id, cb.width, cb.height, None, false, false)?
             }
         };
         horizontal.edges = edges;

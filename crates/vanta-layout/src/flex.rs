@@ -326,6 +326,7 @@ pub(crate) fn layout_flex_contents(
                         child,
                         &edges,
                         content_width,
+                        explicit_content_height,
                         align,
                         &style,
                     )?;
@@ -340,10 +341,30 @@ pub(crate) fn layout_flex_contents(
                 }
             }
             ComputedLengthPercentageAuto::Length(inner) => {
-                let total = resolve_len_percent_or_none(inner, main_base_for_percent);
-                total.map_or(0.0, |value| {
-                    content_from_total(value, chrome_main, style.box_sizing)
-                })
+                match resolve_len_percent_or_none(inner, main_base_for_percent) {
+                    Some(total) => content_from_total(total, chrome_main, style.box_sizing),
+                    None => {
+                        // Percentage flex-basis against an indefinite main size
+                        // behaves as `auto` and measures intrinsic content.
+                        let provisional = provisional_cross_horizontal(
+                            engine,
+                            child,
+                            &edges,
+                            content_width,
+                            explicit_content_height,
+                            align,
+                            &style,
+                        )?;
+                        let item_cb = ContainingBlock {
+                            x: 0.0,
+                            y: 0.0,
+                            width: content_width,
+                            height: explicit_content_height,
+                        };
+                        engine.layout_box_at(child, 0.0, 0.0, item_cb, provisional, None, false)?;
+                        engine.boxes[child.0].content_box.height.max(0.0)
+                    }
+                }
             }
         };
         let provisional_cross = resolve_dimension_content(
@@ -387,6 +408,7 @@ pub(crate) fn layout_flex_contents(
                 child,
                 &item.edges,
                 content_width,
+                explicit_content_height,
                 item.align,
                 &style,
             )?;
@@ -559,6 +581,7 @@ pub(crate) fn layout_flex_contents(
             let base = engine.resolve_horizontal(
                 item.id,
                 content_width,
+                item_cb.height,
                 Some(item.content_main),
                 false,
                 false,
@@ -573,6 +596,7 @@ pub(crate) fn layout_flex_contents(
             let base = engine.resolve_horizontal(
                 item.id,
                 content_width,
+                item_cb.height,
                 Some(item.content_cross),
                 false,
                 false,
@@ -635,6 +659,7 @@ pub(crate) fn layout_flex_contents(
                     let base = engine.resolve_horizontal(
                         item.id,
                         content_width,
+                        item_cb.height,
                         Some(item.content_main),
                         false,
                         false,
@@ -659,6 +684,7 @@ pub(crate) fn layout_flex_contents(
                     let base = engine.resolve_horizontal(
                         item.id,
                         content_width,
+                        item_cb.height,
                         Some(target_content),
                         false,
                         false,
@@ -800,6 +826,7 @@ fn provisional_cross_horizontal(
     id: BoxId,
     edges: &BoxEdges,
     content_width: f32,
+    cb_height: Option<f32>,
     align: AlignSelf,
     style: &vanta_style::ComputedStyle,
 ) -> Result<Horizontal, LayoutError> {
@@ -810,13 +837,20 @@ fn provisional_cross_horizontal(
                 let chrome_h = edges.border.horizontal() + edges.padding.horizontal();
                 let content =
                     (content_width - edges.margin_left - edges.margin_right - chrome_h).max(0.0);
-                engine.resolve_horizontal(id, content_width, Some(content), false, false)?
+                engine.resolve_horizontal(
+                    id,
+                    content_width,
+                    cb_height,
+                    Some(content),
+                    false,
+                    false,
+                )?
             } else {
-                engine.resolve_horizontal(id, content_width, None, true, false)?
+                engine.resolve_horizontal(id, content_width, cb_height, None, true, false)?
             }
         }
         ComputedLengthPercentageAuto::Length(_) => {
-            engine.resolve_horizontal(id, content_width, None, false, false)?
+            engine.resolve_horizontal(id, content_width, cb_height, None, false, false)?
         }
     };
     Ok(make_horizontal(base, *edges, base.content_width))

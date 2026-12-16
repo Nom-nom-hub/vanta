@@ -456,6 +456,10 @@ pub enum Display {
     Flex,
     /// `grid`.
     Grid,
+    /// `table` (laid out as a block in this engine).
+    Table,
+    /// `table-cell` (laid out as an atomic inline in this engine).
+    TableCell,
 }
 
 /// CSS `object-fit` behavior for replaced elements.
@@ -489,8 +493,41 @@ pub enum BackgroundSize {
 pub enum BackgroundRepeat {
     /// Repeat the image on both axes.
     Repeat,
+    /// Repeat the image along the horizontal axis only.
+    RepeatX,
+    /// Repeat the image along the vertical axis only.
+    RepeatY,
     /// Draw the image once.
     NoRepeat,
+}
+
+/// Computed CSS `background-position` pair.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackgroundPosition {
+    /// Horizontal component.
+    pub x: ComputedLengthPercentage,
+    /// Vertical component.
+    pub y: ComputedLengthPercentage,
+}
+
+impl BackgroundPosition {
+    /// Initial value: top-left (`0% 0%`).
+    #[must_use]
+    pub const fn initial() -> Self {
+        Self {
+            x: ComputedLengthPercentage::Percent(0.0),
+            y: ComputedLengthPercentage::Percent(0.0),
+        }
+    }
+}
+
+/// Specified CSS `background-position` pair before length resolution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpecifiedBackgroundPosition {
+    /// Horizontal component.
+    pub x: SpecifiedLengthPercentage,
+    /// Vertical component.
+    pub y: SpecifiedLengthPercentage,
 }
 
 /// Computed border line style.
@@ -639,6 +676,8 @@ pub enum LonghandProperty {
     BackgroundSize,
     /// `background-repeat`.
     BackgroundRepeat,
+    /// `background-position`.
+    BackgroundPosition,
     /// `object-fit`.
     ObjectFit,
     /// `font-family`.
@@ -657,6 +696,14 @@ pub enum LonghandProperty {
     Width,
     /// `height`.
     Height,
+    /// `max-width`.
+    MaxWidth,
+    /// `min-width`.
+    MinWidth,
+    /// `max-height`.
+    MaxHeight,
+    /// `min-height`.
+    MinHeight,
     /// `margin-top`.
     MarginTop,
     /// `margin-right`.
@@ -747,12 +794,13 @@ pub enum LonghandProperty {
 
 impl LonghandProperty {
     /// All longhands in canonical declaration order.
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 62] = [
         Self::Color,
         Self::BackgroundColor,
         Self::BackgroundImage,
         Self::BackgroundSize,
         Self::BackgroundRepeat,
+        Self::BackgroundPosition,
         Self::ObjectFit,
         Self::FontFamily,
         Self::FontSize,
@@ -762,6 +810,10 @@ impl LonghandProperty {
         Self::Display,
         Self::Width,
         Self::Height,
+        Self::MaxWidth,
+        Self::MinWidth,
+        Self::MaxHeight,
+        Self::MinHeight,
         Self::MarginTop,
         Self::MarginRight,
         Self::MarginBottom,
@@ -816,6 +868,7 @@ impl LonghandProperty {
             Self::BackgroundImage => "background-image",
             Self::BackgroundSize => "background-size",
             Self::BackgroundRepeat => "background-repeat",
+            Self::BackgroundPosition => "background-position",
             Self::ObjectFit => "object-fit",
             Self::FontFamily => "font-family",
             Self::FontSize => "font-size",
@@ -825,6 +878,10 @@ impl LonghandProperty {
             Self::Display => "display",
             Self::Width => "width",
             Self::Height => "height",
+            Self::MaxWidth => "max-width",
+            Self::MinWidth => "min-width",
+            Self::MaxHeight => "max-height",
+            Self::MinHeight => "min-height",
             Self::MarginTop => "margin-top",
             Self::MarginRight => "margin-right",
             Self::MarginBottom => "margin-bottom",
@@ -918,6 +975,8 @@ pub enum SpecifiedValue {
     BackgroundSize(BackgroundSize),
     /// `background-repeat`.
     BackgroundRepeat(BackgroundRepeat),
+    /// `background-position`.
+    BackgroundPosition(SpecifiedBackgroundPosition),
     /// `object-fit`.
     ObjectFit(ObjectFit),
     /// Font family list.
@@ -936,6 +995,8 @@ pub enum SpecifiedValue {
     Width(SpecifiedLengthPercentageAuto),
     /// Height value.
     Height(SpecifiedLengthPercentageAuto),
+    /// Min/max constraint (`None` means `none` or `auto`).
+    SizeLimit(Option<SpecifiedLengthPercentage>),
     /// Margin side value.
     Margin(SpecifiedLengthPercentageAuto),
     /// Padding side value.
@@ -1632,6 +1693,8 @@ fn parse_display(values: &[ComponentValue]) -> Option<Display> {
         "inline-block" => Some(Display::InlineBlock),
         "flex" => Some(Display::Flex),
         "grid" => Some(Display::Grid),
+        "table" => Some(Display::Table),
+        "table-cell" => Some(Display::TableCell),
         _ => None,
     }
 }
@@ -1997,7 +2060,7 @@ fn parse_flex_shorthand(
     };
     let as_basis =
         |component: &ComponentValue| parse_flex_basis_value(std::slice::from_ref(component));
-    let zero_basis = SpecifiedLengthPercentageAuto::Length(Length::new(0.0, LengthUnit::Px));
+    let zero_basis = SpecifiedLengthPercentageAuto::Percent(0.0);
     match components.len() {
         1 => {
             if is_number(components[0]) {
@@ -2146,10 +2209,184 @@ fn parse_enum_background_size(name: &str) -> Option<BackgroundSize> {
 
 fn parse_enum_background_repeat(name: &str) -> Option<BackgroundRepeat> {
     match name {
-        "repeat" | "repeat-x" | "repeat-y" => Some(BackgroundRepeat::Repeat),
+        "repeat" => Some(BackgroundRepeat::Repeat),
+        "repeat-x" => Some(BackgroundRepeat::RepeatX),
+        "repeat-y" => Some(BackgroundRepeat::RepeatY),
         "no-repeat" => Some(BackgroundRepeat::NoRepeat),
         _ => None,
     }
+}
+
+fn parse_background_position_values(
+    values: &[ComponentValue],
+) -> Option<SpecifiedBackgroundPosition> {
+    let components = non_whitespace(trim_whitespace(values));
+    if components.is_empty() || components.len() > 2 {
+        return None;
+    }
+    let center = SpecifiedLengthPercentage::Percent(50.0);
+    let mut x: Option<SpecifiedLengthPercentage> = None;
+    let mut y: Option<SpecifiedLengthPercentage> = None;
+    for component in components {
+        let mut handled = false;
+        if let ComponentValue::Token(TokenKind::Ident(name)) = component {
+            let lower = name.to_ascii_lowercase();
+            match lower.as_str() {
+                "left" if x.is_none() => {
+                    x = Some(SpecifiedLengthPercentage::Percent(0.0));
+                    handled = true;
+                }
+                "right" if x.is_none() => {
+                    x = Some(SpecifiedLengthPercentage::Percent(100.0));
+                    handled = true;
+                }
+                "top" if y.is_none() => {
+                    y = Some(SpecifiedLengthPercentage::Percent(0.0));
+                    handled = true;
+                }
+                "bottom" if y.is_none() => {
+                    y = Some(SpecifiedLengthPercentage::Percent(100.0));
+                    handled = true;
+                }
+                "center" => {
+                    if x.is_none() && y.is_some() {
+                        x = Some(center);
+                        handled = true;
+                    } else if y.is_none() && x.is_some() {
+                        y = Some(center);
+                        handled = true;
+                    } else if x.is_none() && y.is_none() {
+                        x = Some(center);
+                        handled = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !handled {
+            let value = parse_length_percentage_component(component)?;
+            if x.is_none() {
+                x = Some(value);
+            } else if y.is_none() {
+                y = Some(value);
+            } else {
+                return None;
+            }
+        }
+    }
+    Some(SpecifiedBackgroundPosition {
+        x: x.unwrap_or(center),
+        y: y.unwrap_or(center),
+    })
+}
+
+fn parse_size_limit_value(values: &[ComponentValue]) -> Option<Option<SpecifiedLengthPercentage>> {
+    let value = single_component(values)?;
+    if let ComponentValue::Token(TokenKind::Ident(name)) = value {
+        if name.eq_ignore_ascii_case("none") || name.eq_ignore_ascii_case("auto") {
+            return Some(None);
+        }
+        return None;
+    }
+    match parse_length_percentage_component(value)? {
+        SpecifiedLengthPercentage::Length(length) if length.value < 0.0 => None,
+        SpecifiedLengthPercentage::Percent(percent) if percent < 0.0 => None,
+        other => Some(Some(other)),
+    }
+}
+
+fn parse_background_shorthand(
+    values: &[ComponentValue],
+) -> Option<Vec<(LonghandProperty, SpecifiedValue)>> {
+    let components = non_whitespace(trim_whitespace(values));
+    if components.is_empty() {
+        return None;
+    }
+    let mut color = None;
+    let mut image = None;
+    let mut repeat = None;
+    let mut size = None;
+    let mut position: Vec<ComponentValue> = Vec::new();
+    let mut after_slash = false;
+    for component in components {
+        if matches!(component, ComponentValue::Token(TokenKind::Delim('/'))) {
+            if after_slash {
+                return None;
+            }
+            after_slash = true;
+            continue;
+        }
+        if let Some(parsed) = parse_color_component(component) {
+            if color.is_some() {
+                return None;
+            }
+            color = Some(parsed);
+            continue;
+        }
+        if let Some(parsed) = parse_background_image(std::slice::from_ref(component)) {
+            if image.is_some() {
+                return None;
+            }
+            image = Some(parsed);
+            continue;
+        }
+        if let ComponentValue::Token(TokenKind::Ident(name)) = component {
+            let lower = name.to_ascii_lowercase();
+            if repeat.is_none()
+                && let Some(parsed) = parse_enum_background_repeat(&lower)
+            {
+                repeat = Some(parsed);
+                continue;
+            }
+            if after_slash
+                && size.is_none()
+                && let Some(parsed) = parse_enum_background_size(&lower)
+            {
+                size = Some(parsed);
+                continue;
+            }
+            if after_slash {
+                return None;
+            }
+        }
+        if after_slash {
+            return None;
+        }
+        position.push(component.clone());
+    }
+    let mut out = Vec::new();
+    if let Some(color) = color {
+        out.push((
+            LonghandProperty::BackgroundColor,
+            SpecifiedValue::Color(color),
+        ));
+    }
+    if let Some(image) = image {
+        out.push((
+            LonghandProperty::BackgroundImage,
+            SpecifiedValue::BackgroundImage(image),
+        ));
+    }
+    if let Some(repeat) = repeat {
+        out.push((
+            LonghandProperty::BackgroundRepeat,
+            SpecifiedValue::BackgroundRepeat(repeat),
+        ));
+    }
+    if let Some(size) = size {
+        out.push((
+            LonghandProperty::BackgroundSize,
+            SpecifiedValue::BackgroundSize(size),
+        ));
+    }
+    if !position.is_empty() {
+        let parsed = parse_background_position_values(&position)?;
+        out.push((
+            LonghandProperty::BackgroundPosition,
+            SpecifiedValue::BackgroundPosition(parsed),
+        ));
+    }
+    if out.is_empty() { None } else { Some(out) }
 }
 
 /// Parses one declaration property name and value into one or more longhand
@@ -2176,6 +2413,21 @@ pub fn parse_property_value(
             LonghandProperty::Color,
             parse_color_value(value).map(SpecifiedValue::Color),
         ),
+        "background" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[
+                        LonghandProperty::BackgroundColor,
+                        LonghandProperty::BackgroundImage,
+                        LonghandProperty::BackgroundPosition,
+                        LonghandProperty::BackgroundSize,
+                        LonghandProperty::BackgroundRepeat,
+                    ],
+                    keyword,
+                ));
+            }
+            parse_background_shorthand(value).ok_or(DeclarationParseError::InvalidValue)
+        }
         "background-color" => single(
             LonghandProperty::BackgroundColor,
             parse_color_value(value).map(SpecifiedValue::Color),
@@ -2192,6 +2444,10 @@ pub fn parse_property_value(
             LonghandProperty::BackgroundRepeat,
             parse_ident_enum(value, parse_enum_background_repeat)
                 .map(SpecifiedValue::BackgroundRepeat),
+        ),
+        "background-position" => single(
+            LonghandProperty::BackgroundPosition,
+            parse_background_position_values(value).map(SpecifiedValue::BackgroundPosition),
         ),
         "object-fit" => single(
             LonghandProperty::ObjectFit,
@@ -2228,6 +2484,22 @@ pub fn parse_property_value(
         "height" => single(
             LonghandProperty::Height,
             parse_width_height_value(value).map(SpecifiedValue::Height),
+        ),
+        "max-width" => single(
+            LonghandProperty::MaxWidth,
+            parse_size_limit_value(value).map(SpecifiedValue::SizeLimit),
+        ),
+        "min-width" => single(
+            LonghandProperty::MinWidth,
+            parse_size_limit_value(value).map(SpecifiedValue::SizeLimit),
+        ),
+        "max-height" => single(
+            LonghandProperty::MaxHeight,
+            parse_size_limit_value(value).map(SpecifiedValue::SizeLimit),
+        ),
+        "min-height" => single(
+            LonghandProperty::MinHeight,
+            parse_size_limit_value(value).map(SpecifiedValue::SizeLimit),
         ),
         "margin" => {
             if let Some(keyword) = wide {

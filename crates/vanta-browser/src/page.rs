@@ -16,8 +16,8 @@ use vanta_renderer::{
 };
 use vanta_security::CspResource;
 use vanta_style::{
-    MatchContext, MediaContext, Origin, Stylesheet, compute_styles, default_user_agent_stylesheet,
-    parse_stylesheet,
+    MatchContext, MediaContext, MediaQueryList, Origin, Stylesheet, compute_styles,
+    default_user_agent_stylesheet, parse_stylesheet,
 };
 
 /// Outcome of releasing the mouse over a page.
@@ -89,7 +89,8 @@ impl PageView {
     pub fn new(mut loaded: LoadedPage, viewport: Size) -> Self {
         let mut stylesheets = Vec::with_capacity(loaded.stylesheets.len() + 1);
         stylesheets.push(default_user_agent_stylesheet());
-        collect_author_stylesheets(&mut loaded, &mut stylesheets);
+        let media = MediaContext::screen(viewport.width, viewport.height);
+        collect_author_stylesheets(&mut loaded, &mut stylesheets, &media);
         let mut images = ImageStore::new();
         let mut decoded_images = HashMap::new();
         let image_assets = loaded.images.clone();
@@ -509,7 +510,29 @@ impl PageView {
 
 /// Collects author stylesheets in document order from inline `<style>`
 /// elements and fetched `<link rel="stylesheet">` results.
-fn collect_author_stylesheets(loaded: &mut LoadedPage, stylesheets: &mut Vec<Stylesheet>) {
+fn media_attribute_matches(
+    document: &vanta_dom::Document,
+    node: NodeId,
+    media: &MediaContext,
+) -> bool {
+    match document.get_attribute(node, "media") {
+        Ok(Some(value)) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                true
+            } else {
+                MediaQueryList::parse_str(trimmed).is_none_or(|list| list.matches(media))
+            }
+        }
+        _ => true,
+    }
+}
+
+fn collect_author_stylesheets(
+    loaded: &mut LoadedPage,
+    stylesheets: &mut Vec<Stylesheet>,
+    media: &MediaContext,
+) {
     let mut used = vec![false; loaded.stylesheets.len()];
     let mut ordered = Vec::new();
     if let Some(root) = loaded.document.document_element() {
@@ -519,6 +542,9 @@ fn collect_author_stylesheets(loaded: &mut LoadedPage, stylesheets: &mut Vec<Sty
             };
             let name = element.local_name().to_ascii_lowercase();
             if name == "style" {
+                if !media_attribute_matches(&loaded.document, node, media) {
+                    continue;
+                }
                 let nonce = loaded
                     .document
                     .get_attribute(node, "nonce")
@@ -553,6 +579,25 @@ fn collect_author_stylesheets(loaded: &mut LoadedPage, stylesheets: &mut Vec<Sty
                             .any(|token| token.eq_ignore_ascii_case("stylesheet"))
                     });
                 if !is_stylesheet {
+                    continue;
+                }
+                if !media_attribute_matches(&loaded.document, node, media) {
+                    let href = loaded
+                        .document
+                        .get_attribute(node, "href")
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    if let Some(target) = loaded.final_url.join(href.trim()).ok()
+                        && let Some(index) = loaded
+                            .stylesheets
+                            .iter()
+                            .position(|stylesheet| stylesheet.url == target)
+                    {
+                        for slot in used.iter_mut().take(index + 1) {
+                            *slot = true;
+                        }
+                    }
                     continue;
                 }
                 let href = loaded

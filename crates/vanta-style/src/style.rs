@@ -10,11 +10,11 @@ use vanta_dom::{Document, NodeId};
 use crate::media::MediaContext;
 use crate::stylesheet::{Origin, StyleDeclaration, Stylesheet, parse_inline_style};
 use crate::values::{
-    AlignContent, AlignItems, AlignSelf, BackgroundRepeat, BackgroundSize, BorderStyle, BoxSizing,
-    Color, ComputedLengthPercentage, ComputedLengthPercentageAuto, CssWideKeyword, Display,
-    FlexDirection, FlexWrap, FontFamily, FontStyle, GenericFamily, INITIAL_FONT_SIZE,
-    JustifyContent, LineHeight, LonghandProperty, ObjectFit, Overflow, Position, Sides,
-    SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize, SpecifiedFontWeight,
+    AlignContent, AlignItems, AlignSelf, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+    BorderStyle, BoxSizing, Color, ComputedLengthPercentage, ComputedLengthPercentageAuto,
+    CssWideKeyword, Display, FlexDirection, FlexWrap, FontFamily, FontStyle, GenericFamily,
+    INITIAL_FONT_SIZE, JustifyContent, LineHeight, LonghandProperty, ObjectFit, Overflow, Position,
+    Sides, SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize, SpecifiedFontWeight,
     SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto, SpecifiedValue, TextAlign,
     WhiteSpace,
 };
@@ -43,6 +43,8 @@ pub struct ComputedStyle {
     pub background_size: BackgroundSize,
     /// Computed `background-repeat`.
     pub background_repeat: BackgroundRepeat,
+    /// Computed `background-position`.
+    pub background_position: BackgroundPosition,
     /// Computed `object-fit` for replaced elements.
     pub object_fit: ObjectFit,
     /// Computed `font-family`.
@@ -61,6 +63,14 @@ pub struct ComputedStyle {
     pub width: ComputedLengthPercentageAuto,
     /// Computed `height`.
     pub height: ComputedLengthPercentageAuto,
+    /// Computed `max-width` (`None` means `none`).
+    pub max_width: Option<ComputedLengthPercentage>,
+    /// Computed `min-width` (`None` means `auto`/zero).
+    pub min_width: Option<ComputedLengthPercentage>,
+    /// Computed `max-height` (`None` means `none`).
+    pub max_height: Option<ComputedLengthPercentage>,
+    /// Computed `min-height` (`None` means `auto`/zero).
+    pub min_height: Option<ComputedLengthPercentage>,
     /// Computed margin sides.
     pub margin: Sides<ComputedLengthPercentageAuto>,
     /// Computed padding sides.
@@ -122,6 +132,7 @@ impl ComputedStyle {
             background_image: None,
             background_size: BackgroundSize::Auto,
             background_repeat: BackgroundRepeat::Repeat,
+            background_position: BackgroundPosition::initial(),
             object_fit: ObjectFit::Fill,
             font_family: vec![FontFamily::Generic(GenericFamily::Serif)],
             font_size: INITIAL_FONT_SIZE,
@@ -131,6 +142,10 @@ impl ComputedStyle {
             display: Display::Inline,
             width: ComputedLengthPercentageAuto::Auto,
             height: ComputedLengthPercentageAuto::Auto,
+            max_width: None,
+            min_width: None,
+            max_height: None,
+            min_height: None,
             margin: Sides::all(zero_margin),
             padding: Sides::all(ComputedLengthPercentage::Px(0.0)),
             border: Sides::all(ComputedBorder {
@@ -400,7 +415,7 @@ pub fn compute_styles(
 }
 
 fn consider(
-    winners: &mut [Option<CascadeWinner>; 57],
+    winners: &mut [Option<CascadeWinner>; 62],
     property: LonghandProperty,
     value: &SpecifiedValue,
     key: CascadeKey,
@@ -415,7 +430,7 @@ fn consider(
 }
 
 fn win(
-    winners: &[Option<CascadeWinner>; 57],
+    winners: &[Option<CascadeWinner>; 62],
     property: LonghandProperty,
 ) -> Option<&SpecifiedValue> {
     winners[property.index()]
@@ -434,7 +449,7 @@ fn compute_element_style(
     context: &MatchContext,
     root_font_size: f32,
 ) -> Result<ComputedStyle, StyleError> {
-    let mut winners: [Option<CascadeWinner>; 57] = std::array::from_fn(|_| None);
+    let mut winners: [Option<CascadeWinner>; 62] = std::array::from_fn(|_| None);
     let mut order = 0u64;
     for stylesheet in stylesheets {
         for rule in &stylesheet.rules {
@@ -541,6 +556,12 @@ fn compute_element_style(
             _ => None,
         },
     );
+    let background_position = resolve_background_position(
+        win(&winners, LonghandProperty::BackgroundPosition),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
     let object_fit = resolve_discrete(
         LonghandProperty::ObjectFit,
         win(&winners, LonghandProperty::ObjectFit),
@@ -567,6 +588,34 @@ fn compute_element_style(
     let height = resolve_width_height(
         LonghandProperty::Height,
         win(&winners, LonghandProperty::Height),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let max_width = resolve_size_limit(
+        LonghandProperty::MaxWidth,
+        win(&winners, LonghandProperty::MaxWidth),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let min_width = resolve_size_limit(
+        LonghandProperty::MinWidth,
+        win(&winners, LonghandProperty::MinWidth),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let max_height = resolve_size_limit(
+        LonghandProperty::MaxHeight,
+        win(&winners, LonghandProperty::MaxHeight),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let min_height = resolve_size_limit(
+        LonghandProperty::MinHeight,
+        win(&winners, LonghandProperty::MinHeight),
         parent,
         own_font_size,
         root_font_size,
@@ -955,6 +1004,7 @@ fn compute_element_style(
         background_image,
         background_size,
         background_repeat,
+        background_position,
         object_fit,
         font_family,
         font_size: own_font_size,
@@ -964,6 +1014,10 @@ fn compute_element_style(
         display,
         width,
         height,
+        max_width,
+        min_width,
+        max_height,
+        min_height,
         margin: Sides::new(margin_top, margin_right, margin_bottom, margin_left),
         padding: Sides::new(padding_top, padding_right, padding_bottom, padding_left),
         border: Sides::new(border_top, border_right, border_bottom, border_left),
@@ -1245,6 +1299,58 @@ fn resolve_width_height(
         _ => return ComputedLengthPercentageAuto::Auto,
     };
     resolve_length_percentage_auto(value, font_size, root_font_size)
+}
+
+fn resolve_background_position(
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+) -> BackgroundPosition {
+    if let Some(resolution) =
+        keyword_resolution(LonghandProperty::BackgroundPosition, specified, parent)
+    {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(BackgroundPosition::initial(), |style| {
+                style.background_position
+            }),
+            KeywordResolution::Initial => BackgroundPosition::initial(),
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::BackgroundPosition(value)) => BackgroundPosition {
+            x: resolve_length_percentage(value.x, font_size, root_font_size),
+            y: resolve_length_percentage(value.y, font_size, root_font_size),
+        },
+        _ => BackgroundPosition::initial(),
+    }
+}
+
+fn resolve_size_limit(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+) -> Option<ComputedLengthPercentage> {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.and_then(|style| match property {
+                LonghandProperty::MaxWidth => style.max_width,
+                LonghandProperty::MinWidth => style.min_width,
+                LonghandProperty::MaxHeight => style.max_height,
+                LonghandProperty::MinHeight => style.min_height,
+                _ => None,
+            }),
+            KeywordResolution::Initial => None,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::SizeLimit(Some(value))) => {
+            Some(resolve_length_percentage(*value, font_size, root_font_size))
+        }
+        _ => None,
+    }
 }
 
 fn resolve_margin_side(

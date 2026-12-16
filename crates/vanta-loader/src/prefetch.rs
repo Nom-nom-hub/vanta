@@ -507,6 +507,23 @@ fn collect_images(document: &Document, errors: &mut Vec<PageError>) -> Vec<Image
                 }
             }
         }
+        if name.eq_ignore_ascii_case("style") {
+            let mut css = String::new();
+            for child in document.children(node) {
+                if let Some(text) = document.text_node(child) {
+                    css.push_str(text.data());
+                }
+            }
+            let sheet = parse_stylesheet(&css, Origin::Author);
+            for url in collect_css_background_urls(&sheet) {
+                if !url.trim().is_empty() {
+                    refs.push(ImageRef {
+                        src: url.trim().to_string(),
+                        crossorigin: None,
+                    });
+                }
+            }
+        }
     }
     refs
 }

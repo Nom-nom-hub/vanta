@@ -6,11 +6,14 @@
 //! Clipping is expressed with an explicit, balanced `PushClip`/`PopClip` stack
 //! derived from ancestor `clip_rect` values.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use vanta_dom::NodeId;
-use vanta_layout::{BoxId, BoxKind, LayoutTree, Rect, Size};
-use vanta_style::{BackgroundRepeat, BackgroundSize, Color, FontFamily, ObjectFit};
+use vanta_layout::{BoxId, BoxKind, LayoutBox, LayoutTree, Rect, Size};
+use vanta_style::{
+    BackgroundPosition, BackgroundRepeat, BackgroundSize, Color, ComputedLengthPercentage,
+    FontFamily, ObjectFit,
+};
 
 /// Index of an image in an [`crate::ImageStore`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -243,6 +246,7 @@ pub fn build_display_list(tree: &LayoutTree, images: &ImageTable) -> DisplayList
     let mut commands = Vec::new();
     let mut diagnostics = Vec::new();
     let mut clip_stack: Vec<Rect> = Vec::new();
+    let mut painted_decor: HashSet<BoxId> = HashSet::new();
 
     for box_id in &tree.paint_order {
         let Some(layout_box) = tree.get(*box_id) else {
@@ -254,49 +258,13 @@ pub fn build_display_list(tree: &LayoutTree, images: &ImageTable) -> DisplayList
         let is_element = layout_box.node.is_some()
             && !matches!(layout_box.kind, BoxKind::Text | BoxKind::AnonymousBlock);
 
-        if is_element && ancestor_clip.width > 0.0 && ancestor_clip.height > 0.0 {
-            let background_color = layout_box.style.background_color;
-            if background_color.alpha > 0.0
-                && layout_box.border_box.width > 0.0
-                && layout_box.border_box.height > 0.0
-            {
-                commands.push(DrawCommand::FillRect {
-                    rect: layout_box.border_box,
-                    color: background_color,
-                });
-            }
-            if let Some(node) = layout_box.node
-                && layout_box.style.background_image.is_some()
-                && let Some((image, img_w, img_h)) = images.background(node)
-            {
-                push_background_image(
-                    &mut commands,
-                    layout_box.border_box,
-                    image,
-                    img_w,
-                    img_h,
-                    layout_box.style.background_size,
-                    layout_box.style.background_repeat,
-                );
-            }
-            let border_colors = BorderColors {
-                top: layout_box.style.border.top.color,
-                right: layout_box.style.border.right.color,
-                bottom: layout_box.style.border.bottom.color,
-                left: layout_box.style.border.left.color,
-            };
-            let has_border = layout_box.border.top > 0.0
-                || layout_box.border.right > 0.0
-                || layout_box.border.bottom > 0.0
-                || layout_box.border.left > 0.0;
-            if has_border && layout_box.border_box.width > 0.0 && layout_box.border_box.height > 0.0
-            {
-                commands.push(DrawCommand::Border {
-                    rect: layout_box.border_box,
-                    edges: layout_box.border,
-                    colors: border_colors,
-                });
-            }
+        if is_element
+            && ancestor_clip.width > 0.0
+            && ancestor_clip.height > 0.0
+            && !painted_decor.contains(box_id)
+        {
+            paint_decoration(&mut commands, layout_box, images);
+            painted_decor.insert(*box_id);
             if layout_box.tag.as_deref() == Some("img") {
                 let rect =
                     if layout_box.content_box.width > 0.0 && layout_box.content_box.height > 0.0 {
@@ -370,6 +338,46 @@ pub fn build_display_list(tree: &LayoutTree, images: &ImageTable) -> DisplayList
         }
 
         if !layout_box.lines.is_empty() {
+            // Inline element backgrounds and borders paint before the text of
+            // their fragments, even when the fragments live on an anonymous
+            // block that is visited earlier in paint order.
+            let mut inline_owners: Vec<BoxId> = Vec::new();
+            for line in &layout_box.lines {
+                for fragment in &line.fragments {
+                    let mut chain = Vec::new();
+                    let mut cursor = Some(fragment.box_id);
+                    while let Some(id) = cursor {
+                        if id == *box_id {
+                            break;
+                        }
+                        let Some(owner) = tree.get(id) else {
+                            break;
+                        };
+                        if owner.kind == BoxKind::Inline
+                            && owner.node.is_some()
+                            && !painted_decor.contains(&id)
+                        {
+                            chain.push(id);
+                        }
+                        cursor = owner.parent;
+                    }
+                    chain.reverse();
+                    for id in chain {
+                        if !inline_owners.contains(&id) {
+                            inline_owners.push(id);
+                        }
+                    }
+                }
+            }
+            for id in inline_owners {
+                if let Some(owner) = tree.get(id)
+                    && ancestor_clip.width > 0.0
+                    && ancestor_clip.height > 0.0
+                {
+                    paint_decoration(&mut commands, owner, images);
+                    painted_decor.insert(id);
+                }
+            }
             let text_clip = match layout_box.clip_rect {
                 Some(clip) => intersect_rect(ancestor_clip, clip),
                 None => ancestor_clip,
@@ -461,6 +469,63 @@ fn fitted_image_rect(
     (Rect::new(x, y, draw_w, draw_h), clip)
 }
 
+fn paint_decoration(commands: &mut Vec<DrawCommand>, layout_box: &LayoutBox, images: &ImageTable) {
+    let background_color = layout_box.style.background_color;
+    if background_color.alpha > 0.0
+        && layout_box.border_box.width > 0.0
+        && layout_box.border_box.height > 0.0
+    {
+        commands.push(DrawCommand::FillRect {
+            rect: layout_box.border_box,
+            color: background_color,
+        });
+    }
+    if let Some(node) = layout_box.node
+        && layout_box.style.background_image.is_some()
+        && let Some((image, img_w, img_h)) = images.background(node)
+    {
+        push_background_image(
+            commands,
+            layout_box.border_box,
+            image,
+            img_w,
+            img_h,
+            layout_box.style.background_size,
+            layout_box.style.background_repeat,
+            layout_box.style.background_position,
+        );
+    }
+    let border_colors = BorderColors {
+        top: layout_box.style.border.top.color,
+        right: layout_box.style.border.right.color,
+        bottom: layout_box.style.border.bottom.color,
+        left: layout_box.style.border.left.color,
+    };
+    let has_border = layout_box.border.top > 0.0
+        || layout_box.border.right > 0.0
+        || layout_box.border.bottom > 0.0
+        || layout_box.border.left > 0.0;
+    if has_border && layout_box.border_box.width > 0.0 && layout_box.border_box.height > 0.0 {
+        commands.push(DrawCommand::Border {
+            rect: layout_box.border_box,
+            edges: layout_box.border,
+            colors: border_colors,
+        });
+    }
+}
+
+fn background_axis_offset(
+    component: ComputedLengthPercentage,
+    area_size: f32,
+    tile_size: f32,
+) -> f32 {
+    match component {
+        ComputedLengthPercentage::Px(px) => px,
+        ComputedLengthPercentage::Percent(percent) => (area_size - tile_size) * percent / 100.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn push_background_image(
     commands: &mut Vec<DrawCommand>,
     box_rect: Rect,
@@ -469,88 +534,93 @@ fn push_background_image(
     img_h: u32,
     size: BackgroundSize,
     repeat: BackgroundRepeat,
+    position: BackgroundPosition,
 ) {
     if box_rect.width <= 0.0 || box_rect.height <= 0.0 || img_w == 0 || img_h == 0 {
         return;
     }
     let iw = img_w as f32;
     let ih = img_h as f32;
-    if matches!(size, BackgroundSize::Auto) && repeat == BackgroundRepeat::Repeat {
-        let max_tiles = 256usize;
-        let cols = ((box_rect.width / iw).ceil() as usize).clamp(1, max_tiles);
-        let rows = ((box_rect.height / ih).ceil() as usize).clamp(1, max_tiles);
-        commands.push(DrawCommand::PushClip { rect: box_rect });
-        if cols * rows > max_tiles {
-            commands.push(DrawCommand::Image {
-                rect: box_rect,
-                image: Some(image),
-            });
-        } else {
-            for row in 0..rows {
-                for col in 0..cols {
-                    commands.push(DrawCommand::Image {
-                        rect: Rect::new(
-                            box_rect.x + col as f32 * iw,
-                            box_rect.y + row as f32 * ih,
-                            iw,
-                            ih,
-                        ),
-                        image: Some(image),
-                    });
-                }
-            }
-        }
-        commands.push(DrawCommand::PopClip);
-        return;
-    }
-    let (dest, clip) = match size {
-        BackgroundSize::Auto => (Rect::new(box_rect.x, box_rect.y, iw, ih), Some(box_rect)),
+    let (tile_w, tile_h) = match size {
+        BackgroundSize::Auto => (iw, ih),
         BackgroundSize::Cover => {
             let scale = (box_rect.width / iw).max(box_rect.height / ih);
-            let w = iw * scale;
-            let h = ih * scale;
-            (
-                Rect::new(
-                    box_rect.x + (box_rect.width - w) * 0.5,
-                    box_rect.y + (box_rect.height - h) * 0.5,
-                    w,
-                    h,
-                ),
-                Some(box_rect),
-            )
+            (iw * scale, ih * scale)
         }
         BackgroundSize::Contain => {
             let scale = (box_rect.width / iw).min(box_rect.height / ih);
-            let w = iw * scale;
-            let h = ih * scale;
-            (
-                Rect::new(
-                    box_rect.x + (box_rect.width - w) * 0.5,
-                    box_rect.y + (box_rect.height - h) * 0.5,
-                    w,
-                    h,
-                ),
-                Some(box_rect),
-            )
+            (iw * scale, ih * scale)
         }
     };
-    if matches!(repeat, BackgroundRepeat::NoRepeat) && matches!(size, BackgroundSize::Auto) {
-        commands.push(DrawCommand::Image {
-            rect: dest,
-            image: Some(image),
-        });
+    if tile_w <= 0.0 || tile_h <= 0.0 || !tile_w.is_finite() || !tile_h.is_finite() {
         return;
     }
-    if let Some(clip) = clip {
-        commands.push(DrawCommand::PushClip { rect: clip });
+    let offset_x = background_axis_offset(position.x, box_rect.width, tile_w);
+    let offset_y = background_axis_offset(position.y, box_rect.height, tile_h);
+    let origin_x = box_rect.x + offset_x;
+    let origin_y = box_rect.y + offset_y;
+    let (repeat_x, repeat_y) = match repeat {
+        BackgroundRepeat::Repeat => (true, true),
+        BackgroundRepeat::RepeatX => (true, false),
+        BackgroundRepeat::RepeatY => (false, true),
+        BackgroundRepeat::NoRepeat => (false, false),
+    };
+    let xs = if repeat_x {
+        repeat_tiles_tiled(origin_x, box_rect.x, box_rect.right(), tile_w)
+    } else {
+        vec![origin_x]
+    };
+    let ys = if repeat_y {
+        repeat_tiles_tiled(origin_y, box_rect.y, box_rect.bottom(), tile_h)
+    } else {
+        vec![origin_y]
+    };
+    let max_tiles = 256usize;
+    let mut total = 0usize;
+    commands.push(DrawCommand::PushClip { rect: box_rect });
+    for y in &ys {
+        for x in &xs {
+            if total >= max_tiles {
+                break;
+            }
+            let dest = Rect::new(*x, *y, tile_w, tile_h);
+            if dest.right() <= box_rect.x
+                || dest.x >= box_rect.right()
+                || dest.bottom() <= box_rect.y
+                || dest.y >= box_rect.bottom()
+            {
+                continue;
+            }
+            commands.push(DrawCommand::Image {
+                rect: dest,
+                image: Some(image),
+            });
+            total += 1;
+        }
     }
-    commands.push(DrawCommand::Image {
-        rect: dest,
-        image: Some(image),
-    });
-    if clip.is_some() {
-        commands.push(DrawCommand::PopClip);
+    commands.push(DrawCommand::PopClip);
+}
+
+fn repeat_tiles_tiled(origin: f32, area_start: f32, area_end: f32, tile: f32) -> Vec<f32> {
+    if tile <= 0.0 || !tile.is_finite() {
+        return Vec::new();
     }
+    // Anchor the tile grid at the computed background-position origin, and
+    // extend it backwards so the whole painting area is covered.
+    let mut start = origin + (area_start - origin).rem_euclid(tile);
+    if start > area_start {
+        start -= tile;
+    }
+    let mut out = Vec::new();
+    let mut x = start;
+    while x < area_end {
+        out.push(x);
+        if out.len() >= 512 {
+            break;
+        }
+        x += tile;
+    }
+    out
 }
 
 /// Clip rectangle for a box: viewport intersected with strict ancestors'
