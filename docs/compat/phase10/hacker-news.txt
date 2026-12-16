@@ -1,0 +1,48 @@
+vanta-headless summary
+requested_url: https://news.ycombinator.com/
+outcome: ok
+viewport: 1024x768 scale=1
+elapsed_ms: 3825.635
+final_url: https://news.ycombinator.com/
+http_status: 200
+title: Hacker News
+dom_node_count: 1207
+dom_arena_slots: 1207
+body_bytes: 32844
+timing_dns_ms: 3.517
+timing_connect_ms: 2585.794
+timing_tls_ms: 2520.551
+timing_write_ms: 0.007
+timing_read_ms: 249.057
+timing_request_total_ms: 2840.556
+author_stylesheets_fetched: 1
+page_stylesheets_total: 2 (user-agent + inline + fetched)
+images_loaded: 2
+fonts_loaded: 0
+css_diagnostics: 48
+layout_diagnostics: 31
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967317@1:21)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967359@1:63)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967396@1:100)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967433@1:137)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967470@1:174)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967507@1:211)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967544@1:248)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967581@1:285)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967641@1:345)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967678@1:382)) }
+scripts_total: 1
+scripts_executed: 0
+  script[0]: kind=external executed=false bytes=5358 url=https://news.ycombinator.com/hn.js?gIQcgxl1am1aQDqTYTxK skip_reason=script threw or failed to parse
+page_errors: 1
+  page_error[0]: script at https://news.ycombinator.com/hn.js?gIQcgxl1am1aQDqTYTxK: SyntaxError: unexpected token '/' (https://news.ycombinator.com/hn.js?gIQcgxl1am1aQDqTYTxK:94:19)
+html_errors: 2 (dropped=0)
+  html_error: ParseError { code: MissingDoctype, span: ByteSpan { start: 0, end: 26 } }
+  html_error: ParseError { code: UnexpectedToken, span: ByteSpan { start: 32764, end: 32828 } }
+console_entries: 0
+uncaught_errors: 0
+render: painted=true full=true damage_rects=1 canvas=1024x768
+render_pixels_written: 2378047
+png_path: docs/compat/phase10/hacker-news.png
+png_dimensions: 1024x768
+png_bytes: 3146804

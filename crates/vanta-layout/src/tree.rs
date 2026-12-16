@@ -79,6 +79,8 @@ pub struct LayoutBox {
     pub style: ComputedStyle,
     /// Text content for text boxes.
     pub text: Option<String>,
+    /// `alt` text for image elements (used when no image is available).
+    pub alt: Option<String>,
     /// Child boxes in tree order, including out-of-flow boxes.
     pub children: Vec<BoxId>,
     /// True for `position: absolute` or `position: fixed` boxes.

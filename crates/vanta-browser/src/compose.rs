@@ -344,12 +344,18 @@ fn draw_page(commands: &mut Vec<DrawCommand>, content: Rect, page: &DisplayList,
                 text,
                 font_size,
                 color,
+                font_family,
+                font_weight,
+                font_italic,
             } => commands.push(DrawCommand::TextRun {
                 rect: translate(*rect, dx, dy),
                 baseline: baseline + dy,
                 text: text.clone(),
                 font_size: *font_size,
                 color: *color,
+                font_family: font_family.clone(),
+                font_weight: *font_weight,
+                font_italic: *font_italic,
             }),
             DrawCommand::Image { rect, image } => commands.push(DrawCommand::Image {
                 rect: translate(*rect, dx, dy),
@@ -388,6 +394,9 @@ fn push_text_in_rect(
         text: fitted,
         font_size,
         color,
+        font_family: Vec::new(),
+        font_weight: 400.0,
+        font_italic: false,
     });
 }
 

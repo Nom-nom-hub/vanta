@@ -13,5 +13,6 @@ publish = false
 vanta-layout = { path = "../vanta-layout" }
 vanta-style = { path = "../vanta-style" }
 vanta-dom = { path = "../vanta-dom" }
+vanta-font = { path = "../vanta-font" }
 wgpu = { version = "=31.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "gles"] }
 winit = { version = "=0.30.13", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }

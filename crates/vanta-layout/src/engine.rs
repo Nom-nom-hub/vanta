@@ -42,6 +42,7 @@ pub(crate) struct Engine<'a> {
     pub metrics: &'a dyn FontMetrics,
     pub viewport: Size,
     pub scroll_offsets: HashMap<NodeId, Point>,
+    pub image_sizes: HashMap<NodeId, Size>,
     pub root: Option<BoxId>,
 }
 
@@ -148,6 +149,20 @@ pub fn layout_document_with_options(
     options: &LayoutOptions,
     metrics: &dyn FontMetrics,
 ) -> Result<LayoutTree, LayoutError> {
+    let empty = HashMap::new();
+    layout_document_with_media(document, styles, options, metrics, &empty)
+}
+
+/// Computes layout with explicit viewport, scroll offsets, and intrinsic image
+/// sizes keyed by `<img>` DOM node. Images without a recorded size keep the
+/// legacy auto-width behavior.
+pub fn layout_document_with_media(
+    document: &Document,
+    styles: &StyleTree,
+    options: &LayoutOptions,
+    metrics: &dyn FontMetrics,
+    image_sizes: &HashMap<NodeId, Size>,
+) -> Result<LayoutTree, LayoutError> {
     let build = build_box_tree(document, styles)?;
     let mut engine = Engine {
         boxes: build.boxes,
@@ -155,6 +170,7 @@ pub fn layout_document_with_options(
         metrics,
         viewport: options.viewport,
         scroll_offsets: options.scroll_offsets.clone(),
+        image_sizes: image_sizes.clone(),
         root: build.root,
     };
     if let Some(root) = engine.root {
@@ -292,6 +308,14 @@ impl Engine<'_> {
                     }
                 }),
             }
+        };
+        let explicit_content_height = if explicit_content_height.is_none()
+            && self.boxes[id.0].tag.as_deref() == Some("img")
+            && let Some((intrinsic_w, intrinsic_h)) = self.replaced_size(id)
+        {
+            Some((content_width * intrinsic_h / intrinsic_w).max(0.0))
+        } else {
+            explicit_content_height
         };
         let content_x = border_x + border.left + padding.left;
         let content_y = border_y + border.top + padding.top;
@@ -548,6 +572,17 @@ impl Engine<'_> {
         (edges.margin_top, edges.margin_bottom)
     }
 
+    fn replaced_size(&self, id: BoxId) -> Option<(f32, f32)> {
+        let layout_box = &self.boxes[id.0];
+        if layout_box.tag.as_deref() != Some("img") {
+            return None;
+        }
+        let node = layout_box.node?;
+        self.image_sizes
+            .get(&node)
+            .map(|size| (size.width.max(1.0), size.height.max(1.0)))
+    }
+
     pub(crate) fn resolve_horizontal(
         &self,
         id: BoxId,
@@ -567,7 +602,9 @@ impl Engine<'_> {
         } else {
             match style.width {
                 ComputedLengthPercentageAuto::Auto => {
-                    if shrink_to_fit {
+                    if let Some((intrinsic_w, _)) = self.replaced_size(id) {
+                        (intrinsic_w, intrinsic_w + chrome_h, true)
+                    } else if shrink_to_fit {
                         let (min_main, max_main) = self.intrinsic_widths(id, cb_width);
                         let available =
                             (cb_width - edges.margin_left - edges.margin_right - chrome_h).max(0.0);
@@ -649,6 +686,9 @@ impl Engine<'_> {
             | BoxKind::Flex
             | BoxKind::GridFallback => {
                 let style = &layout_box.style;
+                if let Some((intrinsic_w, _)) = self.replaced_size(id) {
+                    return (intrinsic_w, intrinsic_w);
+                }
                 if let ComputedLengthPercentageAuto::Length(inner) = style.width {
                     let chrome = layout_box.border.horizontal() + layout_box.padding.horizontal();
                     let resolved = resolve_len_pct(inner, cb_width).max(0.0);

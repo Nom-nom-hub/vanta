@@ -1794,6 +1794,7 @@ dependencies = [
  "vanta-core",
  "vanta-css",
  "vanta-dom",
+ "vanta-font",
  "vanta-html",
  "vanta-js",
  "vanta-layout",
@@ -1846,6 +1847,13 @@ name = "vanta-dom"
 version = "0.1.0"
 
 [[package]]
+name = "vanta-font"
+version = "0.1.0"
+dependencies = [
+ "vanta-network",
+]
+
+[[package]]
 name = "vanta-html"
 version = "0.1.0"
 dependencies = [
@@ -1894,6 +1902,7 @@ name = "vanta-renderer"
 version = "0.1.0"
 dependencies = [
  "vanta-dom",
+ "vanta-font",
  "vanta-layout",
  "vanta-style",
  "wgpu",

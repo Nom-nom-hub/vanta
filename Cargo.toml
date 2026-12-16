@@ -7,6 +7,7 @@ members = [
     "crates/vanta-style",
     "crates/vanta-layout",
     "crates/vanta-renderer",
+    "crates/vanta-font",
     "crates/vanta-js",
     "crates/vanta-network",
     "crates/vanta-security",
@@ -44,6 +45,7 @@ vanta-css = { path = "crates/vanta-css" }
 vanta-style = { path = "crates/vanta-style" }
 vanta-layout = { path = "crates/vanta-layout" }
 vanta-renderer = { path = "crates/vanta-renderer" }
+vanta-font = { path = "crates/vanta-font" }
 vanta-js = { path = "crates/vanta-js" }
 vanta-network = { path = "crates/vanta-network" }
 vanta-security = { path = "crates/vanta-security" }
@@ -82,4 +84,8 @@ harness = false
 
 [[bench]]
 name = "phase8"
+harness = false
+
+[[bench]]
+name = "phase10"
 harness = false

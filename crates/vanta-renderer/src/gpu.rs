@@ -784,6 +784,7 @@ fn build_vertices(
                 text,
                 font_size,
                 color,
+                ..
             } => {
                 push_text(
                     &mut vertices,

@@ -108,6 +108,20 @@ SQLite, and Rust HTTP/TLS crates are allowed only at the edges; Phase 5 uses
   [docs/specs/09-security-and-real-sites.md](docs/specs/09-security-and-real-sites.md),
   [docs/COMPATIBILITY_PHASE9.md](docs/COMPATIBILITY_PHASE9.md), and
   [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
+- **Phase 10 — images and fonts:** implemented for the documented scope in
+  `vanta-renderer`, new `vanta-font`, `vanta-style`, `vanta-layout`,
+  `vanta-loader`, and `vanta-browser`: first-party baseline JPEG, GIF
+  first-frame, SVG-for-`<img>`, and WebP container validation with honest
+  `Unsupported` rejection; `<img>` intrinsic/width/height/alt/object-fit and
+  background-image layout/paint; TTF/OTF/WOFF parsing and glyph rasterization
+  with built-in fallback; external CSS `@import`/`@font-face`/background
+  fetching with CSP/CORS/mixed-content checks; fuzz targets, benchmarks, and a
+  seven-site headless run with PNGs in `docs/compat/phase10/`. **Still
+  absent:** WebP pixel decoding, WOFF2/CFF2, complex shaping, inline-`<style>`
+  `@font-face`/`@import` fetching, and full CSS. See
+  [docs/specs/10-assets.md](docs/specs/10-assets.md),
+  [docs/COMPATIBILITY_PHASE10.md](docs/COMPATIBILITY_PHASE10.md), and
+  [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
 
 The workspace has **six direct third-party dependencies**: `wgpu = "=31.0.1"`
 (features `std`, `wgsl`, `vulkan`, `gles`) and `winit = "=0.30.13"` (features
@@ -116,12 +130,13 @@ The workspace has **six direct third-party dependencies**: `wgpu = "=31.0.1"`
 features off) and `rustls-native-certs = "=0.8.5"` confined to `vanta-network`;
 and `rusqlite = "=0.44.0"` (`default-features = false`, feature `bundled`,
 libsqlite3-sys 0.41.0) confined to `vanta-storage`. `Cargo.lock` contains
-**273 package entries**: 15 workspace crates and 258 registry crates.
-Phases 1–4, 6, and `vanta-security`, `vanta-loader`, and `vanta-browser` use
-zero third-party crates. Workspace crates: `vanta`, `vanta-core`,
-`vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`, `vanta-layout`,
-`vanta-renderer`, `vanta-js`, `vanta-network`, `vanta-security`,
-`vanta-loader`, `vanta-storage`, `vanta-browser`, `vanta-app`.
+**274 package entries**: 16 workspace crates and 258 registry crates.
+Phases 1–4, 6, and `vanta-security`, `vanta-loader`, `vanta-browser`, and
+`vanta-font` use zero third-party crates. Workspace crates: `vanta`,
+`vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`,
+`vanta-layout`, `vanta-renderer`, `vanta-font`, `vanta-js`, `vanta-network`,
+`vanta-security`, `vanta-loader`, `vanta-storage`, `vanta-browser`,
+`vanta-app`.
 MSRV is **Rust 1.89**.
 
 ## What works now
@@ -339,6 +354,7 @@ cargo bench --bench phase5
 cargo bench --bench phase6
 cargo bench --bench phase7
 cargo bench --bench phase8
+cargo bench --bench phase10
 cargo run --bin vanta -- --help
 cargo run --bin vanta -- --profile /tmp/vanta.sqlite3 http://127.0.0.1:8080/  # needs a display server
 cargo run --example render_window -- tests/fixtures/simple.html
@@ -358,8 +374,8 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
 
 ## Verification snapshot (2026-12-16)
 
-- `cargo test --workspace`: **269 tests passed, 0 failed, 0 ignored**
-  after Phase 9 (breakdown in [docs/TESTING.md](docs/TESTING.md); the headless
+- `cargo test --workspace`: **303 tests passed, 0 failed, 0 ignored**
+  after Phase 10 (breakdown in [docs/TESTING.md](docs/TESTING.md); the headless
   GPU test still skips with a printed message because the VM has no adapter).
 - `cargo fmt --all -- --check`: pass (rustfmt 1.11.0).
 - `cargo clippy --workspace --all-targets -- -D warnings`: pass

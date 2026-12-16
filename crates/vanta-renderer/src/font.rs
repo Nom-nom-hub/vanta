@@ -6,6 +6,11 @@
 //! fake boxes for them. Bold and italic are not rendered differently from
 //! regular yet (documented gap).
 
+use std::sync::Arc;
+
+use vanta_font::{FontError, FontFace, FontLimits};
+use vanta_style::{FontFamily, FontStyle};
+
 use crate::font_data::{ASCII_5X7, GLYPH_COLUMNS, GLYPH_ROWS};
 
 /// Glyph bitmap width in cells.
@@ -160,5 +165,134 @@ mod tests {
         assert!((BuiltInFont::char_advance('W', 16.0) - 12.0).abs() < f32::EPSILON);
         assert!((BuiltInFont::char_advance(' ', 16.0) - 4.0).abs() < f32::EPSILON);
         assert!((BuiltInFont::text_width("ab", 16.0) - 16.0).abs() < f32::EPSILON);
+    }
+}
+
+/// Loaded web-font collection used for text measurement and rasterization.
+#[derive(Clone, Default)]
+pub struct FontStore {
+    entries: Vec<FontEntry>,
+}
+
+#[derive(Clone)]
+struct FontEntry {
+    family: String,
+    weight: f32,
+    italic: bool,
+    face: Arc<FontFace>,
+}
+
+impl std::fmt::Debug for FontStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontStore")
+            .field("len", &self.entries.len())
+            .finish()
+    }
+}
+
+impl FontStore {
+    /// Creates an empty font store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Parses font bytes and registers a face under a CSS family name.
+    ///
+    /// # Errors
+    /// Returns a typed font parsing error; no partial face is stored.
+    pub fn insert_bytes(
+        &mut self,
+        family: &str,
+        weight: f32,
+        italic: bool,
+        bytes: &[u8],
+    ) -> Result<(), FontError> {
+        let face = FontFace::parse(bytes, &FontLimits::default())?;
+        self.entries.push(FontEntry {
+            family: family
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_ascii_lowercase(),
+            weight: weight.clamp(1.0, 1000.0),
+            italic,
+            face: Arc::new(face),
+        });
+        Ok(())
+    }
+
+    /// Number of loaded faces.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns true when no web font is loaded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Selects the closest loaded face for a CSS family list, weight, and style.
+    #[must_use]
+    pub fn select(
+        &self,
+        families: &[FontFamily],
+        weight: f32,
+        italic: bool,
+    ) -> Option<Arc<FontFace>> {
+        for family in families {
+            let FontFamily::Named(name) = family else {
+                continue;
+            };
+            let wanted = name
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_ascii_lowercase();
+            let mut best: Option<&FontEntry> = None;
+            let mut best_score = f32::INFINITY;
+            for entry in &self.entries {
+                if entry.family != wanted {
+                    continue;
+                }
+                let style_mismatch = if entry.italic == italic { 0.0 } else { 1000.0 };
+                let score = style_mismatch + (entry.weight - weight).abs();
+                if score < best_score {
+                    best_score = score;
+                    best = Some(entry);
+                }
+            }
+            if let Some(entry) = best {
+                return Some(Arc::clone(&entry.face));
+            }
+        }
+        None
+    }
+
+    /// Selects a face from a style's computed font properties.
+    #[must_use]
+    pub fn select_style(&self, style: &vanta_style::ComputedStyle) -> Option<Arc<FontFace>> {
+        self.select(
+            &style.font_family,
+            style.font_weight,
+            style.font_style != FontStyle::Normal,
+        )
+    }
+
+    /// Measures text in CSS pixels with a matching loaded face, or `None` when
+    /// no loaded face matches (caller falls back to the built-in metrics).
+    #[must_use]
+    pub fn measure_text(&self, style: &vanta_style::ComputedStyle, text: &str) -> Option<f32> {
+        let face = self.select_style(style)?;
+        Some(face.text_advance(text, style.font_size))
+    }
+
+    /// Line height from the face metrics in CSS pixels, when a face matches.
+    #[must_use]
+    pub fn face_line_height(&self, style: &vanta_style::ComputedStyle) -> Option<f32> {
+        let face = self.select_style(style)?;
+        Some(face.line_height() * style.font_size)
     }
 }

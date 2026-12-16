@@ -12,7 +12,7 @@ use vanta_security::{
     CorsCredentials, CorsMode, CspPolicyList, CspResource, MixedContentKind, check_cors_response,
     check_mixed_content, parse_csp_header, secure_context,
 };
-use vanta_style::{Origin, parse_stylesheet};
+use vanta_style::{LonghandProperty, Origin, SpecifiedValue, parse_inline_style, parse_stylesheet};
 
 use crate::{
     LoadedPage, LoadedScript, LoadedStylesheet, PageError, PageLoadOptions, WebStorageSetup,
@@ -47,6 +47,8 @@ pub struct FetchedResource {
     pub text: String,
     /// Text size in bytes.
     pub source_bytes: usize,
+    /// Raw response bytes (text bytes for stylesheets/scripts, binary for assets).
+    pub bytes: Vec<u8>,
     /// Final response headers (CORS and mixed-content checks use these).
     pub headers: Headers,
 }
@@ -87,10 +89,14 @@ pub enum FetchOutcome {
 /// Kind of planned subresource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubresourceKind {
-    /// Stylesheet linked with `<link rel="stylesheet">`.
+    /// Stylesheet linked with `<link rel="stylesheet">` or `@import`.
     Stylesheet,
     /// External script loaded with `<script src>`.
     Script,
+    /// Image loaded by `<img>`, CSS `background-image`, or preload.
+    Image,
+    /// Font loaded by `@font-face` or preload.
+    Font,
 }
 
 /// One planned subresource fetch (all fields are `Send`).
@@ -134,6 +140,30 @@ pub enum PlannedScript {
     },
 }
 
+/// One `@font-face` source to load.
+#[derive(Debug, Clone)]
+pub struct PlannedFont {
+    /// Index into `ResourcePlan::fetches`.
+    pub fetch_index: usize,
+    /// CSS font family name.
+    pub family: String,
+    /// Numeric font weight (default 400).
+    pub weight: f32,
+    /// True for italic or oblique faces.
+    pub italic: bool,
+    /// Requested font URL.
+    pub url: Url,
+}
+
+/// One `@import` edge from a parent stylesheet fetch to a child fetch.
+#[derive(Debug, Clone, Copy)]
+pub struct CssImportLink {
+    /// Parent stylesheet fetch index.
+    pub parent_index: usize,
+    /// Imported stylesheet fetch index.
+    pub child_index: usize,
+}
+
 /// Plain data plan of subresource fetches and script actions.
 #[derive(Debug, Clone, Default)]
 pub struct ResourcePlan {
@@ -143,6 +173,12 @@ pub struct ResourcePlan {
     pub stylesheets: Vec<usize>,
     /// Script actions in document order.
     pub scripts: Vec<PlannedScript>,
+    /// Font faces discovered in stylesheets.
+    pub fonts: Vec<PlannedFont>,
+    /// Imported stylesheet edges.
+    pub css_imports: Vec<CssImportLink>,
+    /// Fetch indices for `<link rel="preload" as="font">`.
+    pub preloaded_fonts: Vec<usize>,
     /// Final document URL, used by the worker for cookie and CORS context.
     pub document_url: Option<Url>,
 }
@@ -173,6 +209,8 @@ pub struct PreparedDocument {
     pub csp: CspPolicyList,
     /// True when the final document URL is a secure context.
     pub secure_context: bool,
+    /// Stylesheet fetch indices already scanned for dependencies.
+    pub css_processed: Vec<usize>,
 }
 
 struct LinkRef {
@@ -344,7 +382,10 @@ fn upgrade_insecure_url(url: &mut Url) {
 
 fn mixed_kind(kind: SubresourceKind) -> MixedContentKind {
     match kind {
-        SubresourceKind::Stylesheet | SubresourceKind::Script => MixedContentKind::Active,
+        SubresourceKind::Stylesheet
+        | SubresourceKind::Script
+        | SubresourceKind::Image
+        | SubresourceKind::Font => MixedContentKind::Active,
     }
 }
 
@@ -352,6 +393,8 @@ fn csp_resource(kind: SubresourceKind) -> CspResource {
     match kind {
         SubresourceKind::Stylesheet => CspResource::Style,
         SubresourceKind::Script => CspResource::Script,
+        SubresourceKind::Image => CspResource::Image,
+        SubresourceKind::Font => CspResource::Font,
     }
 }
 
@@ -377,6 +420,334 @@ fn screen_target(
         return None;
     }
     Some(target)
+}
+
+fn find_fetch(plan: &ResourcePlan, url: &Url, kind: SubresourceKind) -> Option<usize> {
+    let key = url.as_string();
+    plan.fetches
+        .iter()
+        .position(|fetch| fetch.kind == kind && fetch.url.as_string() == key)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_fetch(
+    plan: &mut ResourcePlan,
+    url: Url,
+    kind: SubresourceKind,
+    nonce: Option<String>,
+    cors_mode: CorsMode,
+    cors_credentials: CorsCredentials,
+    options: &PageLoadOptions,
+    errors: &mut Vec<PageError>,
+) -> Option<usize> {
+    if let Some(index) = find_fetch(plan, &url, kind) {
+        return Some(index);
+    }
+    if plan.fetches.len() >= options.max_subresources {
+        errors.push(PageError::SubresourceLimit {
+            url: url.as_string(),
+        });
+        return None;
+    }
+    let index = plan.fetches.len();
+    plan.fetches.push(PlannedFetch {
+        url,
+        kind,
+        nonce,
+        cors_mode,
+        cors_credentials,
+    });
+    Some(index)
+}
+
+struct ImageRef {
+    src: String,
+    crossorigin: Option<String>,
+}
+
+struct FontPreloadRef {
+    href: String,
+    crossorigin: Option<String>,
+}
+
+fn collect_images(document: &Document, errors: &mut Vec<PageError>) -> Vec<ImageRef> {
+    let mut refs = Vec::new();
+    let Some(root) = document.document_element() else {
+        return refs;
+    };
+    for node in document.descendants(root) {
+        let Some(element) = document.element(node) else {
+            continue;
+        };
+        let name = element.local_name();
+        if name.eq_ignore_ascii_case("img") {
+            match document.get_attribute(node, "src") {
+                Ok(Some(src)) if !src.trim().is_empty() => refs.push(ImageRef {
+                    src: src.trim().to_string(),
+                    crossorigin: read_attr(document, node, "crossorigin", errors),
+                }),
+                Ok(_) => {}
+                Err(error) => errors.push(PageError::Dom {
+                    node,
+                    message: error.to_string(),
+                }),
+            }
+        }
+        if let Ok(Some(style)) = document.get_attribute(node, "style") {
+            let parsed = parse_inline_style(&style);
+            for declaration in parsed.declarations {
+                if declaration.property == LonghandProperty::BackgroundImage
+                    && let SpecifiedValue::BackgroundImage(Some(url)) = declaration.value
+                    && !url.trim().is_empty()
+                {
+                    refs.push(ImageRef {
+                        src: url.trim().to_string(),
+                        crossorigin: None,
+                    });
+                }
+            }
+        }
+    }
+    refs
+}
+
+fn collect_font_preloads(document: &Document, errors: &mut Vec<PageError>) -> Vec<FontPreloadRef> {
+    let mut refs = Vec::new();
+    let Some(root) = document.document_element() else {
+        return refs;
+    };
+    for node in document.descendants(root) {
+        let Some(element) = document.element(node) else {
+            continue;
+        };
+        if !element.local_name().eq_ignore_ascii_case("link") {
+            continue;
+        }
+        let Ok(Some(rel)) = document.get_attribute(node, "rel") else {
+            continue;
+        };
+        let is_preload = rel
+            .split_ascii_whitespace()
+            .any(|token| token.eq_ignore_ascii_case("preload"));
+        if !is_preload {
+            continue;
+        }
+        let Ok(Some(as_value)) = document.get_attribute(node, "as") else {
+            continue;
+        };
+        if !as_value.trim().eq_ignore_ascii_case("font") {
+            continue;
+        }
+        if let Ok(Some(href)) = document.get_attribute(node, "href")
+            && !href.trim().is_empty()
+        {
+            refs.push(FontPreloadRef {
+                href: href.trim().to_string(),
+                crossorigin: read_attr(document, node, "crossorigin", errors),
+            });
+        }
+    }
+    refs
+}
+
+fn parse_font_weight(value: Option<&str>) -> f32 {
+    match value.map(str::trim) {
+        Some(value) if value.eq_ignore_ascii_case("bold") => 700.0,
+        Some(value) if value.eq_ignore_ascii_case("normal") => 400.0,
+        Some(value) => value.parse::<f32>().unwrap_or(400.0).clamp(1.0, 1000.0),
+        None => 400.0,
+    }
+}
+
+fn font_italic(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        let lower = value.to_ascii_lowercase();
+        lower.contains("italic") || lower.contains("oblique")
+    })
+}
+
+fn font_format_supported(format: Option<&str>) -> bool {
+    match format.map(str::trim) {
+        None | Some("") => true,
+        Some(value) => matches!(
+            value.to_ascii_lowercase().as_str(),
+            "truetype" | "opentype" | "woff"
+        ),
+    }
+}
+
+fn collect_css_background_urls(stylesheet: &vanta_style::Stylesheet) -> Vec<String> {
+    let mut urls = Vec::new();
+    for rule in &stylesheet.rules {
+        for declaration in &rule.declarations {
+            if declaration.property == LonghandProperty::BackgroundImage
+                && let SpecifiedValue::BackgroundImage(Some(url)) = &declaration.value
+                && !url.trim().is_empty()
+            {
+                urls.push(url.trim().to_string());
+            }
+        }
+    }
+    urls
+}
+
+/// Discovers `@import`, `@font-face`, and CSS background-image fetches from
+/// fetched stylesheets. Safe to call repeatedly; each stylesheet is scanned
+/// once. New fetches are appended to the plan for the next fetch round.
+pub fn plan_css_dependencies(
+    prepared: &mut PreparedDocument,
+    outcomes: &[FetchOutcome],
+    options: &PageLoadOptions,
+) {
+    let final_url = prepared.final_url.clone();
+    let csp = prepared.csp.clone();
+    let mut errors = Vec::new();
+    let mut processed = prepared.css_processed.clone();
+    let mut index = 0usize;
+    while index < prepared.plan.fetches.len() {
+        let fetch = prepared.plan.fetches[index].clone();
+        if fetch.kind != SubresourceKind::Stylesheet || processed.contains(&index) {
+            index += 1;
+            continue;
+        }
+        processed.push(index);
+        let Some(FetchOutcome::Ok(resource)) = outcomes.get(index) else {
+            index += 1;
+            continue;
+        };
+        if let Err(error) = verify_resource(&final_url, &fetch, resource, &csp) {
+            errors.push(*error);
+            index += 1;
+            continue;
+        }
+        let stylesheet = parse_stylesheet(&resource.text, Origin::Author);
+        let base = resource.final_url.clone();
+        for import in &stylesheet.imports {
+            let target = match base.join(&import.href) {
+                Ok(url) => url,
+                Err(error) => {
+                    errors.push(PageError::Url {
+                        reference: import.href.clone(),
+                        error,
+                    });
+                    continue;
+                }
+            };
+            let Some(target) = screen_target(
+                &final_url,
+                target,
+                SubresourceKind::Stylesheet,
+                None,
+                &csp,
+                &mut errors,
+            ) else {
+                continue;
+            };
+            if let Some(child_index) = add_fetch(
+                &mut prepared.plan,
+                target,
+                SubresourceKind::Stylesheet,
+                None,
+                CorsMode::NoCors,
+                CorsCredentials::Omit,
+                options,
+                &mut errors,
+            ) {
+                prepared.plan.css_imports.push(CssImportLink {
+                    parent_index: index,
+                    child_index,
+                });
+            }
+        }
+        for face in &stylesheet.font_faces {
+            let weight = parse_font_weight(face.font_weight.as_deref());
+            let italic = font_italic(face.font_style.as_deref());
+            let mut planned_any = false;
+            for source in &face.sources {
+                if !font_format_supported(source.format.as_deref()) {
+                    continue;
+                }
+                let target = match base.join(&source.url) {
+                    Ok(url) => url,
+                    Err(error) => {
+                        errors.push(PageError::Url {
+                            reference: source.url.clone(),
+                            error,
+                        });
+                        continue;
+                    }
+                };
+                let Some(target) = screen_target(
+                    &final_url,
+                    target,
+                    SubresourceKind::Font,
+                    None,
+                    &csp,
+                    &mut errors,
+                ) else {
+                    continue;
+                };
+                if let Some(fetch_index) = add_fetch(
+                    &mut prepared.plan,
+                    target.clone(),
+                    SubresourceKind::Font,
+                    None,
+                    CorsMode::Cors,
+                    CorsCredentials::Omit,
+                    options,
+                    &mut errors,
+                ) {
+                    prepared.plan.fonts.push(PlannedFont {
+                        fetch_index,
+                        family: face.family.clone(),
+                        weight,
+                        italic,
+                        url: target,
+                    });
+                    planned_any = true;
+                }
+            }
+            if !planned_any {
+                errors.push(PageError::Asset {
+                    url: face.family.clone(),
+                    message: "no supported @font-face source (WOFF2/CFF2 are not decoded)"
+                        .to_string(),
+                });
+            }
+        }
+        for reference in collect_css_background_urls(&stylesheet) {
+            let target = match base.join(&reference) {
+                Ok(url) => url,
+                Err(error) => {
+                    errors.push(PageError::Url { reference, error });
+                    continue;
+                }
+            };
+            let Some(target) = screen_target(
+                &final_url,
+                target,
+                SubresourceKind::Image,
+                None,
+                &csp,
+                &mut errors,
+            ) else {
+                continue;
+            };
+            let _ = add_fetch(
+                &mut prepared.plan,
+                target,
+                SubresourceKind::Image,
+                None,
+                CorsMode::NoCors,
+                CorsCredentials::Omit,
+                options,
+                &mut errors,
+            );
+        }
+        index += 1;
+    }
+    prepared.css_processed = processed;
+    prepared.plan_errors.extend(errors);
 }
 
 /// Builds a resource plan for a parsed document using an empty CSP.
@@ -543,6 +914,80 @@ fn plan_resources_with_policy(
             });
         }
     }
+
+    let image_refs = collect_images(document, &mut errors);
+    for image in image_refs {
+        let target = match final_url.join(&image.src) {
+            Ok(url) => url,
+            Err(error) => {
+                errors.push(PageError::Url {
+                    reference: image.src,
+                    error,
+                });
+                continue;
+            }
+        };
+        let Some(target) = screen_target(
+            final_url,
+            target,
+            SubresourceKind::Image,
+            None,
+            csp,
+            &mut errors,
+        ) else {
+            continue;
+        };
+        let (cors_mode, cors_credentials) = cors_for_crossorigin(image.crossorigin.as_deref());
+        let _ = add_fetch(
+            &mut plan,
+            target,
+            SubresourceKind::Image,
+            None,
+            cors_mode,
+            cors_credentials,
+            options,
+            &mut errors,
+        );
+    }
+    let preload_refs = collect_font_preloads(document, &mut errors);
+    for preload in preload_refs {
+        let target = match final_url.join(&preload.href) {
+            Ok(url) => url,
+            Err(error) => {
+                errors.push(PageError::Url {
+                    reference: preload.href,
+                    error,
+                });
+                continue;
+            }
+        };
+        let Some(target) = screen_target(
+            final_url,
+            target,
+            SubresourceKind::Font,
+            None,
+            csp,
+            &mut errors,
+        ) else {
+            continue;
+        };
+        let (cors_mode, cors_credentials) = match preload.crossorigin.as_deref() {
+            Some(_) => cors_for_crossorigin(preload.crossorigin.as_deref()),
+            None => (CorsMode::Cors, CorsCredentials::Omit),
+        };
+        if let Some(fetch_index) = add_fetch(
+            &mut plan,
+            target,
+            SubresourceKind::Font,
+            None,
+            cors_mode,
+            cors_credentials,
+            options,
+            &mut errors,
+        ) {
+            plan.preloaded_fonts.push(fetch_index);
+        }
+    }
     (plan, errors)
 }
 
@@ -597,6 +1042,7 @@ pub fn prepare_document(fetched: FetchedDocument, options: &PageLoadOptions) -> 
         plan_errors,
         csp,
         secure_context: secure,
+        css_processed: Vec::new(),
     }
 }
 
@@ -639,6 +1085,97 @@ fn is_security_error(error: &PageError) -> bool {
     )
 }
 
+/// One fetched binary asset (image or preloaded font).
+#[derive(Debug, Clone)]
+pub struct LoadedAsset {
+    /// Final URL after redirects.
+    pub url: Url,
+    /// Raw response bytes.
+    pub bytes: Vec<u8>,
+    /// Response body size in bytes.
+    pub source_bytes: usize,
+}
+
+/// One fetched `@font-face` font.
+#[derive(Debug, Clone)]
+pub struct LoadedFont {
+    /// CSS font family name.
+    pub family: String,
+    /// Numeric font weight.
+    pub weight: f32,
+    /// True for italic or oblique faces.
+    pub italic: bool,
+    /// Final URL after redirects.
+    pub url: Url,
+    /// Raw font bytes.
+    pub bytes: Vec<u8>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_stylesheet(
+    plan: &ResourcePlan,
+    fetch_index: usize,
+    outcomes: &[FetchOutcome],
+    final_url: &Url,
+    csp: &CspPolicyList,
+    runtime: &mut Runtime,
+    errors: &mut Vec<PageError>,
+    stylesheets: &mut Vec<LoadedStylesheet>,
+    visited: &mut Vec<usize>,
+    depth: usize,
+) {
+    if depth > 16 || visited.contains(&fetch_index) {
+        return;
+    }
+    visited.push(fetch_index);
+    for link in &plan.css_imports {
+        if link.parent_index == fetch_index {
+            collect_stylesheet(
+                plan,
+                link.child_index,
+                outcomes,
+                final_url,
+                csp,
+                runtime,
+                errors,
+                stylesheets,
+                visited,
+                depth + 1,
+            );
+        }
+    }
+    let outcome = outcomes
+        .get(fetch_index)
+        .cloned()
+        .unwrap_or_else(missing_outcome);
+    match outcome {
+        FetchOutcome::Ok(resource) => {
+            if let Some(fetch) = plan.fetches.get(fetch_index)
+                && let Err(error) = verify_resource(final_url, fetch, &resource, csp)
+            {
+                runtime.report_console(ConsoleLevel::Warn, error.to_string());
+                errors.push(*error);
+                return;
+            }
+            let stylesheet = parse_stylesheet(&resource.text, Origin::Author);
+            stylesheets.push(LoadedStylesheet {
+                url: resource.final_url,
+                source_bytes: resource.source_bytes,
+                stylesheet,
+            });
+        }
+        FetchOutcome::HttpStatus { url, status } => {
+            errors.push(PageError::HttpStatus { url, status });
+        }
+        FetchOutcome::Network { url, error } | FetchOutcome::Decode { url, error } => {
+            errors.push(PageError::Network { url, error });
+        }
+        FetchOutcome::Internal { message } => {
+            errors.push(PageError::Internal { message });
+        }
+    }
+}
+
 /// Assembles a loaded page from a prepared document and fetch outcomes.
 ///
 /// Stylesheets are parsed and scripts run in document order. Script execution
@@ -673,6 +1210,7 @@ pub fn assemble_page_with_storage(
         plan_errors,
         csp,
         secure_context,
+        css_processed: _,
     } = prepared;
     let mut runtime = Runtime::new();
     runtime.install_secure_context(secure_context);
@@ -692,21 +1230,40 @@ pub fn assemble_page_with_storage(
         outcomes.get(index).cloned().unwrap_or_else(missing_outcome)
     };
 
+    let mut visited_stylesheets = Vec::new();
     for &fetch_index in &plan.stylesheets {
+        collect_stylesheet(
+            &plan,
+            fetch_index,
+            &outcomes,
+            &final_url,
+            &csp,
+            &mut runtime,
+            &mut errors,
+            &mut stylesheets,
+            &mut visited_stylesheets,
+            0,
+        );
+    }
+
+    let mut images = Vec::new();
+    let mut fonts = Vec::new();
+    let mut preloaded_fonts = Vec::new();
+    for (fetch_index, fetch) in plan.fetches.iter().enumerate() {
+        if fetch.kind != SubresourceKind::Image {
+            continue;
+        }
         match outcome_at(fetch_index) {
             FetchOutcome::Ok(resource) => {
-                if let Some(fetch) = plan.fetches.get(fetch_index)
-                    && let Err(error) = verify_resource(&final_url, fetch, &resource, &csp)
-                {
+                if let Err(error) = verify_resource(&final_url, fetch, &resource, &csp) {
                     runtime.report_console(ConsoleLevel::Warn, error.to_string());
                     errors.push(*error);
                     continue;
                 }
-                let stylesheet = parse_stylesheet(&resource.text, Origin::Author);
-                stylesheets.push(LoadedStylesheet {
+                images.push(LoadedAsset {
                     url: resource.final_url,
+                    bytes: resource.bytes,
                     source_bytes: resource.source_bytes,
-                    stylesheet,
                 });
             }
             FetchOutcome::HttpStatus { url, status } => {
@@ -718,6 +1275,57 @@ pub fn assemble_page_with_storage(
             FetchOutcome::Internal { message } => {
                 errors.push(PageError::Internal { message });
             }
+        }
+    }
+    for planned in &plan.fonts {
+        let fetch_index = planned.fetch_index;
+        let Some(fetch) = plan.fetches.get(fetch_index) else {
+            errors.push(PageError::Internal {
+                message: "font fetch index out of range".to_string(),
+            });
+            continue;
+        };
+        match outcome_at(fetch_index) {
+            FetchOutcome::Ok(resource) => {
+                if let Err(error) = verify_resource(&final_url, fetch, &resource, &csp) {
+                    runtime.report_console(ConsoleLevel::Warn, error.to_string());
+                    errors.push(*error);
+                    continue;
+                }
+                fonts.push(LoadedFont {
+                    family: planned.family.clone(),
+                    weight: planned.weight,
+                    italic: planned.italic,
+                    url: resource.final_url,
+                    bytes: resource.bytes,
+                });
+            }
+            FetchOutcome::HttpStatus { url, status } => {
+                errors.push(PageError::HttpStatus { url, status });
+            }
+            FetchOutcome::Network { url, error } | FetchOutcome::Decode { url, error } => {
+                errors.push(PageError::Network { url, error });
+            }
+            FetchOutcome::Internal { message } => {
+                errors.push(PageError::Internal { message });
+            }
+        }
+    }
+    for &fetch_index in &plan.preloaded_fonts {
+        let Some(fetch) = plan.fetches.get(fetch_index) else {
+            continue;
+        };
+        if let FetchOutcome::Ok(resource) = outcome_at(fetch_index) {
+            if let Err(error) = verify_resource(&final_url, fetch, &resource, &csp) {
+                runtime.report_console(ConsoleLevel::Warn, error.to_string());
+                errors.push(*error);
+                continue;
+            }
+            preloaded_fonts.push(LoadedAsset {
+                url: resource.final_url,
+                bytes: resource.bytes,
+                source_bytes: resource.source_bytes,
+            });
         }
     }
 
@@ -878,6 +1486,9 @@ pub fn assemble_page_with_storage(
         timing,
         stylesheets,
         scripts,
+        images,
+        fonts,
+        preloaded_fonts,
         errors,
         html_errors,
         dropped_html_errors,

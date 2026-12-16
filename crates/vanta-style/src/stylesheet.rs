@@ -65,6 +65,41 @@ pub struct StyleRule {
     pub span: ByteSpan,
 }
 
+/// One parsed `@import` rule. The style engine does not fetch the URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleImport {
+    /// Imported stylesheet URL as written (resolved by the caller).
+    pub href: String,
+    /// Optional trailing media query text (raw trimmed tokens).
+    pub media: Option<String>,
+    /// Source span of the at-rule.
+    pub span: ByteSpan,
+}
+
+/// One `src` entry in an `@font-face` rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontSource {
+    /// Font URL as written (resolved and fetched by the caller).
+    pub url: String,
+    /// Optional `format(...)` hint, lowercased when present.
+    pub format: Option<String>,
+}
+
+/// One parsed `@font-face` rule. The style engine does not fetch fonts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontFaceRule {
+    /// Font family name.
+    pub family: String,
+    /// Font sources in declaration order.
+    pub sources: Vec<FontSource>,
+    /// Optional `font-weight` descriptor as written.
+    pub font_weight: Option<String>,
+    /// Optional `font-style` descriptor as written.
+    pub font_style: Option<String>,
+    /// Source span of the at-rule.
+    pub span: ByteSpan,
+}
+
 /// A parsed stylesheet with its origin and diagnostics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stylesheet {
@@ -72,6 +107,10 @@ pub struct Stylesheet {
     pub origin: Origin,
     /// Top-level and flattened nested-rule style rules in source order.
     pub rules: Vec<StyleRule>,
+    /// Parsed `@import` rules in source order (not fetched here).
+    pub imports: Vec<StyleImport>,
+    /// Parsed `@font-face` rules in source order (not fetched here).
+    pub font_faces: Vec<FontFaceRule>,
     /// Bounded parse diagnostics (syntax, skipped at-rules, invalid properties/values).
     pub diagnostics: Vec<CssDiagnostic>,
     /// Diagnostics discarded after the cap.
@@ -269,6 +308,288 @@ fn parse_declarations_from_components(
     declarations
 }
 
+fn non_whitespace_components(values: &[ComponentValue]) -> Vec<&ComponentValue> {
+    values
+        .iter()
+        .filter(|value| !value.is_whitespace())
+        .collect()
+}
+
+fn component_url(component: &ComponentValue) -> Option<String> {
+    match component {
+        ComponentValue::Token(TokenKind::Url(value)) => {
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        ComponentValue::Function { name, values } if name.eq_ignore_ascii_case("url") => {
+            let items = non_whitespace_components(values);
+            if items.len() != 1 {
+                return None;
+            }
+            match items[0] {
+                ComponentValue::Token(TokenKind::String(value)) => {
+                    let trimmed = value.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                }
+                ComponentValue::Token(TokenKind::Url(value)) => {
+                    let trimmed = value.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_import_prelude(prelude: &[ComponentValue]) -> Option<(String, Option<String>)> {
+    let mut index = 0usize;
+    while prelude
+        .get(index)
+        .is_some_and(ComponentValue::is_whitespace)
+    {
+        index += 1;
+    }
+    let first = prelude.get(index)?;
+    let href = match first {
+        ComponentValue::Token(TokenKind::String(value)) => {
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())?
+        }
+        _ => component_url(first)?,
+    };
+    index += 1;
+    let mut media_parts = Vec::new();
+    for component in &prelude[index..] {
+        match component {
+            ComponentValue::Token(TokenKind::Whitespace) => {}
+            ComponentValue::Token(TokenKind::Ident(name)) => media_parts.push(name.clone()),
+            ComponentValue::Token(TokenKind::Comma) => media_parts.push(",".to_string()),
+            ComponentValue::Token(TokenKind::String(value)) => media_parts.push(value.clone()),
+            ComponentValue::Token(TokenKind::Number { repr, .. })
+            | ComponentValue::Token(TokenKind::Percentage { repr, .. }) => {
+                media_parts.push(repr.clone());
+            }
+            ComponentValue::Token(TokenKind::Dimension { repr, unit, .. }) => {
+                media_parts.push(format!("{repr}{unit}"));
+            }
+            _ => return None,
+        }
+    }
+    let media = if media_parts.is_empty() {
+        None
+    } else {
+        let mut joined = String::new();
+        for part in media_parts {
+            if part == "," {
+                while joined.ends_with(' ') {
+                    joined.pop();
+                }
+                joined.push_str(", ");
+            } else {
+                if !joined.is_empty() && !joined.ends_with(' ') && !joined.ends_with(", ") {
+                    joined.push(' ');
+                }
+                joined.push_str(&part);
+            }
+        }
+        let trimmed = joined.trim().to_string();
+        (!trimmed.is_empty()).then_some(trimmed)
+    };
+    Some((href, media))
+}
+
+fn font_family_from_components(values: &[ComponentValue]) -> Option<String> {
+    let items = non_whitespace_components(values);
+    if items.is_empty() {
+        return None;
+    }
+    if items.len() == 1
+        && let ComponentValue::Token(TokenKind::String(name)) = items[0]
+    {
+        let trimmed = name.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    let mut words = Vec::new();
+    for item in items {
+        match item {
+            ComponentValue::Token(TokenKind::Ident(word)) => words.push(word.clone()),
+            _ => return None,
+        }
+    }
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+fn parse_font_sources(values: &[ComponentValue]) -> Vec<FontSource> {
+    let mut sources = Vec::new();
+    let mut segment_start = 0usize;
+    let trimmed_values = trim_whitespace(values);
+    for (index, value) in trimmed_values.iter().enumerate() {
+        if matches!(value, ComponentValue::Token(TokenKind::Comma)) {
+            sources.extend(parse_font_source_segment(
+                &trimmed_values[segment_start..index],
+            ));
+            segment_start = index + 1;
+        }
+    }
+    sources.extend(parse_font_source_segment(&trimmed_values[segment_start..]));
+    sources
+}
+
+fn parse_font_source_segment(segment: &[ComponentValue]) -> Vec<FontSource> {
+    let items = non_whitespace_components(segment);
+    let mut url: Option<String> = None;
+    let mut format: Option<String> = None;
+    for item in items {
+        if let Some(parsed) = component_url(item) {
+            url = Some(parsed);
+            continue;
+        }
+        if let ComponentValue::Function { name, values } = item
+            && name.eq_ignore_ascii_case("format")
+        {
+            let format_items = non_whitespace_components(values);
+            if let Some(first) = format_items.first() {
+                match first {
+                    ComponentValue::Token(TokenKind::String(value)) => {
+                        format = Some(value.trim().to_ascii_lowercase());
+                    }
+                    ComponentValue::Token(TokenKind::Ident(value)) => {
+                        format = Some(value.trim().to_ascii_lowercase());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // local() and tech() entries are ignored without failing the rule.
+    }
+    match url {
+        Some(url) => vec![FontSource { url, format }],
+        None => Vec::new(),
+    }
+}
+
+fn parse_font_face_block(
+    block: &[ComponentValue],
+    span: ByteSpan,
+    sink: &mut DiagnosticSink,
+) -> Option<FontFaceRule> {
+    let mut family: Option<String> = None;
+    let mut sources: Vec<FontSource> = Vec::new();
+    let mut font_weight: Option<String> = None;
+    let mut font_style: Option<String> = None;
+    let mut index = 0usize;
+    while index < block.len() {
+        while block.get(index).is_some_and(|value| {
+            value.is_whitespace() || matches!(value, ComponentValue::Token(TokenKind::Semicolon))
+        }) {
+            index += 1;
+        }
+        if index >= block.len() {
+            break;
+        }
+        let name = match &block[index] {
+            ComponentValue::Token(TokenKind::Ident(name)) => name.clone(),
+            _ => {
+                sink.push_kind(CssErrorKind::Invalid, span);
+                while index < block.len()
+                    && !matches!(block[index], ComponentValue::Token(TokenKind::Semicolon))
+                {
+                    index += 1;
+                }
+                continue;
+            }
+        };
+        index += 1;
+        while block.get(index).is_some_and(ComponentValue::is_whitespace) {
+            index += 1;
+        }
+        if !matches!(
+            block.get(index),
+            Some(ComponentValue::Token(TokenKind::Colon))
+        ) {
+            sink.push_kind(CssErrorKind::Invalid, span);
+            while index < block.len()
+                && !matches!(block[index], ComponentValue::Token(TokenKind::Semicolon))
+            {
+                index += 1;
+            }
+            continue;
+        }
+        index += 1;
+        let value_start = index;
+        while index < block.len()
+            && !matches!(block[index], ComponentValue::Token(TokenKind::Semicolon))
+        {
+            index += 1;
+        }
+        let value = trim_whitespace(&block[value_start..index]);
+        if index < block.len() {
+            index += 1;
+        }
+        match name.to_ascii_lowercase().as_str() {
+            "font-family" => {
+                if let Some(parsed) = font_family_from_components(value) {
+                    family = Some(parsed);
+                } else {
+                    sink.push_kind(CssErrorKind::InvalidValue, span);
+                }
+            }
+            "src" => {
+                sources.extend(parse_font_sources(value));
+            }
+            "font-weight" => {
+                let text = value
+                    .iter()
+                    .filter_map(|value| match value {
+                        ComponentValue::Token(TokenKind::Ident(word)) => Some(word.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !text.is_empty() {
+                    font_weight = Some(text.to_ascii_lowercase());
+                }
+            }
+            "font-style" => {
+                let text = value
+                    .iter()
+                    .filter_map(|value| match value {
+                        ComponentValue::Token(TokenKind::Ident(word)) => Some(word.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !text.is_empty() {
+                    font_style = Some(text.to_ascii_lowercase());
+                }
+            }
+            "unicode-range"
+            | "font-display"
+            | "font-stretch"
+            | "font-feature-settings"
+            | "font-variation-settings" => {}
+            _ => sink.push_kind(CssErrorKind::InvalidValue, span),
+        }
+    }
+    let Some(family) = family else {
+        sink.push_kind(CssErrorKind::InvalidValue, span);
+        return None;
+    };
+    if sources.is_empty() {
+        sink.push_kind(CssErrorKind::InvalidValue, span);
+        return None;
+    }
+    Some(FontFaceRule {
+        family,
+        sources,
+        font_weight,
+        font_style,
+        span,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_at_rule_parts(
     name: &str,
     prelude: &[ComponentValue],
@@ -276,6 +597,8 @@ fn process_at_rule_parts(
     span: ByteSpan,
     media_stack: &mut Vec<MediaQueryList>,
     rules: &mut Vec<StyleRule>,
+    imports: &mut Vec<StyleImport>,
+    font_faces: &mut Vec<FontFaceRule>,
     sink: &mut DiagnosticSink,
 ) {
     let lower = name.to_ascii_lowercase();
@@ -288,25 +611,55 @@ fn process_at_rule_parts(
             match parse_media_query_list(prelude) {
                 Ok(query) => {
                     media_stack.push(query);
-                    process_rule_components(block, span, media_stack, rules, sink);
+                    process_rule_components(
+                        block,
+                        span,
+                        media_stack,
+                        rules,
+                        imports,
+                        font_faces,
+                        sink,
+                    );
                     media_stack.pop();
                 }
                 Err(kind) => sink.push_kind(kind, span),
             }
         }
-        "charset" | "import" | "namespace" | "supports" | "font-face" | "keyframes"
-        | "-webkit-keyframes" | "layer" | "container" | "scope" => {
+        "import" => {
+            if block.is_some() {
+                sink.push_kind(CssErrorKind::Invalid, span);
+                return;
+            }
+            match parse_import_prelude(prelude) {
+                Some((href, media)) => imports.push(StyleImport { href, media, span }),
+                None => sink.push_kind(CssErrorKind::Invalid, span),
+            }
+        }
+        "font-face" => {
+            let Some(block) = block else {
+                sink.push_kind(CssErrorKind::Invalid, span);
+                return;
+            };
+            if let Some(rule) = parse_font_face_block(block, span, sink) {
+                font_faces.push(rule);
+            }
+        }
+        "charset" | "namespace" | "supports" | "keyframes" | "-webkit-keyframes" | "layer"
+        | "container" | "scope" => {
             sink.push_kind(CssErrorKind::UnsupportedAtRule, span);
         }
         _ => sink.push_kind(CssErrorKind::UnsupportedAtRule, span),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_rule_components(
     components: &[ComponentValue],
     base_span: ByteSpan,
     media_stack: &mut Vec<MediaQueryList>,
     rules: &mut Vec<StyleRule>,
+    imports: &mut Vec<StyleImport>,
+    font_faces: &mut Vec<FontFaceRule>,
     sink: &mut DiagnosticSink,
 ) {
     let mut index = 0usize;
@@ -355,6 +708,8 @@ fn process_rule_components(
                     base_span,
                     media_stack,
                     rules,
+                    imports,
+                    font_faces,
                     sink,
                 );
             }
@@ -410,6 +765,8 @@ pub fn parse_stylesheet(input: &str, origin: Origin) -> Stylesheet {
     }
     sink.dropped = sink.dropped.saturating_add(syntax.dropped_diagnostics);
     let mut rules = Vec::new();
+    let mut imports = Vec::new();
+    let mut font_faces = Vec::new();
     let mut media_stack = Vec::new();
     for entry in syntax.entries {
         let RuleListEntry::Rule(rule) = entry else {
@@ -441,6 +798,8 @@ pub fn parse_stylesheet(input: &str, origin: Origin) -> Stylesheet {
                     at_rule.span,
                     &mut media_stack,
                     &mut rules,
+                    &mut imports,
+                    &mut font_faces,
                     &mut sink,
                 );
             }
@@ -449,6 +808,8 @@ pub fn parse_stylesheet(input: &str, origin: Origin) -> Stylesheet {
     Stylesheet {
         origin,
         rules,
+        imports,
+        font_faces,
         diagnostics: sink.diagnostics,
         dropped_diagnostics: sink.dropped,
     }

@@ -1,12 +1,19 @@
 //! Loaded page view: style, layout, display list, hit testing, and unified
 //! host event dispatch.
 
+use std::collections::HashMap;
+
 use vanta_dom::NodeId;
 use vanta_js::{ConsoleLevel, HostEventInit};
-use vanta_layout::{LayoutTree, SimpleFontMetrics, Size, layout_document};
+use vanta_layout::{
+    FontMetrics, LayoutOptions, LayoutTree, SimpleFontMetrics, Size, layout_document_with_media,
+};
 use vanta_loader::{LoadedPage, PageError};
 use vanta_network::Url;
-use vanta_renderer::{DisplayList, ImageTable, build_display_list};
+use vanta_renderer::{
+    DisplayList, FontStore, ImageId, ImageLimits, ImageStore, ImageTable, build_display_list,
+    decode_image,
+};
 use vanta_security::CspResource;
 use vanta_style::{
     MatchContext, MediaContext, Origin, Stylesheet, compute_styles, default_user_agent_stylesheet,
@@ -47,6 +54,32 @@ pub struct PageView {
     pub rebuild_error: Option<String>,
     /// Last host dispatch error, when a dispatch could not be performed.
     pub event_error: Option<String>,
+    /// Decoded images for this page.
+    pub images: ImageStore,
+    /// Loaded web fonts for this page.
+    pub fonts: FontStore,
+    /// Image-to-node associations used by the current display list.
+    pub image_table: ImageTable,
+    decoded_images: HashMap<String, (ImageId, u32, u32)>,
+    image_sizes: HashMap<NodeId, Size>,
+}
+
+struct PageFontMetrics<'a> {
+    fonts: &'a FontStore,
+}
+
+impl FontMetrics for PageFontMetrics<'_> {
+    fn text_width(&self, text: &str, style: &vanta_style::ComputedStyle) -> f32 {
+        self.fonts
+            .measure_text(style, text)
+            .unwrap_or_else(|| SimpleFontMetrics::new().text_width(text, style))
+    }
+
+    fn line_height(&self, style: &vanta_style::ComputedStyle) -> f32 {
+        self.fonts
+            .face_line_height(style)
+            .unwrap_or_else(|| SimpleFontMetrics::new().line_height(style))
+    }
 }
 
 impl PageView {
@@ -57,6 +90,46 @@ impl PageView {
         let mut stylesheets = Vec::with_capacity(loaded.stylesheets.len() + 1);
         stylesheets.push(default_user_agent_stylesheet());
         collect_author_stylesheets(&mut loaded, &mut stylesheets);
+        let mut images = ImageStore::new();
+        let mut decoded_images = HashMap::new();
+        let image_assets = loaded.images.clone();
+        for asset in image_assets {
+            let url = asset.url.as_string();
+            if decoded_images.contains_key(&url) {
+                continue;
+            }
+            match decode_image(&asset.bytes, &ImageLimits::default()) {
+                Ok(image) => {
+                    let width = image.width();
+                    let height = image.height();
+                    let id = images.insert(image);
+                    decoded_images.insert(url, (id, width, height));
+                }
+                Err(error) => {
+                    let message = format!("image decode failed: {error}");
+                    loaded
+                        .runtime
+                        .report_console(ConsoleLevel::Warn, message.clone());
+                    loaded.errors.push(PageError::Asset { url, message });
+                }
+            }
+        }
+        let mut fonts = FontStore::new();
+        let font_assets = loaded.fonts.clone();
+        for font in font_assets {
+            if let Err(error) =
+                fonts.insert_bytes(&font.family, font.weight, font.italic, &font.bytes)
+            {
+                let message = format!("font decode failed: {error}");
+                loaded
+                    .runtime
+                    .report_console(ConsoleLevel::Warn, message.clone());
+                loaded.errors.push(PageError::Asset {
+                    url: font.url.as_string(),
+                    message,
+                });
+            }
+        }
         let mut page = Self {
             loaded,
             stylesheets,
@@ -75,6 +148,11 @@ impl PageView {
             pressed: None,
             rebuild_error: None,
             event_error: None,
+            images,
+            fonts,
+            image_table: ImageTable::new(),
+            decoded_images,
+            image_sizes: HashMap::new(),
         };
         page.rebuild();
         page
@@ -114,11 +192,35 @@ impl PageView {
                     return;
                 }
             };
-        let tree = match layout_document(
+        let mut image_table = ImageTable::new();
+        let mut image_sizes = HashMap::new();
+        if let Some(root) = self.loaded.document.document_element() {
+            for node in self.loaded.document.descendants(root) {
+                if let Some(element) = self.loaded.document.element(node)
+                    && element.local_name().eq_ignore_ascii_case("img")
+                    && let Ok(Some(src)) = self.loaded.document.get_attribute(node, "src")
+                    && let Ok(url) = self.loaded.final_url.join(src.trim())
+                    && let Some(&(id, width, height)) = self.decoded_images.get(&url.as_string())
+                {
+                    image_table.insert_sized(node, id, width, height);
+                    image_sizes.insert(node, Size::new(width as f32, height as f32));
+                }
+                if let Some(style) = styles.get(node)
+                    && let Some(background) = &style.background_image
+                    && let Ok(url) = self.loaded.final_url.join(background.trim())
+                    && let Some(&(id, width, height)) = self.decoded_images.get(&url.as_string())
+                {
+                    image_table.insert_background(node, id, width, height);
+                }
+            }
+        }
+        let metrics = PageFontMetrics { fonts: &self.fonts };
+        let tree = match layout_document_with_media(
             &self.loaded.document,
             &styles,
-            self.viewport,
-            &SimpleFontMetrics::new(),
+            &LayoutOptions::new(self.viewport),
+            &metrics,
+            &image_sizes,
         ) {
             Ok(tree) => tree,
             Err(error) => {
@@ -129,7 +231,9 @@ impl PageView {
                 return;
             }
         };
-        self.display_list = build_display_list(&tree, &ImageTable::new());
+        self.display_list = build_display_list(&tree, &image_table);
+        self.image_table = image_table;
+        self.image_sizes = image_sizes;
         self.layout = Some(tree);
         self.rebuild_error = None;
         let max_scroll = self.max_scroll_y();
@@ -396,7 +500,7 @@ impl PageView {
 /// Collects author stylesheets in document order from inline `<style>`
 /// elements and fetched `<link rel="stylesheet">` results.
 fn collect_author_stylesheets(loaded: &mut LoadedPage, stylesheets: &mut Vec<Stylesheet>) {
-    let mut pending: Vec<&vanta_loader::LoadedStylesheet> = loaded.stylesheets.iter().collect();
+    let mut used = vec![false; loaded.stylesheets.len()];
     let mut ordered = Vec::new();
     if let Some(root) = loaded.document.document_element() {
         for node in loaded.document.descendants(root) {
@@ -448,19 +552,25 @@ fn collect_author_stylesheets(loaded: &mut LoadedPage, stylesheets: &mut Vec<Sty
                     .flatten()
                     .unwrap_or_default();
                 let target = loaded.final_url.join(href.trim()).ok();
-                if let Some(index) = pending.iter().position(|stylesheet| {
+                if let Some(index) = loaded.stylesheets.iter().position(|stylesheet| {
                     target.as_ref().is_some_and(|url| &stylesheet.url == url)
                 }) {
-                    let matched = pending.remove(index);
-                    ordered.push(matched.stylesheet.clone());
+                    for (position, stylesheet) in
+                        loaded.stylesheets.iter().enumerate().take(index + 1)
+                    {
+                        if !used[position] {
+                            used[position] = true;
+                            ordered.push(stylesheet.stylesheet.clone());
+                        }
+                    }
                 }
             }
         }
     }
-    ordered.extend(
-        pending
-            .into_iter()
-            .map(|stylesheet| stylesheet.stylesheet.clone()),
-    );
+    for (position, stylesheet) in loaded.stylesheets.iter().enumerate() {
+        if !used[position] {
+            ordered.push(stylesheet.stylesheet.clone());
+        }
+    }
     stylesheets.extend(ordered);
 }

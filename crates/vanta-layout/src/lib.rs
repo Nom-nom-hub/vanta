@@ -14,7 +14,9 @@ pub mod font;
 pub mod geometry;
 pub mod tree;
 
-pub use engine::{LayoutOptions, layout_document, layout_document_with_options};
+pub use engine::{
+    LayoutOptions, layout_document, layout_document_with_media, layout_document_with_options,
+};
 pub use font::{FontMetrics, SimpleFontMetrics};
 pub use geometry::{Edges, Point, Rect, Size};
 pub use tree::{

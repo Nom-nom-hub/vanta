@@ -1,0 +1,42 @@
+vanta-headless summary
+requested_url: https://www.rust-lang.org/
+outcome: ok
+viewport: 1024x768 scale=1
+elapsed_ms: 2362.484
+final_url: https://rust-lang.org/
+http_status: 200
+title: Rust Programming Language
+dom_node_count: 639
+dom_arena_slots: 639
+body_bytes: 18595
+timing_dns_ms: 12.989
+timing_connect_ms: 27.164
+timing_tls_ms: 24.170
+timing_write_ms: 0.011
+timing_read_ms: 7.221
+timing_request_total_ms: 49.672
+author_stylesheets_fetched: 4
+page_stylesheets_total: 5 (user-agent + inline + fetched)
+images_loaded: 9
+fonts_loaded: 45
+css_diagnostics: 327
+layout_diagnostics: 0
+scripts_total: 4
+scripts_executed: 1
+  script[0]: kind=inline executed=true bytes=38 url=- skip_reason=-
+  script[1]: kind=external executed=false bytes=25320 url=https://rust-lang.org/static/scripts/highlight.pack.js skip_reason=script threw or failed to parse
+  script[2]: kind=external executed=false bytes=48 url=https://rust-lang.org/static/scripts/init.js skip_reason=script threw or failed to parse
+  script[3]: kind=external executed=false bytes=1110 url=https://rust-lang.org/static/scripts/languages.js skip_reason=script threw or failed to parse
+page_errors: 3
+  page_error[0]: script at https://rust-lang.org/static/scripts/highlight.pack.js: SyntaxError: unexpected character '#' (https://rust-lang.org/static/scripts/highlight.pack.js:6:555)
+  page_error[1]: script at https://rust-lang.org/static/scripts/init.js: ReferenceError: hljs is not defined
+    at https://rust-lang.org/static/scripts/init.js:2:1
+  page_error[2]: script at https://rust-lang.org/static/scripts/languages.js: SyntaxError: template literals are not supported in the Phase 6 subset (https://rust-lang.org/static/scripts/languages.js:13:16)
+html_errors: 0 (dropped=0)
+console_entries: 0
+uncaught_errors: 0
+render: painted=true full=true damage_rects=1 canvas=1024x768
+render_pixels_written: 3704657
+png_path: docs/compat/phase10/rust-lang.png
+png_dimensions: 1024x768
+png_bytes: 3146804

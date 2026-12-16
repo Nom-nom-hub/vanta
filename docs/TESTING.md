@@ -124,6 +124,7 @@ Run from the workspace root with a Rust toolchain installed.
 | Headless browser shell tests | `cargo test --test browser_phase8` |
 | SQLite storage tests | `cargo test --test storage_phase8` and `cargo test -p vanta-storage` |
 | Phase 8 benchmarks (headless) | `cargo bench --bench phase8` |
+| Phase 10 asset benchmarks | `cargo bench --bench phase10` |
 | TLS tests (local CA fixture) | `cargo test -p vanta-network --test tls_phase7` |
 | Fetch one URL example | `cargo run --example fetch_url -- [--page] <url>` |
 | Top-level CSS tests | `cargo test --test css_tokenizer --test css_parser --test css_selectors --test css_style` |
@@ -653,3 +654,29 @@ the differential check; no display server or GPU adapter on the VM.
   0 and produced 1024×768 PNG output (`docs/COMPATIBILITY_PHASE9.md`).
 - Standalone checks: network/TLS/loader tests, storage tests, and the final
   security suite pass; see logs summarized in `docs/COMPATIBILITY_PHASE9.md`.
+
+
+## 14. Phase 10 results (2026-12-16)
+
+- `cargo test --workspace`: **303 tests passed, 0 failed, 0 ignored**.
+- New Phase 10 coverage:
+  - `vanta-renderer` unit tests: JPEG (including a real 250×187 baseline 4:2:0
+    fixture), GIF, SVG (including the fuzz-found `viewBox` regression), WebP
+    container validation/rejection, and `FontStore`/rasterizer tests.
+  - `vanta-font`: 7 unit tests for TTF/OTF/WOFF parsing, metrics, cmap,
+    rasterization, and limits.
+  - `vanta-style`: 15 `css_style` tests (up from 13) covering `@import`,
+    `@font-face`, `object-fit`, and background properties.
+  - `tests/assets_phase10.rs`: 5 integration tests covering all decoders,
+    loader `@import`/font/image fetching and ordering, `<img>` layout/paint,
+    alt/object-fit/background, WOFF fallback, CSP, mixed content, and CORS.
+- Fuzz targets: `jpeg_decoder`, `gif_decoder`, `svg_decoder`, `webp_decoder`,
+  `font_parser`; short runs and the SVG crash fix are recorded in
+  `docs/FUZZING.md`.
+- Benchmarks: `cargo bench --bench phase10`; numbers in
+  `docs/PERFORMANCE.md`.
+- Real-site run: release `vanta-headless` on the same seven sites; PNGs and
+  summaries in `docs/compat/phase10/`, comparison in
+  `docs/COMPATIBILITY_PHASE10.md`.
+- `cargo fmt --all -- --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings`: pass.

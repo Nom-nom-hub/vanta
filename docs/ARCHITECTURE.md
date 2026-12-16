@@ -1,6 +1,6 @@
 # VANTA Architecture
 
-Status: updated with Phase 9 implementation status (2026-12-16). Phases 0–9
+Status: updated with Phase 10 implementation status (2026-12-16). Phases 0–10
 are implemented for their documented scopes; Phase 9's sandbox, permissions,
 and site-isolated processes are explicitly not delivered. The winit/GPU window
 path compiles and passes clippy but was not executed on the display-less build
@@ -123,7 +123,8 @@ items.
 | --- | --- | --- | --- |
 | `vanta-testing` | 3+ | Shared test fixtures, conformance runners, snapshot helpers. Development only. | Test-only crates; never a runtime dependency |
 
-The Phase 8–9 crates (`vanta-security`, `vanta-storage`, `vanta-browser`,
+The Phase 8–10 crates (`vanta-security`, `vanta-storage`, `vanta-browser`,
+`vanta-font`,
 `vanta-app`) are active above; `vanta-security` depends only on
 `vanta-network` and has no third-party dependencies. Storage schema is v2
 (`web_storage`), MSRV is Rust 1.89, and `vanta-security` enforces CSP/CORS/
@@ -511,3 +512,28 @@ idle-CPU/memory measurements unimplemented or unmeasured; see
 
 All known gaps and the classification of the remaining probe failures are
 tracked in [KNOWN_GAPS.md](KNOWN_GAPS.md).
+
+
+## Phase 10 assets path (implemented)
+
+- `vanta-renderer` owns first-party image decoders (`png.rs`, `jpeg.rs`,
+  `gif.rs`, `svg.rs`, `webp.rs`), `decode_image`/`sniff_image_format`,
+  `ImageTable` intrinsic sizes/backgrounds, `FontStore`, and CPU rasterization
+  of decoded images, backgrounds, and web-font glyphs. WebP validates the
+  container and returns `ImageError::Unsupported` for pixels.
+- `vanta-font` is a new safe-Rust crate for TTF/OTF/WOFF parsing, cmap/metrics,
+  glyph outlines, and coverage rasterization; it depends on `vanta-network`
+  only for `zlib_decompress` (WOFF tables).
+- `vanta-style` parses `@import`, `@font-face`, `object-fit`,
+  `background-image`, `background-size`, and `background-repeat`.
+- `vanta-layout` adds `LayoutBox.alt`, HTML `width`/`height` attributes on
+  `<img>`, and `layout_document_with_media` for intrinsic image sizing.
+- `vanta-loader` plans image/font/preload fetches, expands external stylesheet
+  `@import`/`@font-face`/background dependencies in a second fetch round, and
+  returns `LoadedPage.images`/`fonts`/`preloaded_fonts` after the existing
+  CSP/CORS/mixed-content checks.
+- `vanta-browser` decodes assets into per-page `ImageStore`/`FontStore`, feeds
+  `PageFontMetrics` into layout, builds image tables per rebuild, and paints
+  with the active page's stores.
+- Known limits: WebP pixels, WOFF2/CFF2, complex shaping, inline-`<style>`
+  `@font-face`/`@import` fetching, and full CSS remain gaps.

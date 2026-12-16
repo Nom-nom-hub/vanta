@@ -71,10 +71,31 @@ fn build_element(
         return Ok(None);
     };
     let tag = data.local_name().to_string();
-    let style = styles
+    let mut style = styles
         .get(element)
         .ok_or(LayoutError::MissingStyle(element))?
         .clone();
+    if tag.eq_ignore_ascii_case("img") {
+        let parse_dimension = |name: &str| -> Option<f32> {
+            document
+                .get_attribute(element, name)
+                .ok()
+                .flatten()
+                .and_then(|value| value.trim().parse::<f32>().ok())
+                .filter(|value| value.is_finite() && *value > 0.0)
+        };
+        if style.width == ComputedLengthPercentageAuto::Auto
+            && let Some(width) = parse_dimension("width")
+        {
+            style.width = ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Px(width));
+        }
+        if style.height == ComputedLengthPercentageAuto::Auto
+            && let Some(height) = parse_dimension("height")
+        {
+            style.height =
+                ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Px(height));
+        }
+    }
     if style.layout_excluded || style.display == Display::None {
         return Ok(None);
     }
@@ -94,6 +115,9 @@ fn build_element(
             BoxKind::GridFallback
         }
     };
+    if tag.eq_ignore_ascii_case("img") && kind == BoxKind::Inline {
+        kind = BoxKind::InlineBlock;
+    }
     // The root element and out-of-flow boxes are blockified per CSS display rules.
     if (is_root && kind == BoxKind::Inline)
         || (out_of_flow && matches!(kind, BoxKind::Inline | BoxKind::InlineBlock))
@@ -111,11 +135,19 @@ fn build_element(
         id,
         Some(element),
         parent,
-        Some(tag),
+        Some(tag.clone()),
         kind,
         style.clone(),
         None,
     ));
+    if tag.eq_ignore_ascii_case("img") {
+        boxes[id.0].alt = document
+            .get_attribute(element, "alt")
+            .ok()
+            .flatten()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+    }
     let mut children = Vec::new();
     for child in document.children(element) {
         if let Some(text) = document.text_node(child) {
@@ -187,6 +219,7 @@ fn new_box(
         kind,
         style,
         text,
+        alt: None,
         children: Vec::new(),
         out_of_flow,
         border_box: Rect::default(),

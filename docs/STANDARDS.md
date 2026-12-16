@@ -209,3 +209,21 @@ VANTA targets web standards where they are testable and practical, and records l
 3. Known failures are listed. A feature with any failing required test is not described as complete.
 4. "Works on modern websites" is not a valid claim without a documented corpus and measured results. Phase 1 makes no such claim.
 5. Standards compliance is scoped by feature and version; when specifications change, re-run affected tests and update the map.
+
+
+### Images and fonts (Phase 10)
+
+- **Standards:** JPEG baseline (ITU-T T.81 subset), GIF87a/89a first frame,
+  SVG 1.1 subset for `<img>`, WebP RIFF container (RFC 9649) validation only,
+  OpenType/TrueType SFNT, WOFF 1.0, CSS Images/Backgrounds (`object-fit`,
+  `background-image`, `background-size`, `background-repeat`), CSS Fonts
+  `@font-face`, CSS `@import`.
+- **Implemented evidence:** unit tests in `vanta-renderer` and `vanta-font`,
+  `tests/assets_phase10.rs` (5 integration tests), fuzz targets for JPEG/GIF/
+  SVG/WebP/font with short runs in `docs/FUZZING.md`, benchmarks in
+  `benches/phase10.rs`, and the seven-site run in
+  `docs/COMPATIBILITY_PHASE10.md`.
+- **Non-claims:** no JPEG progressive/arithmetic, animated GIF, WebP pixel
+  decoding, SVG text/gradients/CSS/filters, WOFF2/CFF2, variable fonts,
+  complex shaping/bidi/ligatures, or full OpenType/CSS conformance. No WPT
+  image/font suite was run.

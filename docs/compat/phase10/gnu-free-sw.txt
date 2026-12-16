@@ -1,0 +1,35 @@
+vanta-headless summary
+requested_url: https://www.gnu.org/philosophy/free-sw.en.html
+outcome: ok
+viewport: 1024x768 scale=1
+elapsed_ms: 275.433
+final_url: https://www.gnu.org/philosophy/free-sw.en.html
+http_status: 200
+title: What is Free Software? - GNU Project - Free Software Foundation
+dom_node_count: 1417
+dom_arena_slots: 1417
+body_bytes: 51084
+timing_dns_ms: 3.725
+timing_connect_ms: 41.043
+timing_tls_ms: 24.717
+timing_write_ms: 0.006
+timing_read_ms: 40.651
+timing_request_total_ms: 87.912
+author_stylesheets_fetched: 3
+page_stylesheets_total: 7 (user-agent + inline + fetched)
+images_loaded: 5
+fonts_loaded: 0
+css_diagnostics: 160
+layout_diagnostics: 1
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294968221@1:925)) }
+scripts_total: 0
+scripts_executed: 0
+page_errors: 0
+html_errors: 0 (dropped=0)
+console_entries: 0
+uncaught_errors: 0
+render: painted=true full=true damage_rects=1 canvas=1024x768
+render_pixels_written: 2361649
+png_path: docs/compat/phase10/gnu-free-sw.png
+png_dimensions: 1024x768
+png_bytes: 3146804

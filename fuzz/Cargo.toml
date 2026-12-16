@@ -12,6 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 vanta-network = { path = "../crates/vanta-network" }
 vanta-renderer = { path = "../crates/vanta-renderer" }
+vanta-font = { path = "../crates/vanta-font" }
 
 # Keep the fuzz crate independent from the main workspace.
 [workspace]
@@ -47,6 +48,41 @@ bench = false
 [[bin]]
 name = "png_decoder"
 path = "fuzz_targets/png_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg_decoder"
+path = "fuzz_targets/jpeg_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gif_decoder"
+path = "fuzz_targets/gif_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "svg_decoder"
+path = "fuzz_targets/svg_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webp_decoder"
+path = "fuzz_targets/webp_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "font_parser"
+path = "fuzz_targets/font_parser.rs"
 test = false
 doc = false
 bench = false

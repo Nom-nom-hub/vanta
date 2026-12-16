@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use vanta_dom::NodeId;
 use vanta_layout::{BoxId, BoxKind, LayoutTree, Rect, Size};
-use vanta_style::Color;
+use vanta_style::{BackgroundRepeat, BackgroundSize, Color, FontFamily, ObjectFit};
 
 /// Index of an image in an [`crate::ImageStore`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -60,6 +60,12 @@ pub enum DrawCommand {
         font_size: f32,
         /// Text color.
         color: Color,
+        /// CSS font-family list for web-font selection.
+        font_family: Vec<FontFamily>,
+        /// CSS font-weight.
+        font_weight: f32,
+        /// True when font-style is italic or oblique.
+        font_italic: bool,
     },
     /// Image or image placeholder covering `rect`.
     ///
@@ -114,6 +120,8 @@ pub struct DisplayListDiagnostic {
 #[derive(Debug, Clone, Default)]
 pub struct ImageTable {
     entries: HashMap<NodeId, ImageId>,
+    sizes: HashMap<ImageId, (u32, u32)>,
+    backgrounds: HashMap<NodeId, (ImageId, u32, u32)>,
 }
 
 impl ImageTable {
@@ -128,10 +136,34 @@ impl ImageTable {
         self.entries.insert(node, image);
     }
 
+    /// Associates a decoded image and its intrinsic pixel size with a node.
+    pub fn insert_sized(&mut self, node: NodeId, image: ImageId, width: u32, height: u32) {
+        self.entries.insert(node, image);
+        self.sizes.insert(image, (width, height));
+    }
+
+    /// Associates a CSS background image with an element node.
+    pub fn insert_background(&mut self, node: NodeId, image: ImageId, width: u32, height: u32) {
+        self.backgrounds.insert(node, (image, width, height));
+        self.sizes.insert(image, (width, height));
+    }
+
     /// Returns the image associated with a DOM node.
     #[must_use]
     pub fn get(&self, node: NodeId) -> Option<ImageId> {
         self.entries.get(&node).copied()
+    }
+
+    /// Returns the intrinsic dimensions recorded for an image id.
+    #[must_use]
+    pub fn size(&self, image: ImageId) -> Option<(u32, u32)> {
+        self.sizes.get(&image).copied()
+    }
+
+    /// Returns the background image and intrinsic size for an element node.
+    #[must_use]
+    pub fn background(&self, node: NodeId) -> Option<(ImageId, u32, u32)> {
+        self.backgrounds.get(&node).copied()
     }
 
     /// Returns the number of registered images.
@@ -233,6 +265,20 @@ pub fn build_display_list(tree: &LayoutTree, images: &ImageTable) -> DisplayList
                     color: background_color,
                 });
             }
+            if let Some(node) = layout_box.node
+                && layout_box.style.background_image.is_some()
+                && let Some((image, img_w, img_h)) = images.background(node)
+            {
+                push_background_image(
+                    &mut commands,
+                    layout_box.border_box,
+                    image,
+                    img_w,
+                    img_h,
+                    layout_box.style.background_size,
+                    layout_box.style.background_repeat,
+                );
+            }
             let border_colors = BorderColors {
                 top: layout_box.style.border.top.color,
                 right: layout_box.style.border.right.color,
@@ -258,20 +304,67 @@ pub fn build_display_list(tree: &LayoutTree, images: &ImageTable) -> DisplayList
                     } else {
                         layout_box.border_box
                     };
-                if rect.width <= 0.0 || rect.height <= 0.0 {
+                if rect.width <= 0.0
+                    || rect.height <= 0.0
+                    || !rect.width.is_finite()
+                    || !rect.height.is_finite()
+                {
                     diagnostics.push(DisplayListDiagnostic {
                         kind: DisplayListDiagnosticKind::ZeroSizedImage,
                         box_id: *box_id,
                     });
                 } else {
                     let image = layout_box.node.and_then(|node| images.get(node));
-                    if image.is_none() {
+                    if let Some(image_id) = image {
+                        if let Some((iw, ih)) = images.size(image_id) {
+                            let (dest, cover_clip) = fitted_image_rect(
+                                rect,
+                                iw.max(1) as f32,
+                                ih.max(1) as f32,
+                                layout_box.style.object_fit,
+                            );
+                            if let Some(clip_rect) = cover_clip {
+                                commands.push(DrawCommand::PushClip { rect: clip_rect });
+                                commands.push(DrawCommand::Image {
+                                    rect: dest,
+                                    image: Some(image_id),
+                                });
+                                commands.push(DrawCommand::PopClip);
+                            } else {
+                                commands.push(DrawCommand::Image {
+                                    rect: dest,
+                                    image: Some(image_id),
+                                });
+                            }
+                        } else {
+                            commands.push(DrawCommand::Image {
+                                rect,
+                                image: Some(image_id),
+                            });
+                        }
+                    } else if let Some(alt) = layout_box
+                        .alt
+                        .as_deref()
+                        .filter(|alt| !alt.trim().is_empty())
+                    {
+                        let style = &layout_box.style;
+                        commands.push(DrawCommand::TextRun {
+                            rect: layout_box.content_box,
+                            baseline: layout_box.content_box.y + style.font_size.max(12.0),
+                            text: alt.trim().to_string(),
+                            font_size: style.font_size.max(12.0),
+                            color: style.color,
+                            font_family: style.font_family.clone(),
+                            font_weight: style.font_weight,
+                            font_italic: style.font_style != vanta_style::FontStyle::Normal,
+                        });
+                    } else {
                         diagnostics.push(DisplayListDiagnostic {
                             kind: DisplayListDiagnosticKind::ImagePlaceholder,
                             box_id: *box_id,
                         });
+                        commands.push(DrawCommand::Image { rect, image: None });
                     }
-                    commands.push(DrawCommand::Image { rect, image });
                 }
             }
         }
@@ -288,16 +381,32 @@ pub fn build_display_list(tree: &LayoutTree, images: &ImageTable) -> DisplayList
                         if fragment.text.is_empty() || fragment.rect.width <= 0.0 {
                             continue;
                         }
-                        let (font_size, color) = match tree.get(fragment.box_id) {
-                            Some(owner) => (owner.style.font_size, owner.style.color),
-                            None => (16.0, Color::rgba(0, 0, 0, 1.0)),
-                        };
+                        let (font_size, color, font_family, font_weight, font_italic) =
+                            match tree.get(fragment.box_id) {
+                                Some(owner) => (
+                                    owner.style.font_size,
+                                    owner.style.color,
+                                    owner.style.font_family.clone(),
+                                    owner.style.font_weight,
+                                    owner.style.font_style != vanta_style::FontStyle::Normal,
+                                ),
+                                None => (
+                                    16.0,
+                                    Color::rgba(0, 0, 0, 1.0),
+                                    vec![FontFamily::Generic(vanta_style::GenericFamily::Serif)],
+                                    400.0,
+                                    false,
+                                ),
+                            };
                         commands.push(DrawCommand::TextRun {
                             rect: fragment.rect,
                             baseline: fragment.baseline,
                             text: fragment.text.clone(),
                             font_size,
                             color,
+                            font_family,
+                            font_weight,
+                            font_italic,
                         });
                     }
                 }
@@ -314,6 +423,133 @@ pub fn build_display_list(tree: &LayoutTree, images: &ImageTable) -> DisplayList
         background,
         commands,
         diagnostics,
+    }
+}
+
+fn fitted_image_rect(
+    box_rect: Rect,
+    intrinsic_w: f32,
+    intrinsic_h: f32,
+    fit: ObjectFit,
+) -> (Rect, Option<Rect>) {
+    let scale_fit = (box_rect.width / intrinsic_w)
+        .min(box_rect.height / intrinsic_h)
+        .max(0.0);
+    let scale_cover = (box_rect.width / intrinsic_w)
+        .max(box_rect.height / intrinsic_h)
+        .max(0.0);
+    let (draw_w, draw_h, clip) = match fit {
+        ObjectFit::Fill => (box_rect.width, box_rect.height, None),
+        ObjectFit::Contain => (
+            intrinsic_w * scale_fit,
+            intrinsic_h * scale_fit,
+            Some(box_rect),
+        ),
+        ObjectFit::Cover => (
+            intrinsic_w * scale_cover,
+            intrinsic_h * scale_cover,
+            Some(box_rect),
+        ),
+        ObjectFit::None => (intrinsic_w, intrinsic_h, Some(box_rect)),
+        ObjectFit::ScaleDown => {
+            let scale = scale_fit.min(1.0);
+            (intrinsic_w * scale, intrinsic_h * scale, Some(box_rect))
+        }
+    };
+    let x = box_rect.x + (box_rect.width - draw_w) * 0.5;
+    let y = box_rect.y + (box_rect.height - draw_h) * 0.5;
+    (Rect::new(x, y, draw_w, draw_h), clip)
+}
+
+fn push_background_image(
+    commands: &mut Vec<DrawCommand>,
+    box_rect: Rect,
+    image: ImageId,
+    img_w: u32,
+    img_h: u32,
+    size: BackgroundSize,
+    repeat: BackgroundRepeat,
+) {
+    if box_rect.width <= 0.0 || box_rect.height <= 0.0 || img_w == 0 || img_h == 0 {
+        return;
+    }
+    let iw = img_w as f32;
+    let ih = img_h as f32;
+    if matches!(size, BackgroundSize::Auto) && repeat == BackgroundRepeat::Repeat {
+        let max_tiles = 256usize;
+        let cols = ((box_rect.width / iw).ceil() as usize).clamp(1, max_tiles);
+        let rows = ((box_rect.height / ih).ceil() as usize).clamp(1, max_tiles);
+        commands.push(DrawCommand::PushClip { rect: box_rect });
+        if cols * rows > max_tiles {
+            commands.push(DrawCommand::Image {
+                rect: box_rect,
+                image: Some(image),
+            });
+        } else {
+            for row in 0..rows {
+                for col in 0..cols {
+                    commands.push(DrawCommand::Image {
+                        rect: Rect::new(
+                            box_rect.x + col as f32 * iw,
+                            box_rect.y + row as f32 * ih,
+                            iw,
+                            ih,
+                        ),
+                        image: Some(image),
+                    });
+                }
+            }
+        }
+        commands.push(DrawCommand::PopClip);
+        return;
+    }
+    let (dest, clip) = match size {
+        BackgroundSize::Auto => (Rect::new(box_rect.x, box_rect.y, iw, ih), Some(box_rect)),
+        BackgroundSize::Cover => {
+            let scale = (box_rect.width / iw).max(box_rect.height / ih);
+            let w = iw * scale;
+            let h = ih * scale;
+            (
+                Rect::new(
+                    box_rect.x + (box_rect.width - w) * 0.5,
+                    box_rect.y + (box_rect.height - h) * 0.5,
+                    w,
+                    h,
+                ),
+                Some(box_rect),
+            )
+        }
+        BackgroundSize::Contain => {
+            let scale = (box_rect.width / iw).min(box_rect.height / ih);
+            let w = iw * scale;
+            let h = ih * scale;
+            (
+                Rect::new(
+                    box_rect.x + (box_rect.width - w) * 0.5,
+                    box_rect.y + (box_rect.height - h) * 0.5,
+                    w,
+                    h,
+                ),
+                Some(box_rect),
+            )
+        }
+    };
+    if matches!(repeat, BackgroundRepeat::NoRepeat) && matches!(size, BackgroundSize::Auto) {
+        commands.push(DrawCommand::Image {
+            rect: dest,
+            image: Some(image),
+        });
+        return;
+    }
+    if let Some(clip) = clip {
+        commands.push(DrawCommand::PushClip { rect: clip });
+    }
+    commands.push(DrawCommand::Image {
+        rect: dest,
+        image: Some(image),
+    });
+    if clip.is_some() {
+        commands.push(DrawCommand::PopClip);
     }
 }
 

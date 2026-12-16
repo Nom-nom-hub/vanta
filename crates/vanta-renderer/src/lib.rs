@@ -11,25 +11,35 @@ pub mod dirty;
 pub mod display_list;
 pub mod font;
 mod font_data;
+pub mod gif;
 pub mod gpu;
 pub mod image;
 pub mod inflate;
+pub mod jpeg;
 pub mod png;
 pub mod png_encode;
 pub mod present;
 pub mod raster;
+pub mod svg;
+pub mod webp;
 pub mod window;
 
 pub use dirty::{DamageTracker, DirtyRegion};
 pub use display_list::{
     BorderColors, DisplayList, DisplayListDiagnostic, DisplayListDiagnosticKind, DrawCommand,
-    ImageTable, build_display_list,
+    ImageId, ImageTable, build_display_list,
 };
-pub use font::{BuiltInFont, GLYPH_HEIGHT, GLYPH_WIDTH};
+pub use font::{BuiltInFont, FontStore, GLYPH_HEIGHT, GLYPH_WIDTH};
+pub use gif::decode_gif;
 pub use gpu::{GpuError, GpuReadback, GpuRenderer};
-pub use image::{Image, ImageError, ImageLimits, ImageStore};
+pub use image::{
+    Image, ImageError, ImageFormat, ImageLimits, ImageStore, decode_image, sniff_image_format,
+};
+pub use jpeg::decode_jpeg;
 pub use png::decode_png;
 pub use png_encode::{PngEncodeError, encode_png_rgba8};
 pub use present::SurfacePresenter;
 pub use raster::{Canvas, PaintStats};
+pub use svg::decode_svg;
+pub use webp::decode_webp;
 pub use window::{WindowConfig, WindowError, run_window};

@@ -1,0 +1,61 @@
+vanta-headless summary
+requested_url: https://en.wikipedia.org/wiki/Rust_(programming_language)
+outcome: ok
+viewport: 1024x768 scale=1
+elapsed_ms: 882.169
+final_url: https://en.wikipedia.org/wiki/Rust_(programming_language)
+http_status: 200
+title: Rust (programming language) - Wikipedia
+dom_node_count: 19459
+dom_arena_slots: 19459
+body_bytes: 1085007
+timing_dns_ms: 5.412
+timing_connect_ms: 10.014
+timing_tls_ms: 7.786
+timing_write_ms: 0.006
+timing_read_ms: 8.385
+timing_request_total_ms: 32.264
+author_stylesheets_fetched: 2
+page_stylesheets_total: 20 (user-agent + inline + fetched)
+images_loaded: 26
+fonts_loaded: 0
+css_diagnostics: 286
+layout_diagnostics: 50
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967386@1:90)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967494@1:198)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967507@1:211)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedPositionSticky, node: Some(NodeId(4294967695@1:399)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294969191@1:1895)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedPositionSticky, node: Some(NodeId(4294969365@1:2069)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294969532@1:2236)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294978534@1:11238)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294985150@1:17854)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294985174@1:17878)) }
+scripts_total: 5
+scripts_executed: 2
+  script[0]: kind=inline executed=false bytes=6263 url=- skip_reason=script threw or failed to parse
+  script[1]: kind=inline executed=true bytes=255 url=- skip_reason=-
+  script[2]: kind=external executed=false bytes=71282 url=https://en.wikipedia.org/w/load.php?lang=en&modules=startup&only=scripts&raw=1&skin=vector-2022 skip_reason=script threw or failed to parse
+  script[3]: kind=inline executed=true bytes=6637 url=- skip_reason=-
+  script[4]: kind=inline executed=false bytes=0 url=- skip_reason=unsupported script type 'application/ld+json'
+page_errors: 2
+  page_error[0]: inline script at https://en.wikipedia.org/wiki/Rust_(programming_language): SyntaxError: unexpected character '\\' (https://en.wikipedia.org/wiki/Rust_(programming_language):1:833)
+  page_error[1]: script at https://en.wikipedia.org/w/load.php?lang=en&modules=startup&only=scripts&raw=1&skin=vector-2022: SyntaxError: unexpected character '\\' (https://en.wikipedia.org/w/load.php?lang=en&modules=startup&only=scripts&raw=1&skin=vector-2022:1:348)
+html_errors: 15 (dropped=0)
+  html_error: ParseError { code: MissingWhitespaceBetweenAttributes, span: ByteSpan { start: 18956, end: 18957 } }
+  html_error: ParseError { code: MissingWhitespaceBetweenAttributes, span: ByteSpan { start: 19257, end: 19258 } }
+  html_error: ParseError { code: MissingWhitespaceBetweenAttributes, span: ByteSpan { start: 19579, end: 19580 } }
+  html_error: ParseError { code: MissingWhitespaceBetweenAttributes, span: ByteSpan { start: 21023, end: 21024 } }
+  html_error: ParseError { code: MissingWhitespaceBetweenAttributes, span: ByteSpan { start: 21418, end: 21419 } }
+  html_error: ParseError { code: MissingWhitespaceBetweenAttributes, span: ByteSpan { start: 21844, end: 21845 } }
+  html_error: ParseError { code: MissingWhitespaceBetweenAttributes, span: ByteSpan { start: 72572, end: 72573 } }
+  html_error: ParseError { code: MissingWhitespaceBetweenAttributes, span: ByteSpan { start: 72779, end: 72780 } }
+  html_error: ParseError { code: MissingWhitespaceBetweenAttributes, span: ByteSpan { start: 74266, end: 74267 } }
+  html_error: ParseError { code: MissingWhitespaceBetweenAttributes, span: ByteSpan { start: 74452, end: 74453 } }
+console_entries: 0
+uncaught_errors: 0
+render: painted=true full=true damage_rects=1 canvas=1024x768
+render_pixels_written: 2396411
+png_path: docs/compat/phase10/wikipedia-rust.png
+png_dimensions: 1024x768
+png_bytes: 3146804

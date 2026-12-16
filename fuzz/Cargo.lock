@@ -1782,10 +1782,18 @@ name = "vanta-dom"
 version = "0.1.0"
 
 [[package]]
+name = "vanta-font"
+version = "0.1.0"
+dependencies = [
+ "vanta-network",
+]
+
+[[package]]
 name = "vanta-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "vanta-font",
  "vanta-network",
  "vanta-renderer",
 ]
@@ -1811,6 +1819,7 @@ name = "vanta-renderer"
 version = "0.1.0"
 dependencies = [
  "vanta-dom",
+ "vanta-font",
  "vanta-layout",
  "vanta-style",
  "wgpu",

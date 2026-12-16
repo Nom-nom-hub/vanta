@@ -95,7 +95,7 @@ Active crates (Phases 1–8):
 Phase 6 added `crates/vanta-js`; Phase 7 added `crates/vanta-network` and
 `crates/vanta-loader`; Phase 8 added `crates/vanta-storage`,
 `crates/vanta-browser`, and `crates/vanta-app`, plus the root `vanta` binary.
-Phase 9 added `crates/vanta-security`. `vanta-testing` remains planned, as do other long-term crates in
+Phase 9 added `crates/vanta-security`; Phase 10 added `crates/vanta-font`. `vanta-testing` remains planned, as do other long-term crates in
 `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`. Do **not** create empty crates or
 placeholder modules. Create a crate only when it contains real, tested code
 and its interfaces are specified.
@@ -126,7 +126,7 @@ present; the browser remains a single process. See
 `docs/specs/09-security-and-real-sites.md` and `docs/SECURITY_REVIEW_PHASE9.md`.
 Only `vanta-renderer` (`wgpu`/`winit`), `vanta-network`
 (`rustls`/`rustls-native-certs`), and `vanta-storage` (`rusqlite =0.44.0`
-bundled SQLite) have third-party dependencies (`Cargo.lock`: 273 entries = 15
+bundled SQLite) have third-party dependencies (`Cargo.lock`: 274 entries = 16
 workspace + 258 registry). `vanta-security` has zero third-party deps. MSRV is
 Rust 1.89.
 
@@ -307,3 +307,20 @@ Reports use short, direct sentences in the user's language. A report states:
 If a test, benchmark, or tool did not run, say so. If a feature is partial, say
 which part works and which part does not. Do not use "done", "fixed", or "works"
 for behavior that was not observed.
+
+
+## Phase 10 operating notes
+
+- Image decoders live in `crates/vanta-renderer/src/{png,jpeg,gif,svg,webp}.rs`
+  and dispatch through `decode_image`; keep them bounded by `ImageLimits` and
+  add fuzz/regression tests for malformed input. WebP pixel decoding is not
+  implemented and must stay an honest `Unsupported` error.
+- Font parsing/rasterization lives in `crates/vanta-font`; the renderer's
+  `FontStore` and browser `PageFontMetrics` bridge it. WOFF2/CFF2 and complex
+  shaping are explicit gaps.
+- Asset fetches must go through `vanta-loader` planning and the existing
+  CSP/CORS/mixed-content checks; do not bypass the loader or add hardcoded
+  assets. External stylesheet `@import`/`@font-face`/background expansion is
+  in `plan_css_dependencies`; inline `<style>` asset fetching is still a gap.
+- Real-site artifacts for Phase 10 are in `docs/compat/phase10/`; keep the
+  report honest about what improved and what did not.

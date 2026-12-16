@@ -2,10 +2,10 @@ use vanta::css::CssErrorKind;
 use vanta::dom::{Document, NodeId};
 use vanta::html::parse_document;
 use vanta::style::{
-    AbsoluteFontSize, BorderStyle, Color, ComputedLengthPercentage, ComputedLengthPercentageAuto,
-    Display, FontFamily, FontStyle, GenericFamily, LengthUnit, MatchContext, MediaContext,
-    MediaType, Origin, StyleTree, TextAlign, compute_styles, default_user_agent_stylesheet,
-    parse_inline_style, parse_stylesheet,
+    AbsoluteFontSize, BackgroundRepeat, BackgroundSize, BorderStyle, Color,
+    ComputedLengthPercentage, ComputedLengthPercentageAuto, Display, FontFamily, FontStyle,
+    GenericFamily, LengthUnit, MatchContext, MediaContext, MediaType, ObjectFit, Origin, StyleTree,
+    TextAlign, compute_styles, default_user_agent_stylesheet, parse_inline_style, parse_stylesheet,
 };
 
 fn parse_document_no_errors(html: &str) -> Document {
@@ -812,7 +812,7 @@ fn should_recover_from_invalid_declarations_and_report_diagnostics() {
             .iter()
             .filter(|kind| **kind == CssErrorKind::UnsupportedAtRule)
             .count(),
-        8
+        6
     );
     assert!(sheet.rules.iter().all(|rule| rule.declarations.iter().all(
         |decl| decl.property.name() != "color"
@@ -952,4 +952,105 @@ fn should_parse_inline_style_standalone_and_bound_diagnostics() {
     let parsed = parse_inline_style(&many);
     assert_eq!(parsed.diagnostics.len(), 256);
     assert!(parsed.dropped_diagnostics > 0);
+}
+
+#[test]
+fn should_parse_import_and_font_face_rules() {
+    let css = r#"
+        @import "base.css";
+        @import url("print.css") print;
+        @font-face {
+            font-family: "Vanta Sans";
+            src: local("Vanta Sans"), url("/fonts/vanta.woff2") format("woff2"), url("/fonts/vanta.ttf") format("truetype");
+            font-weight: bold;
+            font-style: normal;
+        }
+        @font-face { font-family: "Broken"; src: local("Broken"); }
+        body { color: black; }
+    "#;
+    let sheet = parse_stylesheet(css, Origin::Author);
+    assert_eq!(sheet.imports.len(), 2);
+    assert_eq!(sheet.imports[0].href, "base.css");
+    assert_eq!(sheet.imports[0].media, None);
+    assert_eq!(sheet.imports[1].href, "print.css");
+    assert_eq!(sheet.imports[1].media.as_deref(), Some("print"));
+    assert_eq!(sheet.font_faces.len(), 1);
+    let face = &sheet.font_faces[0];
+    assert_eq!(face.family, "Vanta Sans");
+    assert_eq!(face.sources.len(), 2);
+    assert_eq!(face.sources[0].url, "/fonts/vanta.woff2");
+    assert_eq!(face.sources[0].format.as_deref(), Some("woff2"));
+    assert_eq!(face.sources[1].url, "/fonts/vanta.ttf");
+    assert_eq!(face.sources[1].format.as_deref(), Some("truetype"));
+    assert_eq!(face.font_weight.as_deref(), Some("bold"));
+    assert_eq!(face.font_style.as_deref(), Some("normal"));
+    assert!(
+        sheet
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == CssErrorKind::InvalidValue)
+    );
+    assert!(sheet.rules.iter().any(|rule| {
+        rule.declarations
+            .iter()
+            .any(|declaration| declaration.property.name() == "color")
+    }));
+}
+
+#[test]
+fn should_parse_image_and_object_fit_properties() {
+    let document = parse_document_no_errors(
+        "<html><body><img id=\"pic\" src=\"x.png\"><div id=\"bg\"></div></body></html>",
+    );
+    let style = styled(
+        &document,
+        r#"
+        #pic { object-fit: contain; }
+        #bg {
+            background-image: url("images/bg.png");
+            background-size: cover;
+            background-repeat: no-repeat;
+        }
+        "#,
+        "pic",
+    );
+    assert_eq!(style.object_fit, ObjectFit::Contain);
+    assert_eq!(style.background_image, None);
+    assert_eq!(style.background_size, BackgroundSize::Auto);
+    assert_eq!(style.background_repeat, BackgroundRepeat::Repeat);
+
+    let bg = styled(
+        &document,
+        r#"
+        #bg {
+            background-image: url("images/bg.png");
+            background-size: cover;
+            background-repeat: no-repeat;
+        }
+        "#,
+        "bg",
+    );
+    assert_eq!(bg.background_image.as_deref(), Some("images/bg.png"));
+    assert_eq!(bg.background_size, BackgroundSize::Cover);
+    assert_eq!(bg.background_repeat, BackgroundRepeat::NoRepeat);
+    assert_eq!(bg.object_fit, ObjectFit::Fill);
+
+    let initial = styled(&document, "", "bg");
+    assert_eq!(initial.background_image, None);
+    assert_eq!(initial.background_size, BackgroundSize::Auto);
+    assert_eq!(initial.background_repeat, BackgroundRepeat::Repeat);
+    assert_eq!(initial.object_fit, ObjectFit::Fill);
+
+    let invalid = parse_stylesheet(
+        "#bg { background-image: url(); object-fit: stretch; background-size: 10px; }",
+        Origin::Author,
+    );
+    assert_eq!(
+        invalid
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.kind == CssErrorKind::InvalidValue)
+            .count(),
+        3
+    );
 }

@@ -200,6 +200,8 @@ struct LoadFacts {
     body_bytes: Option<usize>,
     stylesheets_fetched: Option<usize>,
     page_stylesheets: Option<usize>,
+    images_loaded: Option<usize>,
+    fonts_loaded: Option<usize>,
     css_diagnostics: usize,
     layout_diagnostics: usize,
     layout_diagnostic_details: Vec<String>,
@@ -235,6 +237,8 @@ impl LoadFacts {
             body_bytes: None,
             stylesheets_fetched: None,
             page_stylesheets: None,
+            images_loaded: None,
+            fonts_loaded: None,
             css_diagnostics: 0,
             layout_diagnostics: 0,
             layout_diagnostic_details: Vec::new(),
@@ -285,6 +289,8 @@ fn collect_page_facts(tab: &vanta::browser::Tab) -> LoadFacts {
     facts.body_bytes = Some(loaded.body_bytes);
     facts.stylesheets_fetched = Some(loaded.stylesheets.len());
     facts.page_stylesheets = Some(page.stylesheets.len());
+    facts.images_loaded = Some(page.images.len());
+    facts.fonts_loaded = Some(page.fonts.len());
     facts.css_diagnostics = loaded
         .stylesheets
         .iter()
@@ -438,6 +444,12 @@ fn summary_text(
         lines.push(format!(
             "page_stylesheets_total: {sheets} (user-agent + inline + fetched)"
         ));
+    }
+    if let Some(images) = facts.images_loaded {
+        lines.push(format!("images_loaded: {images}"));
+    }
+    if let Some(fonts) = facts.fonts_loaded {
+        lines.push(format!("fonts_loaded: {fonts}"));
     }
     if facts.dom_nodes.is_some() {
         lines.push(format!("css_diagnostics: {}", facts.css_diagnostics));

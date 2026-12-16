@@ -83,6 +83,70 @@ impl Image {
     }
 }
 
+/// Detected raster/vector image format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageFormat {
+    /// PNG image.
+    Png,
+    /// JPEG image.
+    Jpeg,
+    /// GIF image.
+    Gif,
+    /// WebP image.
+    WebP,
+    /// SVG image document.
+    Svg,
+}
+
+/// Returns the image format implied by magic bytes, if recognized.
+#[must_use]
+pub fn sniff_image_format(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some(ImageFormat::Png)
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(ImageFormat::Jpeg)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(ImageFormat::Gif)
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(ImageFormat::WebP)
+    } else {
+        let head = &bytes[..bytes.len().min(4096)];
+        let text = String::from_utf8_lossy(head);
+        let trimmed = text.trim_start();
+        if trimmed.starts_with("<svg")
+            || (trimmed.starts_with("<?xml") && text.to_ascii_lowercase().contains("<svg"))
+            || (trimmed.starts_with("<!DOCTYPE svg") || trimmed.starts_with("<!doctype svg"))
+        {
+            Some(ImageFormat::Svg)
+        } else {
+            None
+        }
+    }
+}
+
+/// Decodes an image in any supported format into RGBA8.
+///
+/// This dispatches on magic bytes; SVG is decoded as a standalone image
+/// document. WebP is validated and currently returns a typed `Unsupported`
+/// error when the pixel codec is not implemented.
+///
+/// # Errors
+/// Returns a typed [`ImageError`] for unknown formats, malformed data,
+/// unsupported codecs, or limit violations.
+pub fn decode_image(bytes: &[u8], limits: &ImageLimits) -> Result<Image, ImageError> {
+    if bytes.len() > limits.max_encoded_bytes {
+        return Err(ImageError::InputTooLarge);
+    }
+    match sniff_image_format(bytes) {
+        Some(ImageFormat::Png) => crate::decode_png(bytes, limits),
+        Some(ImageFormat::Jpeg) => crate::decode_jpeg(bytes, limits),
+        Some(ImageFormat::Gif) => crate::decode_gif(bytes, limits),
+        Some(ImageFormat::WebP) => crate::decode_webp(bytes, limits),
+        Some(ImageFormat::Svg) => crate::decode_svg(bytes, limits),
+        None => Err(ImageError::BadSignature),
+    }
+}
+
 /// Image decoding error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageError {
@@ -130,8 +194,8 @@ impl std::fmt::Display for ImageError {
                     String::from_utf8_lossy(kind)
                 )
             }
-            Self::InvalidHeader(what) => write!(f, "invalid PNG header: {what}"),
-            Self::Unsupported(what) => write!(f, "unsupported PNG feature: {what}"),
+            Self::InvalidHeader(what) => write!(f, "invalid image header: {what}"),
+            Self::Unsupported(what) => write!(f, "unsupported image feature: {what}"),
             Self::Inflate(error) => write!(f, "PNG zlib stream error: {error:?}"),
             Self::SizeMismatch => write!(f, "decompressed PNG scanline size mismatch"),
             Self::InvalidDimensions => write!(f, "image dimensions are zero or invalid"),

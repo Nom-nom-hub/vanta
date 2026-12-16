@@ -20,8 +20,9 @@ use vanta_style::Stylesheet;
 
 mod prefetch;
 pub use prefetch::{
-    FetchOutcome, FetchedDocument, FetchedResource, PlannedScript, PreparedDocument, ResourcePlan,
-    SubresourceKind, assemble_page, assemble_page_with_storage, plan_resources, prepare_document,
+    CssImportLink, FetchOutcome, FetchedDocument, FetchedResource, LoadedAsset, LoadedFont,
+    PlannedFont, PlannedScript, PreparedDocument, ResourcePlan, SubresourceKind, assemble_page,
+    assemble_page_with_storage, plan_css_dependencies, plan_resources, prepare_document,
 };
 
 /// Origin-scoped JavaScript Web Storage host installed while assembling a page.
@@ -145,6 +146,13 @@ pub enum PageError {
         /// Typed CORS violation.
         violation: CorsViolation,
     },
+    /// An image or font asset could not be decoded or has no supported source.
+    Asset {
+        /// Asset URL or family description.
+        url: String,
+        /// Error description.
+        message: String,
+    },
     /// Internal loader mismatch.
     Internal {
         /// Error description.
@@ -178,6 +186,7 @@ impl fmt::Display for PageError {
             Self::MixedContent { violation } => write!(f, "{violation}"),
             Self::Csp { violation } => write!(f, "{violation}"),
             Self::Cors { violation } => write!(f, "{violation}"),
+            Self::Asset { url, message } => write!(f, "asset {url}: {message}"),
             Self::Internal { message } => write!(f, "internal loader error: {message}"),
         }
     }
@@ -201,6 +210,12 @@ pub struct LoadedPage {
     pub stylesheets: Vec<LoadedStylesheet>,
     /// Script records in document order.
     pub scripts: Vec<LoadedScript>,
+    /// Decoded image bytes fetched for `<img>` and CSS backgrounds.
+    pub images: Vec<LoadedAsset>,
+    /// Font bytes fetched for `@font-face` rules.
+    pub fonts: Vec<LoadedFont>,
+    /// Font bytes fetched by `<link rel="preload" as="font">`.
+    pub preloaded_fonts: Vec<LoadedAsset>,
     /// All subresource and script errors collected during loading.
     pub errors: Vec<PageError>,
     /// HTML parser diagnostics.
@@ -221,6 +236,8 @@ impl std::fmt::Debug for LoadedPage {
             .field("body_bytes", &self.body_bytes)
             .field("stylesheets", &self.stylesheets.len())
             .field("scripts", &self.scripts.len())
+            .field("images", &self.images.len())
+            .field("fonts", &self.fonts.len())
             .field("errors", &self.errors.len())
             .finish_non_exhaustive()
     }
@@ -396,24 +413,39 @@ impl PageLoader {
                     }
                 }
             }
+            let binary = matches!(fetch.kind, SubresourceKind::Image | SubresourceKind::Font);
             let outcome = match self.client.request(request) {
                 Ok(response) => {
                     if (200..300).contains(&response.status) {
-                        match response.text() {
-                            Ok(text) => {
-                                let source_bytes = text.len();
-                                FetchOutcome::Ok(FetchedResource {
-                                    final_url: response.final_url,
-                                    status: response.status,
-                                    text,
-                                    source_bytes,
-                                    headers: response.headers.clone(),
-                                })
+                        if binary {
+                            let source_bytes = response.body.len();
+                            FetchOutcome::Ok(FetchedResource {
+                                final_url: response.final_url,
+                                status: response.status,
+                                text: String::new(),
+                                source_bytes,
+                                bytes: response.body,
+                                headers: response.headers.clone(),
+                            })
+                        } else {
+                            match response.text() {
+                                Ok(text) => {
+                                    let source_bytes = text.len();
+                                    let bytes = text.as_bytes().to_vec();
+                                    FetchOutcome::Ok(FetchedResource {
+                                        final_url: response.final_url,
+                                        status: response.status,
+                                        text,
+                                        source_bytes,
+                                        bytes,
+                                        headers: response.headers.clone(),
+                                    })
+                                }
+                                Err(error) => FetchOutcome::Decode {
+                                    url: response.final_url,
+                                    error,
+                                },
                             }
-                            Err(error) => FetchOutcome::Decode {
-                                url: response.final_url,
-                                error,
-                            },
                         }
                     } else {
                         FetchOutcome::HttpStatus {
@@ -440,8 +472,22 @@ impl PageLoader {
     /// `LoadedPage::errors` or the runtime's uncaught error list.
     pub fn load_url(&mut self, url: Url) -> Result<LoadedPage, vanta_network::NetworkError> {
         let fetched = self.fetch_document(url)?;
-        let prepared = prepare_document(fetched, &self.options);
-        let outcomes = self.fetch_resources(&prepared.plan);
+        let mut prepared = prepare_document(fetched, &self.options);
+        let mut outcomes: Vec<FetchOutcome> = Vec::new();
+        loop {
+            if prepared.plan.fetches.len() > outcomes.len() {
+                let subplan = ResourcePlan {
+                    fetches: prepared.plan.fetches[outcomes.len()..].to_vec(),
+                    document_url: prepared.plan.document_url.clone(),
+                    ..ResourcePlan::default()
+                };
+                outcomes.extend(self.fetch_resources(&subplan));
+            }
+            plan_css_dependencies(&mut prepared, &outcomes, &self.options);
+            if prepared.plan.fetches.len() <= outcomes.len() {
+                break;
+            }
+        }
         Ok(assemble_page(
             prepared,
             outcomes,

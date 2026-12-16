@@ -423,3 +423,42 @@ All seven PNG files were 1024×768 and reported 3,146,804 bytes by
 `wc -c`. This measures reachability and crash-free headless rendering of real
 pages under the TLS-verifying stack; it is not a compatibility score. No new
 benchmark claims are made for the Phase 9 policy layer.
+
+
+## Phase 10 asset benchmarks (2026-12-16)
+
+Command: `cargo bench --bench phase10` (release profile, same build VM,
+2 logical CPUs). Each figure is the median of 15 samples; decode figures are
+microseconds per image, paint figures are milliseconds per 512×512 frame.
+Fixtures are in `tests/fixtures/` (PNG 4×4, JPEG 1×1, GIF 1×1, SVG 16×16,
+tiny TTF).
+
+| Workload | Median |
+| --- | ---: |
+| Decode PNG 4×4 | **3.14 µs/image** |
+| Decode baseline JPEG 1×1 | **0.91 µs/image** |
+| Decode GIF 1×1 | **0.25 µs/image** |
+| Decode SVG 16×16 | **5.79 µs/image** |
+| Paint decoded 64×64 image scaled to 256×256 on 512×512 | **0.2536 ms/frame** |
+| Paint built-in text (225 chars) on 512×512 | **0.1956 ms/frame** |
+| Paint web-font text (64 glyphs) on 512×512 | **0.4677 ms/frame** |
+
+These are small-fixture microbenchmarks; they do not measure large-photo
+decode, complex SVG, shaping, or real-page paint. No before/after speedup
+claim is made for Phase 10.
+
+## Phase 10 real-site headless observations (2026-12-16)
+
+Release `vanta-headless`, 1024×768 CPU rasterizer, TLS verification on. Full
+table and caveats are in `docs/COMPATIBILITY_PHASE10.md`; Phase 9 numbers are
+from `docs/COMPATIBILITY_PHASE9.md` and are not a controlled comparison.
+
+| Site | Phase 9 ms | Phase 10 ms | Images | Fonts | Errors (9 → 10) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| example.com | 675.132 | 74.435 | 0 | 0 | 1 → 1 |
+| Wikipedia Rust article | 9,560.717 | 882.169 | 26 | 0 | 2 → 2 |
+| rust-lang.org | 733.400 | 2,362.484 | 9 | 45 | 3 → 3 |
+| MDN home | 592.365 | 153.448 | 1 | 0 | 1 → 14 |
+| Hacker News | 1,182.593 | 3,825.635 | 2 | 0 | 1 → 1 |
+| BBC News | 3,785.669 | 2,825.957 | 1 | 0 | 48 → 71 |
+| GNU free-sw | 662.673 | 275.433 | 5 | 0 | 0 → 0 |

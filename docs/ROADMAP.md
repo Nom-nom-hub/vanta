@@ -25,6 +25,7 @@ VANTA is an independent browser engine written from scratch in Rust. It does not
 | 7 | Networking | Complete for the documented scope | `vanta-network`: first-party URL subset, HTTP/1.1 client, redirects, in-memory cookies/cache, gzip/deflate, keep-alive, limits/timeouts, typed errors; rustls TLS 1.2/1.3 with mandatory verification and OS/explicit trust roots; `vanta-loader` for document/stylesheet/script loading and page-load script execution. HTTP/2/3, streaming, same-origin/CORS/CSP, persistence, and conformance/fuzzing are explicit gaps in `docs/KNOWN_GAPS.md`. |
 | 8 | Browser | Complete for the documented Phase 8 scope; window/GPU runtime unverified on the build VM | `vanta-storage` (SQLite history + session tabs only), `vanta-browser` (tabs, address bar, navigation, back/forward/reload, loading indicator, plain error pages, unified host events, headless CPU paint), `vanta-app` + `vanta` binary (winit event loop/input, `SurfacePresenter`). Window compiled/linted but not run (no display/adapter); no bookmarks, downloads, private profiles, settings/history UI, or diagnostics panels. See `docs/specs/08-browser-shell.md` and `docs/KNOWN_GAPS.md`. |
 | 9 | Security and compatibility | Implemented for the documented scope; isolation/sandbox not delivered | `vanta-security` (CSP subset, CORS/same-origin, mixed content, secure contexts), SameSite/PSL cookies, cache privacy, request/URL/framing hardening, JS step budget, layout depth limit, origin Web Storage (SQLite v2), dependency audit/deny and fuzz targets, headless real-page run and compatibility report. No sandbox/site-isolated processes, permissions UI, or JS Fetch/XHR; window/GPU unverified. See `docs/specs/09-security-and-real-sites.md`, ADR-0037–0040, `docs/SECURITY_REVIEW_PHASE9.md`. |
+| 10 | Images and fonts | Complete for the documented scope | First-party baseline JPEG, GIF first-frame, SVG-for-`<img>`, WebP container validation with honest rejection; `<img>` intrinsic/width/height/alt/object-fit and background-image layout/paint; new `vanta-font` TTF/OTF/WOFF parser/rasterizer with built-in fallback; external CSS `@import`/`@font-face`/background fetching through loader/CSP/CORS/mixed-content; fuzz targets, benchmarks, and seven-site headless run with PNGs in `docs/compat/phase10/`. Gaps: WebP pixels, WOFF2/CFF2, complex shaping, inline-`<style>` asset fetching. See `docs/specs/10-assets.md`, ADR-0041/0042, `docs/COMPATIBILITY_PHASE10.md`. |
 
 ## Dependency graph
 
@@ -55,6 +56,9 @@ Phase 8 (Browser shell: needs rendering, JS, networking, storage)
                |
                v
 Phase 9 (Isolation hardening, CSP, permissions, conformance, malicious content)
+               |
+               v
+Phase 10 (Images, fonts, @import, asset loading; follow-on round)
 ```
 
 Parallel tracks and hard edges:

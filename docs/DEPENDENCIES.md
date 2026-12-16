@@ -212,3 +212,17 @@ The following ADRs are required before the related dependency may land:
 - Phase 8: SQLite binding strategy (bundled vs system), storage schema/migration approach, settings storage format — decided in ADR-0036 (amended in Phase 9 for the `rusqlite 0.44.0` security upgrade; schema v2 adds origin Web Storage). Phase 9 decisions are in ADR-0037 through ADR-0040.
 
 Until those ADRs are accepted, none of these crates is an approved dependency.
+
+
+### Phase 10 dependency record (2026-12-16)
+
+- **No new third-party dependency was added.** `vanta-font` is a new
+  first-party workspace crate with zero third-party dependencies; it depends
+  on `vanta-network` for `zlib_decompress` (WOFF table decompression).
+- `Cargo.lock` has **274 package entries**: 16 workspace crates and 258
+  registry crates (unchanged registry count from Phase 9).
+- Image decoders (JPEG/GIF/SVG/WebP validation) and the font engine are
+  in-house; no image or font crate was adopted. Decisions are recorded in
+  ADR-0041 and ADR-0042.
+- Fuzzing still uses the separate `fuzz/` crate (`libfuzzer-sys`), not a
+  runtime dependency.

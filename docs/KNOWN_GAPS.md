@@ -505,3 +505,33 @@ startup, memory-per-tab, or binary-size measurement was taken.
   subset failures, missing resources, and CSP blocks remain (see
   `docs/COMPATIBILITY_PHASE9.md`). No interactive browser-window session,
   GPU path, or modern-site compatibility claim was verified.
+
+
+## Phase 10 image and font gaps
+
+- **Image decoding:** JPEG supports baseline SOF0/SOF1 only (progressive,
+  arithmetic, lossless, 12-bit, and non-interleaved multi-scan are rejected);
+  GIF decodes the first frame only (animation ignored); WebP validates the
+  RIFF container and VP8/VP8L headers but does **not** decode pixels (returns
+  `ImageError::Unsupported`); SVG supports a small shape/path subset without
+  `<text>`, gradients, CSS, filters, external resources, or DTD/entities.
+- **Image layout/paint:** `<img>` intrinsic sizing uses decoded pixel
+  dimensions; HTML `width`/`height` attributes map to CSS pixels; CSS
+  `min/max-width`, `aspect-ratio`, `srcset`/`picture`, lazy loading, and
+  image-rendering hints are not implemented. `object-fit` basics and
+  background tiling are implemented; `background-position`, gradients, and
+  multiple backgrounds are not.
+- **Fonts:** TTF/OTF (`glyf` and common CFF Type 2) and WOFF 1.0 are parsed;
+  WOFF2 and CFF2 are rejected honestly. There is no complex shaping
+  (Arabic/Indic/ligatures/bidi), variable fonts, font fallback chains beyond
+  the built-in bitmap font, or system font discovery. `@font-face` inside
+  inline `<style>` is not fetched by the loader; only external stylesheets
+  are expanded for `@import`/`@font-face`/background URLs. `local()` sources
+  are ignored.
+- **Loading/security:** image/font fetches use the existing loader, cache,
+  CORS, mixed-content, CSP, and subresource limit checks. `@import` media
+  conditions are parsed but not evaluated; imported stylesheet cycles are
+  bounded by a visited set/depth limit. `data:` URLs are not fetched.
+- **Real-site evidence:** the Phase 10 seven-site run loaded images on six
+  sites and web fonts on rust-lang; BBC's WebP images and MDN/BBC WOFF2 fonts
+  remain placeholders/fallback. See `docs/COMPATIBILITY_PHASE10.md`.

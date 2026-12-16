@@ -10,12 +10,13 @@ use vanta_dom::{Document, NodeId};
 use crate::media::MediaContext;
 use crate::stylesheet::{Origin, StyleDeclaration, Stylesheet, parse_inline_style};
 use crate::values::{
-    AlignContent, AlignItems, AlignSelf, BorderStyle, BoxSizing, Color, ComputedLengthPercentage,
-    ComputedLengthPercentageAuto, CssWideKeyword, Display, FlexDirection, FlexWrap, FontFamily,
-    FontStyle, GenericFamily, INITIAL_FONT_SIZE, JustifyContent, LineHeight, LonghandProperty,
-    Overflow, Position, Sides, SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize,
-    SpecifiedFontWeight, SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto, SpecifiedValue,
-    TextAlign, WhiteSpace,
+    AlignContent, AlignItems, AlignSelf, BackgroundRepeat, BackgroundSize, BorderStyle, BoxSizing,
+    Color, ComputedLengthPercentage, ComputedLengthPercentageAuto, CssWideKeyword, Display,
+    FlexDirection, FlexWrap, FontFamily, FontStyle, GenericFamily, INITIAL_FONT_SIZE,
+    JustifyContent, LineHeight, LonghandProperty, ObjectFit, Overflow, Position, Sides,
+    SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize, SpecifiedFontWeight,
+    SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto, SpecifiedValue, TextAlign,
+    WhiteSpace,
 };
 
 /// Computed border side.
@@ -36,6 +37,14 @@ pub struct ComputedStyle {
     pub color: Color,
     /// Computed `background-color`.
     pub background_color: Color,
+    /// Computed `background-image` URL, or `None` for no image.
+    pub background_image: Option<String>,
+    /// Computed `background-size`.
+    pub background_size: BackgroundSize,
+    /// Computed `background-repeat`.
+    pub background_repeat: BackgroundRepeat,
+    /// Computed `object-fit` for replaced elements.
+    pub object_fit: ObjectFit,
     /// Computed `font-family`.
     pub font_family: Vec<FontFamily>,
     /// Computed `font-size` in CSS pixels.
@@ -110,6 +119,10 @@ impl ComputedStyle {
         Self {
             color: Color::rgba(0, 0, 0, 1.0),
             background_color: Color::rgba(0, 0, 0, 0.0),
+            background_image: None,
+            background_size: BackgroundSize::Auto,
+            background_repeat: BackgroundRepeat::Repeat,
+            object_fit: ObjectFit::Fill,
             font_family: vec![FontFamily::Generic(GenericFamily::Serif)],
             font_size: INITIAL_FONT_SIZE,
             font_weight: 400.0,
@@ -387,7 +400,7 @@ pub fn compute_styles(
 }
 
 fn consider(
-    winners: &mut [Option<CascadeWinner>; 53],
+    winners: &mut [Option<CascadeWinner>; 57],
     property: LonghandProperty,
     value: &SpecifiedValue,
     key: CascadeKey,
@@ -402,7 +415,7 @@ fn consider(
 }
 
 fn win(
-    winners: &[Option<CascadeWinner>; 53],
+    winners: &[Option<CascadeWinner>; 57],
     property: LonghandProperty,
 ) -> Option<&SpecifiedValue> {
     winners[property.index()]
@@ -421,7 +434,7 @@ fn compute_element_style(
     context: &MatchContext,
     root_font_size: f32,
 ) -> Result<ComputedStyle, StyleError> {
-    let mut winners: [Option<CascadeWinner>; 53] = std::array::from_fn(|_| None);
+    let mut winners: [Option<CascadeWinner>; 57] = std::array::from_fn(|_| None);
     let mut order = 0u64;
     for stylesheet in stylesheets {
         for rule in &stylesheet.rules {
@@ -501,6 +514,44 @@ fn compute_element_style(
         Color::rgba(0, 0, 0, 0.0),
     );
     let background_color = resolve_actual_color(background_color, color);
+    let background_image = resolve_background_image(
+        LonghandProperty::BackgroundImage,
+        win(&winners, LonghandProperty::BackgroundImage),
+        parent,
+    );
+    let background_size = resolve_discrete(
+        LonghandProperty::BackgroundSize,
+        win(&winners, LonghandProperty::BackgroundSize),
+        parent,
+        BackgroundSize::Auto,
+        |style| style.background_size,
+        |value| match value {
+            SpecifiedValue::BackgroundSize(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let background_repeat = resolve_discrete(
+        LonghandProperty::BackgroundRepeat,
+        win(&winners, LonghandProperty::BackgroundRepeat),
+        parent,
+        BackgroundRepeat::Repeat,
+        |style| style.background_repeat,
+        |value| match value {
+            SpecifiedValue::BackgroundRepeat(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let object_fit = resolve_discrete(
+        LonghandProperty::ObjectFit,
+        win(&winners, LonghandProperty::ObjectFit),
+        parent,
+        ObjectFit::Fill,
+        |style| style.object_fit,
+        |value| match value {
+            SpecifiedValue::ObjectFit(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
     let font_family = resolve_font_family(win(&winners, LonghandProperty::FontFamily), parent);
     let font_weight = resolve_font_weight(win(&winners, LonghandProperty::FontWeight), parent);
     let font_style = resolve_font_style(win(&winners, LonghandProperty::FontStyle), parent);
@@ -901,6 +952,10 @@ fn compute_element_style(
     Ok(ComputedStyle {
         color,
         background_color,
+        background_image,
+        background_size,
+        background_repeat,
+        object_fit,
         font_family,
         font_size: own_font_size,
         font_weight,
@@ -1328,6 +1383,23 @@ fn resolve_border_width(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn resolve_background_image(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+) -> Option<String> {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.and_then(|style| style.background_image.clone()),
+            KeywordResolution::Initial => None,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::BackgroundImage(image)) => image.clone(),
+        _ => None,
+    }
+}
+
 fn resolve_discrete<T: Copy>(
     property: LonghandProperty,
     specified: Option<&SpecifiedValue>,

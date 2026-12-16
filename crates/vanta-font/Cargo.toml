@@ -1,0 +1,13 @@
+[package]
+name = "vanta-font"
+description = "VANTA first-party font parsing, metrics, and glyph rasterization (TTF/OTF/WOFF)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+vanta-network = { path = "../vanta-network" }

@@ -458,6 +458,41 @@ pub enum Display {
     Grid,
 }
 
+/// CSS `object-fit` behavior for replaced elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObjectFit {
+    /// Stretch to fill the box.
+    Fill,
+    /// Fit the whole image inside the box.
+    Contain,
+    /// Cover the box and crop overflow.
+    Cover,
+    /// Draw at intrinsic size.
+    None,
+    /// Like `none`, but shrink when larger than the box.
+    ScaleDown,
+}
+
+/// CSS `background-size` keyword values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BackgroundSize {
+    /// Draw at the image's intrinsic size.
+    Auto,
+    /// Scale to cover the background positioning area.
+    Cover,
+    /// Scale to fit inside the background positioning area.
+    Contain,
+}
+
+/// CSS `background-repeat` subset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BackgroundRepeat {
+    /// Repeat the image on both axes.
+    Repeat,
+    /// Draw the image once.
+    NoRepeat,
+}
+
 /// Computed border line style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BorderStyle {
@@ -598,6 +633,14 @@ pub enum LonghandProperty {
     Color,
     /// `background-color`.
     BackgroundColor,
+    /// `background-image`.
+    BackgroundImage,
+    /// `background-size`.
+    BackgroundSize,
+    /// `background-repeat`.
+    BackgroundRepeat,
+    /// `object-fit`.
+    ObjectFit,
     /// `font-family`.
     FontFamily,
     /// `font-size`.
@@ -704,9 +747,13 @@ pub enum LonghandProperty {
 
 impl LonghandProperty {
     /// All longhands in canonical declaration order.
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 57] = [
         Self::Color,
         Self::BackgroundColor,
+        Self::BackgroundImage,
+        Self::BackgroundSize,
+        Self::BackgroundRepeat,
+        Self::ObjectFit,
         Self::FontFamily,
         Self::FontSize,
         Self::FontWeight,
@@ -766,6 +813,10 @@ impl LonghandProperty {
         match self {
             Self::Color => "color",
             Self::BackgroundColor => "background-color",
+            Self::BackgroundImage => "background-image",
+            Self::BackgroundSize => "background-size",
+            Self::BackgroundRepeat => "background-repeat",
+            Self::ObjectFit => "object-fit",
             Self::FontFamily => "font-family",
             Self::FontSize => "font-size",
             Self::FontWeight => "font-weight",
@@ -861,6 +912,14 @@ pub enum SpecifiedValue {
     Wide(CssWideKeyword),
     /// Color value for `color`, `background-color`, or border colors.
     Color(SpecifiedColor),
+    /// `background-image` URL, or `None` for `none`.
+    BackgroundImage(Option<String>),
+    /// `background-size`.
+    BackgroundSize(BackgroundSize),
+    /// `background-repeat`.
+    BackgroundRepeat(BackgroundRepeat),
+    /// `object-fit`.
+    ObjectFit(ObjectFit),
     /// Font family list.
     FontFamily(Vec<FontFamily>),
     /// Font size.
@@ -2025,6 +2084,74 @@ fn wide_for_properties(
         .collect()
 }
 
+fn parse_url_component(component: &ComponentValue) -> Option<String> {
+    match component {
+        ComponentValue::Token(TokenKind::Url(value)) => {
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        ComponentValue::Function { name, values } if name.eq_ignore_ascii_case("url") => {
+            let components = non_whitespace(trim_whitespace(values));
+            if components.len() != 1 {
+                return None;
+            }
+            match components[0] {
+                ComponentValue::Token(TokenKind::String(value)) => {
+                    let trimmed = value.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                }
+                ComponentValue::Token(TokenKind::Url(value)) => {
+                    let trimmed = value.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_background_image(values: &[ComponentValue]) -> Option<Option<String>> {
+    let trimmed = trim_whitespace(values);
+    if let [ComponentValue::Token(TokenKind::Ident(name))] = trimmed
+        && name.eq_ignore_ascii_case("none")
+    {
+        return Some(None);
+    }
+    if let [component] = trimmed {
+        return parse_url_component(component).map(Some);
+    }
+    None
+}
+
+fn parse_enum_object_fit(name: &str) -> Option<ObjectFit> {
+    match name {
+        "fill" => Some(ObjectFit::Fill),
+        "contain" => Some(ObjectFit::Contain),
+        "cover" => Some(ObjectFit::Cover),
+        "none" => Some(ObjectFit::None),
+        "scale-down" => Some(ObjectFit::ScaleDown),
+        _ => None,
+    }
+}
+
+fn parse_enum_background_size(name: &str) -> Option<BackgroundSize> {
+    match name {
+        "auto" => Some(BackgroundSize::Auto),
+        "cover" => Some(BackgroundSize::Cover),
+        "contain" => Some(BackgroundSize::Contain),
+        _ => None,
+    }
+}
+
+fn parse_enum_background_repeat(name: &str) -> Option<BackgroundRepeat> {
+    match name {
+        "repeat" | "repeat-x" | "repeat-y" => Some(BackgroundRepeat::Repeat),
+        "no-repeat" => Some(BackgroundRepeat::NoRepeat),
+        _ => None,
+    }
+}
+
 /// Parses one declaration property name and value into one or more longhand
 /// values. Shorthands expand here; `!important` is handled by the caller.
 pub fn parse_property_value(
@@ -2052,6 +2179,23 @@ pub fn parse_property_value(
         "background-color" => single(
             LonghandProperty::BackgroundColor,
             parse_color_value(value).map(SpecifiedValue::Color),
+        ),
+        "background-image" => single(
+            LonghandProperty::BackgroundImage,
+            parse_background_image(value).map(SpecifiedValue::BackgroundImage),
+        ),
+        "background-size" => single(
+            LonghandProperty::BackgroundSize,
+            parse_ident_enum(value, parse_enum_background_size).map(SpecifiedValue::BackgroundSize),
+        ),
+        "background-repeat" => single(
+            LonghandProperty::BackgroundRepeat,
+            parse_ident_enum(value, parse_enum_background_repeat)
+                .map(SpecifiedValue::BackgroundRepeat),
+        ),
+        "object-fit" => single(
+            LonghandProperty::ObjectFit,
+            parse_ident_enum(value, parse_enum_object_fit).map(SpecifiedValue::ObjectFit),
         ),
         "font-family" => single(
             LonghandProperty::FontFamily,

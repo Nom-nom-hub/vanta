@@ -89,3 +89,47 @@ conformance measure.
 - No crash was found in these runs. Absence of a crash in a short run is not
   evidence that the decoders are safe against all inputs. Fuzzing is not yet
   wired into CI, and no corpus regression job exists.
+
+
+## Phase 10 decoder and font fuzz runs (2026-12-16)
+
+Five new targets were added to the separate `fuzz/` crate:
+`jpeg_decoder`, `gif_decoder`, `svg_decoder`, `webp_decoder`, and
+`font_parser`. Each uses bounded limits (512×512 / 262,144 pixels / 64 KiB
+encoded input for images; 64 KiB input, 1,024 glyphs, 4,096 points, 512 px
+raster dimension for fonts). Seeds are in `fuzz/corpus/<target>/`.
+
+Build (single-threaded because the VM has 3.9 GiB RAM and `vanta-renderer`
+pulls in wgpu/winit):
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+cd fuzz
+CARGO_BUILD_JOBS=1 cargo +nightly fuzz build
+```
+
+Run command per target:
+
+```sh
+cargo +nightly fuzz run <target> -- -max_total_time=10 -rss_limit_mb=1024 -max_len=8192
+```
+
+| Target | Runs | Coverage (`cov`) | Features (`ft`) | Exec/s | Peak RSS | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `jpeg_decoder` | 718,241 | 602 | 1,720 | 65,294 | 516 MiB | DONE, exit 0, no artifacts |
+| `gif_decoder` | 1,318,450 | 320 | 771 | 119,859 | 320 MiB | DONE, exit 0, no artifacts |
+| `svg_decoder` (after fix) | 105,188 | 1,087 | 2,898 | 9,562 | 382 MiB | DONE, exit 0, no artifacts |
+| `webp_decoder` | 2,580,493 | 123 | 174 | 234,590 | 426 MiB | DONE, exit 0, no artifacts |
+| `font_parser` | 377,370 | 1,053 | 2,353 | 34,306 | 413 MiB | DONE, exit 0, no artifacts |
+
+**Crash found and fixed:** the first `svg_decoder` run found a panic on a
+`viewBox` attribute with fewer than four numbers: `.then_some((values[0], ...))`
+eagerly indexed the vector even when the length check was false. The decoder
+was fixed to use an explicit `if` and a regression test
+(`should_reject_nul_byte_in_attribute_without_crashing`) was added; the rerun
+above completed with no artifacts. The crash artifact was removed after the
+fix.
+
+These are short smoke runs, not proof of safety. The targets call decoders
+directly, not through the full loader/browser path; WebP fuzzing covers
+container validation only because pixel decoding is not implemented.

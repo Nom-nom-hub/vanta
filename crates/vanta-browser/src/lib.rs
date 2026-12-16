@@ -21,11 +21,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vanta_layout::Rect;
 use vanta_layout::Size;
 use vanta_loader::{
-    FetchOutcome, LoadedPage, PageLoadOptions, PreparedDocument, WebStorageSetup,
-    assemble_page_with_storage, prepare_document,
+    FetchOutcome, LoadedPage, PageLoadOptions, PreparedDocument, ResourcePlan, WebStorageSetup,
+    assemble_page_with_storage, plan_css_dependencies, prepare_document,
 };
 use vanta_network::{CookieContext, Url};
-use vanta_renderer::{Canvas, DamageTracker, DisplayList, ImageStore, PaintStats};
+use vanta_renderer::{Canvas, DamageTracker, DisplayList, FontStore, ImageStore, PaintStats};
 use vanta_security::cors::format_origin;
 use vanta_storage::{HistoryEntry, ProfileDb, SessionSnapshot, SessionTab, StorageError};
 use vanta_style::Color;
@@ -331,6 +331,7 @@ struct PendingNavigation {
     tab_id: u64,
     url: String,
     prepared: Option<vanta_loader::PreparedDocument>,
+    outcomes: Vec<FetchOutcome>,
 }
 
 /// One browser session with tabs, chrome state, worker, and profile.
@@ -352,6 +353,7 @@ pub struct BrowserSession {
     next_job: u64,
     page_options: PageLoadOptions,
     images: ImageStore,
+    fonts: FontStore,
     frame: DisplayList,
     frame_dirty: bool,
     damage: DamageTracker,
@@ -442,6 +444,7 @@ impl BrowserSession {
             next_job: 0,
             page_options: PageLoadOptions::default(),
             images: ImageStore::new(),
+            fonts: FontStore::new(),
             frame,
             frame_dirty: true,
             damage: DamageTracker::new(),
@@ -572,11 +575,22 @@ impl BrowserSession {
         self.canvas.as_ref()
     }
 
-    /// Image store used by the renderer (currently empty; images are not
-    /// fetched by the browser shell).
+    /// Image store used by the active page renderer.
     #[must_use]
     pub fn images(&self) -> &ImageStore {
-        &self.images
+        self.tabs
+            .get(self.active)
+            .and_then(|tab| tab.page.as_ref())
+            .map_or(&self.images, |page| &page.images)
+    }
+
+    /// Font store used by the active page renderer.
+    #[must_use]
+    pub fn fonts(&self) -> &FontStore {
+        self.tabs
+            .get(self.active)
+            .and_then(|tab| tab.page.as_ref())
+            .map_or(&self.fonts, |page| &page.fonts)
     }
 
     /// True when unsent damage requires a redraw.
@@ -609,7 +623,12 @@ impl BrowserSession {
         self.prepare_frame();
         let region = self.damage.take();
         let count = region.rects().len();
-        Some((&self.frame, &self.images, count))
+        let images = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.page.as_ref())
+            .map_or(&self.images, |page| &page.images);
+        Some((&self.frame, images, count))
     }
 
     fn prepare_frame(&mut self) {
@@ -710,16 +729,29 @@ impl BrowserSession {
                 && rect.bottom() >= viewport.bottom()
         });
         let stats = {
+            let (images, fonts) = self
+                .tabs
+                .get(self.active)
+                .and_then(|tab| tab.page.as_ref())
+                .map_or((&self.images, &self.fonts), |page| {
+                    (&page.images, &page.fonts)
+                });
             let Some(canvas) = self.canvas.as_mut() else {
                 return Err(BrowserError::Canvas("canvas missing".to_string()));
             };
             if full {
                 canvas
-                    .paint_scaled(&self.frame, &self.images, scale)
+                    .paint_scaled_with_fonts(&self.frame, images, fonts, scale)
                     .map_err(|error| BrowserError::Canvas(error.to_string()))?
             } else {
                 canvas
-                    .paint_dirty_scaled(&self.frame, &self.images, region.rects(), scale)
+                    .paint_dirty_scaled_with_fonts(
+                        &self.frame,
+                        images,
+                        fonts,
+                        region.rects(),
+                        scale,
+                    )
                     .map_err(|error| BrowserError::Canvas(error.to_string()))?
             }
         };
@@ -831,13 +863,13 @@ impl BrowserSession {
                 }
             }
             WorkerEvent::ResourcesFetched { job_id, outcomes } => {
-                let Some(pending) = self.pending.remove(&job_id) else {
+                let Some(mut pending) = self.pending.remove(&job_id) else {
                     return false;
                 };
                 if !self.tab_has_loading_job(pending.tab_id, job_id) {
                     return false;
                 }
-                let Some(prepared) = pending.prepared else {
+                let Some(mut prepared) = pending.prepared.take() else {
                     self.set_tab_error(
                         pending.tab_id,
                         LoadError::Internal {
@@ -847,7 +879,32 @@ impl BrowserSession {
                     );
                     return true;
                 };
-                let loaded = self.assemble_with_storage(prepared, outcomes);
+                pending.outcomes.extend(outcomes);
+                plan_css_dependencies(&mut prepared, &pending.outcomes, &self.page_options);
+                if prepared.plan.fetches.len() > pending.outcomes.len() {
+                    let subplan = ResourcePlan {
+                        fetches: prepared.plan.fetches[pending.outcomes.len()..].to_vec(),
+                        document_url: prepared.plan.document_url.clone(),
+                        ..ResourcePlan::default()
+                    };
+                    pending.prepared = Some(prepared);
+                    let sent = self
+                        .worker
+                        .as_ref()
+                        .is_some_and(|worker| worker.fetch_resources(job_id, subplan).is_ok());
+                    if sent {
+                        self.pending.insert(job_id, pending);
+                        return true;
+                    }
+                    self.set_tab_error(
+                        pending.tab_id,
+                        LoadError::Internal {
+                            message: "navigation worker stopped before asset fetch".to_string(),
+                        },
+                    );
+                    return true;
+                }
+                let loaded = self.assemble_with_storage(prepared, pending.outcomes);
                 self.install_loaded(pending.tab_id, loaded);
                 true
             }
@@ -1196,6 +1253,7 @@ impl BrowserSession {
                 tab_id,
                 url: url_string,
                 prepared: None,
+                outcomes: Vec::new(),
             },
         );
         let send_result = match &self.worker {

@@ -6,11 +6,11 @@
 //! same command execution path.
 
 use vanta_layout::{Edges, Rect};
-use vanta_style::Color;
+use vanta_style::{Color, FontFamily};
 
 use crate::dirty::DirtyRegion;
 use crate::display_list::{DisplayList, DrawCommand, ImageId};
-use crate::font::BuiltInFont;
+use crate::font::{BuiltInFont, FontStore};
 use crate::image::ImageStore;
 
 /// Canvas allocation or scale error.
@@ -155,7 +155,18 @@ impl Canvas {
 
     /// Paints the full display list at scale 1.0 (CSS pixel == device pixel).
     pub fn paint(&mut self, list: &DisplayList, images: &ImageStore) -> PaintStats {
-        self.paint_internal(list, images, 1.0, None)
+        let fonts = FontStore::default();
+        self.paint_internal(list, images, &fonts, 1.0, None)
+    }
+
+    /// Paints the full display list at scale 1.0 using loaded web fonts.
+    pub fn paint_with_fonts(
+        &mut self,
+        list: &DisplayList,
+        images: &ImageStore,
+        fonts: &FontStore,
+    ) -> PaintStats {
+        self.paint_internal(list, images, fonts, 1.0, None)
     }
 
     /// Paints the full display list at a device-pixel scale.
@@ -165,8 +176,20 @@ impl Canvas {
         images: &ImageStore,
         scale: f32,
     ) -> Result<PaintStats, CanvasError> {
+        let fonts = FontStore::default();
+        self.paint_scaled_with_fonts(list, images, &fonts, scale)
+    }
+
+    /// Paints the full display list at a device-pixel scale with web fonts.
+    pub fn paint_scaled_with_fonts(
+        &mut self,
+        list: &DisplayList,
+        images: &ImageStore,
+        fonts: &FontStore,
+        scale: f32,
+    ) -> Result<PaintStats, CanvasError> {
         validate_scale(scale)?;
-        Ok(self.paint_internal(list, images, scale, None))
+        Ok(self.paint_internal(list, images, fonts, scale, None))
     }
 
     /// Repaints only the given damage rectangles (CSS pixels) at scale 1.0.
@@ -180,7 +203,19 @@ impl Canvas {
         images: &ImageStore,
         damage: &[Rect],
     ) -> PaintStats {
-        self.paint_internal(list, images, 1.0, Some(damage))
+        let fonts = FontStore::default();
+        self.paint_internal(list, images, &fonts, 1.0, Some(damage))
+    }
+
+    /// Repaints damage rectangles at scale 1.0 with loaded web fonts.
+    pub fn paint_dirty_with_fonts(
+        &mut self,
+        list: &DisplayList,
+        images: &ImageStore,
+        fonts: &FontStore,
+        damage: &[Rect],
+    ) -> PaintStats {
+        self.paint_internal(list, images, fonts, 1.0, Some(damage))
     }
 
     /// Repaints damage rectangles at a device-pixel scale.
@@ -191,14 +226,28 @@ impl Canvas {
         damage: &[Rect],
         scale: f32,
     ) -> Result<PaintStats, CanvasError> {
+        let fonts = FontStore::default();
+        self.paint_dirty_scaled_with_fonts(list, images, &fonts, damage, scale)
+    }
+
+    /// Repaints damage rectangles at a device-pixel scale with web fonts.
+    pub fn paint_dirty_scaled_with_fonts(
+        &mut self,
+        list: &DisplayList,
+        images: &ImageStore,
+        fonts: &FontStore,
+        damage: &[Rect],
+        scale: f32,
+    ) -> Result<PaintStats, CanvasError> {
         validate_scale(scale)?;
-        Ok(self.paint_internal(list, images, scale, Some(damage)))
+        Ok(self.paint_internal(list, images, fonts, scale, Some(damage)))
     }
 
     fn paint_internal(
         &mut self,
         list: &DisplayList,
         images: &ImageStore,
+        fonts: &FontStore,
         scale: f32,
         damage: Option<&[Rect]>,
     ) -> PaintStats {
@@ -206,7 +255,7 @@ impl Canvas {
         match damage {
             None => {
                 self.clear_rect(full, list.background);
-                let mut state = PaintState::new(self, images, scale, full);
+                let mut state = PaintState::new(self, images, fonts, scale, full);
                 state.execute(list);
                 state.stats.damage_rects = 1;
                 state.stats
@@ -226,7 +275,7 @@ impl Canvas {
                         continue;
                     };
                     self.clear_rect(pixel_rect, list.background);
-                    let mut state = PaintState::new(self, images, scale, pixel_rect);
+                    let mut state = PaintState::new(self, images, fonts, scale, pixel_rect);
                     state.execute(list);
                     state.stats.damage_rects = 1;
                     combined.merge(state.stats);
@@ -347,6 +396,7 @@ fn paint_pixel(dst: &mut [u8], src: [u8; 4]) {
 struct PaintState<'a> {
     canvas: &'a mut Canvas,
     images: &'a ImageStore,
+    fonts: &'a FontStore,
     scale: f32,
     base_clip: PixelRect,
     clip_stack: Vec<PixelRect>,
@@ -359,12 +409,14 @@ impl<'a> PaintState<'a> {
     fn new(
         canvas: &'a mut Canvas,
         images: &'a ImageStore,
+        fonts: &'a FontStore,
         scale: f32,
         base_clip: PixelRect,
     ) -> Self {
         Self {
             canvas,
             images,
+            fonts,
             scale,
             base_clip,
             clip_stack: Vec::new(),
@@ -405,9 +457,21 @@ impl<'a> PaintState<'a> {
                     text,
                     font_size,
                     color,
+                    font_family,
+                    font_weight,
+                    font_italic,
                 } => {
                     self.stats.text_runs += 1;
-                    self.draw_text(*rect, *baseline, text, *font_size, *color);
+                    self.draw_text(
+                        *rect,
+                        *baseline,
+                        text,
+                        *font_size,
+                        *color,
+                        font_family,
+                        *font_weight,
+                        *font_italic,
+                    );
                 }
                 DrawCommand::Image { rect, image } => {
                     self.draw_image(*rect, *image, canvas);
@@ -523,7 +587,18 @@ impl<'a> PaintState<'a> {
         }
     }
 
-    fn draw_text(&mut self, rect: Rect, baseline: f32, text: &str, font_size: f32, color: Color) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text(
+        &mut self,
+        rect: Rect,
+        baseline: f32,
+        text: &str,
+        font_size: f32,
+        color: Color,
+        font_family: &[FontFamily],
+        font_weight: f32,
+        font_italic: bool,
+    ) {
         if !font_size.is_finite()
             || font_size <= 0.0
             || !baseline.is_finite()
@@ -533,6 +608,10 @@ impl<'a> PaintState<'a> {
         }
         let rgba = color_to_rgba8(color);
         if rgba[3] == 0 {
+            return;
+        }
+        if let Some(face) = self.fonts.select(font_family, font_weight, font_italic) {
+            self.draw_web_text(&face, rect, baseline, text, font_size, rgba);
             return;
         }
         let scale = self.scale;
@@ -581,6 +660,93 @@ impl<'a> PaintState<'a> {
                 }
             }
             pen += f64::from(advance_px);
+        }
+    }
+
+    fn draw_web_text(
+        &mut self,
+        face: &vanta_font::FontFace,
+        rect: Rect,
+        baseline: f32,
+        text: &str,
+        font_size: f32,
+        rgba: [u8; 4],
+    ) {
+        let scale = self.scale;
+        let font_size_px = font_size * scale;
+        let baseline_px = (baseline * scale).round() as i32;
+        let mut pen = f64::from(rect.x) * f64::from(scale);
+        let clip = self.active_clip();
+        let canvas_width = self.canvas.width;
+        let mut previous: Option<u16> = None;
+        for ch in text.chars() {
+            let glyph = face.glyph_index(ch);
+            if let Some(glyph) = glyph {
+                if let Some(left) = previous {
+                    pen += f64::from(face.kerning(left, glyph)) * f64::from(font_size_px);
+                }
+                let glyph_px = face.rasterize_glyph(glyph, font_size_px);
+                if let Some(glyph_px) = glyph_px {
+                    if glyph_px.width > 0 && glyph_px.height > 0 {
+                        let origin_x = pen.round() as i32 + glyph_px.left;
+                        let origin_y = baseline_px - glyph_px.top;
+                        let mut inked = 0u64;
+                        for row in 0..glyph_px.height {
+                            let gy = origin_y + row as i32;
+                            if gy < clip.y0 || gy >= clip.y1 || gy < 0 {
+                                continue;
+                            }
+                            for col in 0..glyph_px.width {
+                                let gx = origin_x + col as i32;
+                                if gx < clip.x0
+                                    || gx >= clip.x1
+                                    || gx < 0
+                                    || gx >= canvas_width as i32
+                                {
+                                    continue;
+                                }
+                                let coverage = glyph_px
+                                    .coverage
+                                    .get((row * glyph_px.width + col) as usize)
+                                    .copied()
+                                    .unwrap_or(0);
+                                if coverage == 0 {
+                                    continue;
+                                }
+                                let alpha = (u32::from(rgba[3]) * u32::from(coverage) + 127) / 255;
+                                if alpha == 0 {
+                                    continue;
+                                }
+                                let src = [rgba[0], rgba[1], rgba[2], alpha as u8];
+                                let index = (gy as usize * canvas_width as usize + gx as usize) * 4;
+                                if let Some(pixel) = self.canvas.pixels.get_mut(index..index + 4) {
+                                    paint_pixel(pixel, src);
+                                    inked += 1;
+                                }
+                            }
+                        }
+                        if inked > 0 {
+                            self.stats.glyphs += 1;
+                            self.stats.pixels_written += inked;
+                        }
+                    }
+                    pen += f64::from(glyph_px.advance);
+                } else {
+                    let advance_px = face.advance_width(glyph).unwrap_or(0.5) * font_size_px;
+                    pen += f64::from(advance_px);
+                    self.stats.missing_glyphs += 1;
+                    if self.stats.missing_glyph_sample.len() < 16
+                        && !self.stats.missing_glyph_sample.contains(&ch)
+                    {
+                        self.stats.missing_glyph_sample.push(ch);
+                    }
+                }
+                previous = Some(glyph);
+            } else {
+                previous = None;
+                let advance_px = BuiltInFont::char_advance(ch, font_size) * scale;
+                pen += f64::from(advance_px);
+            }
         }
     }
 
