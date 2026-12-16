@@ -1,0 +1,367 @@
+# VANTA Roadmap
+
+Status date: 2026-12-16.
+
+VANTA is an independent browser engine written from scratch in Rust. It does not use Chromium, CEF, WebKit, Blink, Gecko, Servo, Electron, Tauri, or any other browser engine as a foundation. General-purpose libraries are allowed only when they do not replace a core browser-engine subsystem, and every dependency must pass the policy in [DEPENDENCIES.md](DEPENDENCIES.md).
+
+## Status legend
+
+- **Complete** — deliverables exist, tests pass, limitations are documented.
+- **In progress** — work has started and the current scope is not finished.
+- **Planned** — not started. No compatibility or performance claim exists yet.
+- **Deferred** — explicitly outside the current phase. Recorded so it is not mistaken for done.
+
+## Phase status at a glance
+
+| Phase | Name | Status | Notes |
+|---|---|---|---|
+| 0 | Research and architecture | Complete | Architecture, subsystem specifications, ADRs, dependency evaluation, testing, performance, security, roadmap, and Phase 1 plan are written. |
+| 1 | HTML | Complete for the documented scope | HTML tokenizer, tree construction, error recovery, and serializer in `vanta-core`, `vanta-dom`, and `vanta-html`, with zero external dependencies. Fragment parsing and encoding sniffing are deferred. |
+| 2 | DOM | Planned | Full DOM interfaces, mutations, traversal, and event foundation. |
+| 3 | CSS | Planned | CSS tokenizer/parser, selectors, cascade, inheritance, computed style. |
+| 4 | Layout | Planned | Box model, block and inline formatting, text measurement, positioning, flexbox, grid, overflow. |
+| 5 | Rendering | Planned | wgpu initialization, display list, text, images, clipping, compositing, dirty regions. |
+| 6 | JavaScript | Planned | Custom lexer/parser/interpreter, objects, closures, exceptions, DOM bindings, event loop, timers, promises. |
+| 7 | Networking | Planned | URL, DNS, HTTP/1.1, HTTP/2, TLS verification, HTTP/3 feasibility, caching, cookies, same-origin. |
+| 8 | Browser | Planned | Address bar, navigation, tabs, history, bookmarks, downloads, private profiles, settings, diagnostics. |
+| 9 | Security and compatibility | Planned | Origin isolation, process/task isolation, CSP, secure cookies, permissions, sandboxing, conformance and malicious-content testing. Security work also runs continuously from Phase 1. |
+
+## Dependency graph
+
+```text
+Phase 0 (architecture, standards, threats, benchmarks)
+   |
+   v
+Phase 1 (HTML + minimal arena DOM)
+   |
+   v
+Phase 2 (DOM interfaces, mutations, event foundation)
+   |------------------------------+
+   v                              v
+Phase 3 (CSS + style)         Phase 6 (JavaScript core)
+   |                              |
+   v                              |
+Phase 4 (Layout)                  |
+   |                              |
+   v                              |
+Phase 5 (Rendering)               |
+   |                              |
+   |      Phase 7 (Networking) <--+--- URL/HTTP/TLS can start after Phase 0;
+   |      Phase 8 storage prereq  |    integration needs DOM and browser shell
+   |                              |
+   +-----------+------------------+
+               v
+Phase 8 (Browser shell: needs rendering, JS, networking, storage)
+               |
+               v
+Phase 9 (Isolation hardening, CSP, permissions, conformance, malicious content)
+```
+
+Parallel tracks and hard edges:
+
+- **Phase 1 does not depend on Phase 3–9.** HTML parsing, the minimal DOM arena, error recovery, and serialization need no CSS, layout, JavaScript, or network code.
+- **Phase 2 depends on Phase 1.** DOM interfaces sit on the arena tree created by the HTML parser.
+- **Phase 3 depends on Phases 1 and 2.** Style calculation consumes parsed elements and attributes and produces computed styles attached to DOM nodes.
+- **Phase 4 depends on Phase 3.** Layout consumes the styled box tree and style values. It must not re-parse HTML or CSS.
+- **Phase 5 depends on Phase 4's display-list contract.** GPU initialization and window creation can be prototyped in parallel with late Phase 4, but visual output needs layout fragments. Rendering does not parse HTML or CSS.
+- **Phase 6 core depends on Phase 2.** The lexer, parser, interpreter, and object model can be built in parallel with Phases 3–5. DOM bindings and the event loop hook into Phase 2 and, later, Phases 7 and 8.
+- **Phase 7 can start after Phase 0** for URL, DNS, HTTP, and TLS work because URL and network parsing need only shared core types. Resource loading into the engine depends on Phases 2, 5, and 6; cookies and caching feed Phase 8. Storage work for history/bookmarks/settings can start once Phase 8 data requirements are fixed.
+- **Phase 8 depends on Phases 4, 5, 6, and 7 plus storage.** The browser shell composes engine subsystems and must not bypass their public interfaces.
+- **Phase 9 depends on all earlier phases** for end-to-end security testing. Threat modeling, resource limits, and dependency review start in Phase 0 and continue in every phase.
+
+## Critical path
+
+`Phase 0 -> Phase 1 -> Phase 2 -> Phase 3 -> Phase 4 -> Phase 5 -> Phase 8 -> Phase 9`
+
+JavaScript (Phase 6) and networking (Phase 7) are the main parallel tracks. They shorten the calendar but do not remove the dependency of Phase 8 on them. A delay in Phase 2 or Phase 3 delays layout and rendering. A delay in Phase 7 delays real navigation but does not block local HTML-to-render work.
+
+## Phase 0 — Research and architecture
+
+**Status:** Complete.
+
+**Goal:** Define boundaries, contracts, quality rules, and plans before implementation grows.
+
+**Prerequisites:** Owner brief and hard limits.
+
+**Deliverables**
+
+- `docs/ARCHITECTURE.md`, subsystem specifications in `docs/specs/`, and ADRs in `docs/ADR/`.
+- `docs/DEPENDENCIES.md`, `docs/TESTING.md`, `docs/PERFORMANCE.md`, `docs/SECURITY.md`, `docs/STANDARDS.md`, and `docs/ROADMAP.md`.
+- `docs/PHASE1_PLAN.md` and `docs/plans/phase-1.json`.
+- `AGENTS.md` coordination rules, repository structure, and MIT license.
+
+**Exit criteria:** Every proposed subsystem has owner, interface, failure modes, standards reference, and test/benchmark expectations. Major decisions have ADRs with alternatives and tradeoffs. Phase 1 has a dependency-ordered plan with acceptance criteria and verification commands.
+
+**Standards:** WHATWG HTML, DOM, Encoding, URL, Fetch, Infra; CSS specifications; ECMA-262; RFC 9110–9114, RFC 8446, RFC 6265bis. See [STANDARDS.md](STANDARDS.md).
+
+**Risks and mitigations**
+
+- Scope explosion: keep a phase DAG, write non-goals, and refuse claims without evidence.
+- Accidental engine reuse: dependency allow-list; explicit rejection of engine crates in [DEPENDENCIES.md](DEPENDENCIES.md).
+- Unclear ownership: one crate owner per subsystem, documented interfaces in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Phase 1 — HTML
+
+**Status:** Complete for the documented Phase 1 scope. Deferred items are listed below and in [PHASE1_PLAN.md](PHASE1_PLAN.md).
+
+**Goal:** Turn an HTML input string into a correct tree under the documented scope, recover from malformed input with recorded parse errors, and serialize a tree back to HTML.
+
+**Prerequisites:** Phase 0.
+
+**Deliverables**
+
+- Workspace with zero external dependencies: `vanta-core`, `vanta-dom`, `vanta-html`, and a thin root facade.
+- `vanta-core`: byte spans and source locations shared by diagnostics.
+- `vanta-dom`: compact arena tree with element, text, comment, doctype, processing-instruction, document, and fragment nodes; parent/child/sibling links; namespaced attributes; template contents; insert, append, remove, move, and clone operations; quirks mode.
+- `vanta-html` tokenizer: input preprocessing (BOM removal and newline normalization), data/RCDATA/RAWTEXT/script-data/plaintext states, tags, attributes with duplicate detection, comments, DOCTYPE, processing instructions, CDATA gating in foreign content, and named/numeric character references using a generated WHATWG named-reference table.
+- `vanta-html` tree builder: WHATWG insertion-mode state machine for HTML documents (reviewed 2026-12-16), including implied `html`/`head`/`body`, quirks-mode classification, text-mode elements, active formatting elements and the adoption agency algorithm, table insertion modes with foster parenting, current in-body select rules (no separate `in select` modes), template insertion modes, frameset modes, processing-instruction insertion, and foreign content (SVG/MathML) with attribute namespaces.
+- Error recovery: parsing continues where the standard requires it. Tokenizer and tree-builder errors are reported as typed `ParseError` records with byte spans. The error list has a cap; dropped errors are counted, not hidden.
+- Serializer: `serialize_document` and `serialize_node`; void elements, raw-text elements, qualified attributes, text escaping, comments, processing instructions, name-only doctypes, and template contents, using an explicit work stack.
+- Unit tests, workspace integration tests with fixtures, a development-only external WPT tree-construction probe (`tools/tree_construction_probe.py`), and a reproducible benchmark harness (`cargo bench --bench phase1`). Measured numbers are recorded in [PERFORMANCE.md](PERFORMANCE.md); probe results and known failures are in [KNOWN_GAPS.md](KNOWN_GAPS.md).
+
+**Explicitly deferred from Phase 1**
+
+- Fragment parsing (`innerHTML`/`outerHTML` contexts and context-element algorithms).
+- Character-encoding sniffing and decoding from bytes. Phase 1 accepts an already-decoded `&str`.
+- Streaming/incremental parsing of a network byte stream.
+- Script execution. The scripting flag is a parse option that affects `<noscript>` handling only.
+- Full DOM API surfaces (Phase 2). The Phase 1 DOM is an arena and construction API, not a complete web-facing DOM implementation.
+- Full html5lib-tests or WPT conformance claims. A dev-only tree-construction probe measured 1973 cases: 1757 passed, 10 failed, 206 fragment skips; see [KNOWN_GAPS.md](KNOWN_GAPS.md). Full runners are wired in later phases.
+- `<selectedcontent>` experimental select behavior absent from the reviewed live parsing specification.
+
+**Exit criteria:** Workspace builds in debug and release. All unit and integration tests pass. Tokenizer, tree-builder, error-recovery, and serializer behaviors in the Phase 1 plan have tests. Errors are observable. Benchmark method and baseline numbers exist. No external browser engine or runtime dependency exists. Known gaps are listed instead of hidden.
+
+**Standards:** WHATWG HTML (tokenizer, tree construction, serialization, named character references), WHATWG Infra where shared. See [STANDARDS.md](STANDARDS.md) for the exact scope and limitations.
+
+**Risks and mitigations**
+
+- Parser edge cases: spec-aligned state machines, typed error codes, fixtures for malformed input, and an external WPT probe with recorded known failures.
+- Deep or malformed input causing memory or stack problems: arena storage, explicit work-stack serialization, node and error caps, and error counts for dropped diagnostics.
+- Silent divergence from the standard: document limitations in [KNOWN_GAPS.md](KNOWN_GAPS.md), keep error codes visible, and avoid full conformance claims beyond measured probe results.
+- Scope creep into CSS/JS: enforce crate dependency direction; `vanta-html` depends only on `vanta-core` and `vanta-dom`.
+
+## Phase 2 — DOM
+
+**Status:** Planned.
+
+**Goal:** Provide web-facing DOM interfaces and tree mutation semantics on top of the Phase 1 arena, plus the event foundation needed by CSS selectors and JavaScript.
+
+**Prerequisites:** Phase 1.
+
+**Deliverables**
+
+- `Document`, `Node`, `Element`, `Text`, `Comment`, `DocumentType`, `DocumentFragment` interfaces with parent/child/sibling traversal and node creation.
+- Mutation operations (`appendChild`, `insertBefore`, `removeChild`, `replaceChild`, `cloneNode`, text content), attribute operations, and live or consistently snapshotted collections as specified.
+- Document metadata: URL, ready state, quirks mode, title, and fragment parsing hooks through `vanta-html`.
+- Event targets, listeners, capture/bubble phases, and basic event dispatch. Timers and the event loop contract are owned jointly with Phase 6.
+- DOM error types mapped to standard exception names for later JavaScript bindings.
+
+**Exit criteria:** DOM tree and mutation tests pass, including hierarchy and cycle rejection. Events dispatch in the correct order in tests. HTML parsing builds the same tree through the public DOM API. No JavaScript engine is required.
+
+**Standards:** WHATWG DOM Living Standard, WHATWG HTML document interfaces, WHATWG Infra.
+
+**Risks and mitigations**
+
+- Interface/arena impedance mismatch: keep the arena private behind DOM handles; expose stable IDs only through engine-internal APIs.
+- Mutation complexity and memory leaks: use arena ownership and explicit remove semantics; test detached subtrees.
+- Scope creep into selectors or JS: CSS and JS adapters belong to Phases 3 and 6.
+
+## Phase 3 — CSS
+
+**Status:** Planned.
+
+**Goal:** Parse CSS and compute cascaded, inherited, and computed styles for DOM elements.
+
+**Prerequisites:** Phases 1 and 2.
+
+**Deliverables**
+
+- `vanta-css`: CSS tokenizer and parser from css-syntax-3, stylesheet rules, declarations, component values, error recovery, and source spans.
+- Selector parser and matcher: type, universal, class, ID, attribute, combinators, pseudo-classes and pseudo-elements for the supported set; specificity calculation.
+- `vanta-style`: cascade origin and importance, style attributes, inheritance, initial values, selector matching, and computed values.
+- First supported property set: color, background color, display, margin, padding, border widths/styles, font family/size/weight, line-height, width/height, and other properties needed by Phase 4 block/inline layout.
+- User-agent stylesheet as data, not hardcoded rendering output.
+- Tests: tokenizer/parser unit tests, selector/specificity tests, cascade and inheritance tests, malformed CSS recovery tests.
+
+**Exit criteria:** For the documented property set, stylesheet + DOM produces computed styles that match the documented cascade rules in tests. Unsupported properties and invalid declarations are preserved as diagnostics, not treated as success. No layout or rendering code is embedded in the style engine.
+
+**Standards:** CSS Syntax Level 3, Selectors Level 4 (implemented subset documented), CSS Cascading and Inheritance, CSS Values and Units, CSS Color, CSS Custom Properties (later or scoped), relevant property specifications. CSS Snapshot as an index.
+
+**Risks and mitigations**
+
+- CSS is effectively many languages: ship a defined property baseline and track unsupported features explicitly.
+- Performance of selector matching: cache per-element style data; benchmark after correctness.
+- Dependency temptation (`cssparser`, `selectors` from Servo): rejected as core engine replacement; implement custom parsers.
+
+## Phase 4 — Layout
+
+**Status:** Planned.
+
+**Goal:** Convert styled DOM into a geometry tree and produce the display-list input without rendering.
+
+**Prerequisites:** Phase 3 (and Phase 2 DOM).
+
+**Deliverables**
+
+- `vanta-layout`: box tree generation and box model.
+- Block formatting context, inline formatting context, line breaking, whitespace processing, and text measurement through a font-metrics interface (provided by Phase 5 font backend or a metrics stub for tests).
+- Positioning: static, relative, absolute, fixed, sticky where supported.
+- Flexbox and grid for documented subsets, with unsupported cases reported as diagnostics.
+- Overflow, clipping geometry, and scrolling ranges.
+- Layout tests: deterministic geometry assertions using a test font metrics provider. Pixel output is not required.
+- Layout benchmarks: parse-to-layout time and memory per fixture.
+
+**Exit criteria:** Documented layout cases produce expected geometry in tests. Unsupported features do not silently produce fake geometry. Layout never parses HTML, CSS, or JavaScript. Text measurement is abstracted behind a trait so tests do not depend on GPU or system fonts.
+
+**Standards:** CSS Box Model, CSS Display, CSS Inline Layout, CSS Text, CSS Positioning, CSS Flexbox, CSS Grid, CSS Overflow where in scope.
+
+**Risks and mitigations**
+
+- Layout is the largest correctness risk: land block/inline first, then positioning, flex, grid; keep each behind tests.
+- Font metrics dependency: define a small metrics interface and a deterministic mock for tests.
+- Deep trees and cycles: enforce tree acyclicity from the DOM and limit recursion depth; iterative traversals where needed.
+
+## Phase 5 — Rendering
+
+**Status:** Planned.
+
+**Goal:** Display layout output using wgpu and winit with low idle CPU and bounded memory.
+
+**Prerequisites:** Phase 4 display-list contract; wgpu/winit dependency review. Early GPU/window bring-up may run in parallel with late Phase 4.
+
+**Deliverables**
+
+- `vanta-renderer`: wgpu adapter/device/surface setup, surface configuration, and winit window integration in `vanta-app`.
+- Display list: rectangles, borders, text runs, images, clip stacks, transforms, compositing layers.
+- Text rendering and glyph caching through the chosen font stack; image decoding with untrusted-input limits.
+- Clipping, opacity, simple stacking contexts, damage/dirty-region tracking, and redraw scheduling.
+- Frame timing and idle CPU measurement; explicit present mode and vsync policy.
+- Rendering tests: CPU-side display-list tests plus GPU smoke tests where a device exists; tests must skip clearly, not fake success, when no GPU is present.
+- Benchmarks: frame build time, draw submission, idle wakeups/CPU, memory.
+
+**Exit criteria:** A test page from local HTML + CSS + layout renders through the display list. Dirty-region redraw has measured benefit. The renderer has no HTML/CSS parser. No hardcoded rendering results. No `unsafe` without a reviewed ADR/comment.
+
+**Standards:** wgpu API, WebGPU concepts where useful, CSS Compositing/Blending and CSS Color for semantics. Pixel-perfect browser comparison is not claimed until Phase 9 conformance work.
+
+**Risks and mitigations**
+
+- GPU portability and driver bugs: validate limits, handle device loss, keep a CPU reference for display-list tests.
+- Dependency weight (wgpu): measure binary size, startup, and memory; defer exact version choice to an ADR.
+- Idle CPU: event-driven redraw, no continuous polling; measure before claiming low idle usage.
+
+## Phase 6 — JavaScript
+
+**Status:** Planned.
+
+**Goal:** Execute JavaScript for web pages with a custom engine, initially an interpreter, and connect it to the DOM and event loop.
+
+**Prerequisites:** Phase 2 for DOM/event foundation; Phase 1 for parsing infrastructure patterns. Core JS work can start after Phase 2 and proceed in parallel with Phases 3–5.
+
+**Deliverables**
+
+- `vanta-js`: lexer, parser, AST, bytecode or tree-walking interpreter (decision recorded in an ADR before implementation), primitive values, objects and property semantics, functions, scope/closures, `this`, prototypes, exceptions, and built-in objects for a documented subset.
+- Memory model: GC or reference strategy with measured memory behavior; no unbounded leaks.
+- DOM bindings: wrappers for Phase 2 interfaces, property/attribute reflection, event handler registration.
+- Event loop, jobs/microtasks, timers, and promises.
+- Tests: parser and interpreter unit tests, conformance subset from test262 (with a runner, no pass rate claimed before measurement), DOM binding integration tests.
+- Benchmarks: startup, script parse/execute time, memory per object.
+
+**Exit criteria:** Documented language subset runs tests, errors report locations, promises/timers work with the event loop, DOM bindings use only public Phase 2 interfaces. No claim of full ECMAScript compatibility until test262 results are measured and published.
+
+**Standards:** ECMA-262 (current edition at implementation time), WHATWG HTML event loop and timers, WHATWG Web IDL semantics for bindings (subset).
+
+**Risks and mitigations**
+
+- Language size: stage a documented subset, track known gaps, and avoid claiming browser-grade JS early.
+- Memory safety and GC pauses: pure safe Rust; measure before optimizing; cap heap growth with clear errors.
+- Reusing an existing engine (V8, QuickJS, Boa) is rejected for the custom interpreter deliverable; general-purpose parser helpers are not needed.
+
+## Phase 7 — Networking
+
+**Status:** Planned.
+
+**Goal:** Fetch web resources securely and correctly over HTTP/TLS.
+
+**Prerequisites:** Phase 0 for URL/HTTP design. URL/DNS/HTTP/TLS core can start in parallel with Phases 2–5. Engine resource loading integrates after DOM, renderer, and JS exist.
+
+**Deliverables**
+
+- `vanta-network`: URL parsing (custom or evaluated `url` crate), DNS resolution, connection management, HTTP/1.1, HTTP/2, redirects, response body limits, content-type and charset handling, caching, cookies, and same-origin foundations.
+- TLS through rustls with certificate verification always enabled. System trust store or pinned reviewed root set as decided by ADR. Never disable verification; tests may use a test-only trusted root injected explicitly, never a production bypass.
+- Cookie jar with secure, HttpOnly, SameSite, domain/path rules; HSTS and mixed-content rules scoped to security phase.
+- Tests: parser tests for URL/HTTP, local test servers, TLS verification positive/negative tests (untrusted, expired, hostname mismatch), redirect and cache tests, request limits and timeouts.
+- Benchmarks: request latency overhead, memory per connection, startup without network activity.
+
+**Exit criteria:** HTTPS fetch verifies certificates by default and fails closed. Malformed responses and slowloris-style inputs are bounded. No plaintext fallback for TLS. Cookie and same-origin tests pass. Exact dependency decisions (HTTP/TLS/URL crates) are recorded in ADRs before adoption.
+
+**Standards:** WHATWG URL, WHATWG Encoding, WHATWG Fetch where applicable, RFC 9110 (HTTP semantics), RFC 9111 (caching), RFC 9112 (HTTP/1.1), RFC 9113 (HTTP/2), RFC 9114 (HTTP/3 when feasible), RFC 8446 (TLS 1.3), RFC 5280/X.509, RFC 6265bis (cookies), DNS RFCs.
+
+**Risks and mitigations**
+
+- TLS and certificate validation mistakes: use a reviewed TLS library, never add an insecure switch, test failure paths, isolate certificate code.
+- SSRF and internal-network access: browser networking must enforce URL scheme allow-lists and later private-network rules; never expose raw fetch to untrusted pages without origin policy.
+- Dependency risk: evaluate each HTTP/TLS/URL crate with [DEPENDENCIES.md](DEPENDENCIES.md); track CVEs and update promptly.
+
+## Phase 8 — Browser
+
+**Status:** Planned.
+
+**Goal:** Turn engine subsystems into a usable browser application with navigation and user data.
+
+**Prerequisites:** Phases 4, 5, 6, 7, and storage. Browser UI depends on rendering and windowing.
+
+**Deliverables**
+
+- `vanta-browser`: tabs, navigation, session history, back/forward, address bar input and search policy, error pages.
+- `vanta-storage`: SQLite-backed history, bookmarks, settings, downloads metadata, and profiles; private profile data kept in memory or deleted on exit per documented policy.
+- Downloads with safe temp-file handling, filename sanitization, and explicit user action.
+- Settings UI and developer diagnostics (DOM tree, style, layout boxes, console, network log, parse errors).
+- Tests: navigation state machine tests, storage migration tests, private-profile isolation tests, UI smoke tests where the environment supports them.
+- Benchmarks: cold and warm startup, idle CPU, memory per tab, storage query time.
+
+**Exit criteria:** End-to-end local and HTTPS page load through the browser shell. History, bookmarks, and settings survive restart as specified; private profiles leave no persistent trace in the documented storage locations. Diagnostics expose errors instead of hiding them.
+
+**Standards:** WHATWG HTML navigation/history where applicable, HTML Living Standard session history, SQLite file format, platform window conventions.
+
+**Risks and mitigations**
+
+- Shell bypassing crate interfaces: enforce dependency rules and public APIs.
+- Data loss and schema changes: migrations with backups and reversible steps; never silently delete user data.
+- Startup and memory regressions: measure at every milestone; keep heavy UI dependencies out unless evaluated.
+
+## Phase 9 — Security and compatibility
+
+**Status:** Planned. Security foundations are built continuously from Phase 1 onward; this phase hardens and verifies them end to end.
+
+**Goal:** Enforce strong isolation, web security policies, and measured standards compatibility, including hostile content.
+
+**Prerequisites:** Phases 0–8.
+
+**Deliverables**
+
+- Origin isolation and the process/task isolation strategy decided in Phase 0 architecture: site-scoped renderer processes where supported, clear IPC contracts, validated messages, and graceful crash recovery.
+- CSP, secure cookies, permissions UI and policy, sandboxing, mixed content, cross-origin restrictions, and navigation policy.
+- Malicious-content test corpus: deeply nested markup, huge attributes/text, entity floods, pathological tables, decompression bombs, malformed images/fonts/HTTP, TLS failures, origin escapes.
+- Conformance harnesses for html5lib-tests, web-platform-tests (selected areas), and test262; results published as measured pass/fail counts with versions and skips. No pass rate is claimed before it is measured.
+- Fuzzing targets for tokenizer, tree builder, serializer, CSS, layout, image decoding, URL, and HTTP parsing.
+- Security review of every `unsafe` block and every dependency.
+
+**Exit criteria:** Documented threat model mitigations have tests. Isolation and permission tests pass. Conformance reports are reproducible and honest. Open critical/high security defects are zero for the release scope. No unregistered `unsafe`.
+
+**Standards:** WHATWG HTML, DOM, Fetch, URL, Encoding, Infra; W3C CSP3, Secure Contexts, Permissions; RFC 6265bis; web-platform-tests; html5lib-tests; test262; relevant CSS test suites.
+
+**Risks and mitigations**
+
+- Compatibility expectations outrunning evidence: publish measured results and scope per feature; never claim modern-site compatibility without evidence.
+- Sandboxing complexity: design IPC and process boundaries early (Phase 0 architecture), implement incrementally, test crash and escape cases.
+- Security regressions: continuous review, fuzzing, dependency audits, and TLS tests in CI.
+
+## Cross-phase rules
+
+- Keep a working build at all times.
+- Every optimization needs benchmark evidence before it is called an improvement.
+- Every dependency needs documented purpose and review; never bypass crate interfaces.
+- Never hardcode rendering results or compatibility shims that fake behavior.
+- Never disable TLS verification, even in tests for production code paths.
+- Never use `unsafe` Rust without documented review and tests.
+- Update this roadmap when a phase starts, finishes, or changes scope. Do not mark a phase complete while a known critical gap is hidden.

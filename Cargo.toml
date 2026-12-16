@@ -1,0 +1,35 @@
+[workspace]
+members = [
+    "crates/vanta-core",
+    "crates/vanta-dom",
+    "crates/vanta-html",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+authors = ["Nom-nom-hub"]
+repository = "https://github.com/Nom-nom-hub/vanta"
+
+[package]
+name = "vanta"
+description = "VANTA: an independent, lightweight browser and rendering engine written in Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+vanta-core = { path = "crates/vanta-core" }
+vanta-dom = { path = "crates/vanta-dom" }
+vanta-html = { path = "crates/vanta-html" }
+
+[[bench]]
+name = "phase1"
+harness = false
