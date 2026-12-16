@@ -1,24 +1,24 @@
-# Known Gaps — Phase 5 (renderer) with Phase 1–4
+# Known Gaps — Phase 6 (JavaScript) with Phases 1–5
 
-Status date: 2026-12-16. This file lists what the Phase 5 renderer, Phase 4
-layout, and Phase 3 CSS/style do not do, and where Phase 1–2 still has
-measured failures. Nothing here is claimed as working. Scope decisions are in
-ADR-0014 through ADR-0027.
+Status date: 2026-12-16. This file lists what the Phase 6 JavaScript engine,
+Phase 5 renderer, Phase 4 layout, and Phase 3 CSS/style do not do, and where
+Phases 1–2 still have measured failures. Nothing here is claimed as working.
+Scope decisions are in ADR-0014 through ADR-0030.
 
 ## 1. Missing capabilities
 
 | Area | Gap | Effect |
 | --- | --- | --- |
-| Script execution and Web IDL | No JavaScript engine or Web IDL bindings. DOM interfaces are Rust views and `Document` methods. | Page scripts cannot run or access nodes yet. Six `scripted_*` WPT fixture cases that need scripts during parsing still fail. No selector script API (`querySelector`/`querySelectorAll`) exists. |
-| Live collections | No live `NodeList`/`HTMLCollection`, `getElementById`/`getElementsByTagName`, or caching. | Callers use traversal iterators, element lookups, and Phase 3 selector matching APIs. |
+| Script execution and Web IDL | `vanta-js` implements a documented JavaScript subset with hand-written DOM bindings, but there is no Web IDL layer, no live collections, and no page-load/HTML `<script>` execution wiring. DOM interfaces remain Rust views plus `vanta-js` wrappers. | Callers can run scripts explicitly with `Runtime::run_script`; pages cannot yet load and execute their own scripts, and the six `scripted_*` WPT tree-construction cases still fail. `querySelector`/`querySelectorAll`/`getElementById` exist only on `vanta-js` wrappers, returning array snapshots for `querySelectorAll`. |
+| Live collections | No live `NodeList`/`HTMLCollection`; JS `querySelectorAll`, `children`, and `childNodes` return plain arrays (snapshots). | Mutations after a query are not reflected in a previously returned collection. Host Rust callers use traversal iterators and Phase 3 selector matching. |
 | Advanced DOM APIs | No shadow DOM, custom elements, mutation observers, ranges, `insertAdjacentHTML`, `document.write`, or cross-window adoption. | Not available; `Document::import_node` and `innerHTML`/`outerHTML` are the available copy/replacement operations. |
-| Full event plumbing | Event foundation only: no event loop, timers, predefined `MouseEvent`/input event classes, default actions, inline event handler attributes, JavaScript `this`/callback semantics, or shadow-DOM retargeting. `composed` is stored but unused. | Events are dispatched synchronously from Rust callbacks; later browser/JS layers must add plumbing. |
+| Full event plumbing | Phase 2 Rust events remain a synchronous callback foundation. Phase 6 adds JS listeners, `Event`, capture/target/bubble dispatch, `once`/`passive`, and microtasks/timers inside `vanta-js`, but JS listeners live in `Runtime.listeners` and are separate from the Phase 2 DOM listener map. No browser/render integration loop, UI event classes (`MouseEvent`, `KeyboardEvent`, input), default actions, inline handler attributes, window event targets, or shadow-DOM retargeting (`composed` is stored but unused). | Dispatching from Rust with only Phase 2 listeners does not invoke JS listeners, and vice versa; `Runtime::dispatch_event` must be used for JS events. Rendering does not yet drive or observe the JS event loop. |
 | `<selectedcontent>` | Experimental select behavior is not implemented; the reviewed live parsing specification snapshot does not describe it. | Four `webkit02.dat` fixture cases (`#44`–`#47`) fail. Revisit when specification and upstream fixtures align. |
 | Encoding | HTML input is already-decoded UTF-8 `&str`. CSS input is also `&str`; no byte-level stylesheet decoding. No WHATWG Encoding sniffing/decoding, BOM byte detection, meta charset, or legacy encoding conversion. | Callers must decode bytes before parsing. Token/diagnostic spans refer to normalized input. `stylesheet_bytes.json` is skipped by the CSS probe. |
 | Streaming | No incremental/pull HTML or CSS parser tied to network input. | Complete strings must be available; fragment and stylesheet parsing are synchronous. |
 | Sanitizer | Serialization, `innerHTML`, and `outerHTML` are not HTML sanitizers and make no safety guarantee for embedding output in HTML. CSS parsing is not a sanitizer either. | Do not treat output as sanitized HTML/CSS. |
 | Fuzzing/property tests | No cargo-fuzz targets or property test suite are present. | Panic freedom is covered by hand-written edge cases and external fixture probes, not exhaustive fuzzing. |
-| Later subsystems | The renderer exists for the documented Phase 5 scope only (see below); JavaScript, networking, storage, browser UI, CSP, permissions, sandboxing, and site isolation do not exist. Layout exists only for the documented Phase 4 scope; grid and sticky are gaps below. | Planned Phases 6–9; no compatibility claim exists. |
+| Later subsystems | JavaScript exists for the documented Phase 6 subset only (see section 11); renderer exists for the documented Phase 5 scope only; layout exists for Phase 4 scope (grid and sticky are gaps below). Networking, storage, browser UI, CSP, permissions, sandboxing, and site isolation do not exist. | Phases 7–9 are planned; no compatibility claim exists. |
 
 ## 2. Phase 5 renderer gaps
 
@@ -283,16 +283,21 @@ Limits of this evidence:
   template contents; `innerHTML` on a template replaces its contents through
   the fragment.
 - DOM views are read-only borrow-based handles; mutations use `&mut Document`
-  methods. There are no Web IDL/JavaScript objects or live collections.
+  methods. There are no Web IDL bindings or live collections. `vanta-js`
+  wrappers are separate cached objects (`ObjectKind::Host`) that validate and
+  call public `Document` methods; they do not change DOM views.
 - The DOM enforces parentage, acyclicity, child-kind, doctype placement,
   document-element uniqueness, and document text constraints, and rejects
   `Document`/`DocumentFragment` insertion as child nodes while expanding
   fragment children. It does not implement every advanced DOM mutation
   algorithm (for example ranges, shadow trees, or adoption across windows).
-- Events are synchronous and callback-based. Listener callbacks cannot mutate
-  the same `Document` while dispatch is in progress because dispatch holds
-  `&mut Document`; there is no event loop, default action, retargeting, or
-  predefined event interface hierarchy.
+- Phase 2 DOM events are synchronous and callback-based. Rust listener
+  callbacks cannot mutate the same `Document` while dispatch is in progress
+  because dispatch holds `&mut Document`; there is no default action,
+  retargeting, or predefined event interface hierarchy in the DOM crate.
+  `vanta-js` provides JS listeners in `Runtime.listeners`, a deterministic
+  microtask/timer loop, and `Event` dispatch with DOM mutation allowed in
+  callbacks; the two listener systems are not unified.
 - A few legacy parse-error variants remain in the public `ParseErrorCode` enum
   for API stability even though the reviewed live specification no longer
   emits those paths (notably `UnexpectedStartTagInSelect`,
@@ -323,6 +328,13 @@ Limits of this evidence:
   387 elements, 772 boxes; median 406,544.1 ns/op, 32.46 MiB/s), and
   `layout-inline-only` (80 B, 4 elements, 5 boxes; median 2,303.1 ns/op,
   33.13 MiB/s). No layout WPT/reftest corpus or memory counter exists.
+- `benches/phase6.rs` measures JS parse throughput (873 B script: median
+  53.5 µs/parse, 16.3 MB/s), small-script run cost (median 213.8 µs/execution),
+  and event-loop tick cost (1 timer macrotask + 1 promise microtask; script
+  setup excluded: median 0.8 µs/tick) on the same 2-CPU VM. There are no
+  memory-per-object, GC, startup-time, or DOM-binding benchmark measurements;
+  the single-threaded tree-walking interpreter is not compared against other
+  engines.
 - `benches/phase5.rs` measures display-list build, CPU reference full paint,
   and dirty-only paint on the `1024x768` viewport with the same tiny/medium
   page generators (593 B / 13,837 B HTML). Numbers are in
@@ -346,3 +358,22 @@ Limits of this evidence:
 - The wgpu headless renderer and winit window path were compiled and linted
   but not executed on the build VM (no GPU adapter, no display server); no
   GPU-vs-CPU comparison or window visual check exists yet (ADR-0027).
+
+
+## 11. Phase 6 JavaScript gaps
+
+The exact supported subset is in [specs/06-javascript.md](specs/06-javascript.md).
+Summary of what is not implemented or limited:
+
+| Area | Gap | Effect |
+| --- | --- | --- |
+| Unsupported syntax | No classes, `extends`/`super`, generators/`yield`, `async`/`await`, template literals, regular-expression literals, BigInt literals, destructuring (params/declarations/assignment), spread/rest, `for...in`, optional chaining (`?.`), object literal shorthand/computed keys/methods/getters/setters, `with`, `import`/`export`, HTML comments, line-continuation escapes, or `Function` constructor/`eval`. These are rejected with syntax errors (regex literal is rejected as an unexpected `/` token). | Scripts using these constructs fail to parse. |
+| Built-ins | Missing `Map`, `Set`, `WeakMap`, `WeakSet`, `Symbol`, `Date`, `RegExp`, `Proxy`, `Reflect`, `Intl`, typed arrays/`ArrayBuffer`, `BigInt`, URI encode/decode functions, `setInterval`/`clearInterval`, `encodeURI` family, `performance`, `location`, `navigator`, `history`, `localStorage`. Partial `Array` (no `splice`, `unshift`, `flat`, `flatMap`, `fill`, `findIndex`, `reduceRight`, iterators), partial `String` (string-pattern `replace` only; no `match`/`search`/`substr`), partial `Number`/`Math`, no primitive wrapper internal slots (`new String/Number/Boolean` objects fail prototype methods). | Many real pages and libraries will not run; see the spec for exact lists. |
+| Semantics gaps | No `Symbol` keys/properties, no property descriptors invariants beyond basic flags, no `Object.freeze`/`seal`/`preventExtensions`, no getters/setters in object literals, no `Object.prototype.__proto__`, no `Proxy` traps, no proper `Array.prototype` hole handling in all helpers, no `class` fields, no lexical `super`. `Object.prototype.toString` and `console` formatting are approximate. | Some ES behavior differs from ECMAScript on edge cases. |
+| Strings | UTF-8 scalar-value length/indexing/slicing instead of UTF-16 code units; no surrogate values. | Results differ for astral-plane (non-BMP) characters and UTF-16 code-unit idioms. |
+| Memory model | `Rc`/`RefCell` reference counting with no GC; cyclic objects, closures, and prototype references leak until the whole `Runtime` is dropped. No heap quota, object count, or allocation accounting. `arguments`, wrapper caches, and timers can hold references alive. | Long-lived runtimes with cyclic object graphs grow without bound; no measured memory per object. |
+| Parser/interpreter limits | Parser nesting cap 64, call depth 256, JSON depth 256, prototype guard 10,000, array helper iteration cap 10,000,000, string repeat/pad cap 1,000,000; `run_event_loop` cap 10,000 timer tasks, microtask cap 10,000 per checkpoint. No bytecode/JIT; tree-walking with per-call AST cloning is slow. | Deeply nested legitimate scripts fail early; infinite timers/microtasks end with a recorded `RangeError`; performance is benchmark-baseline only. |
+| Promises/event loop | Promise constructor/`then`/`catch`/`finally` only; no thenable adoption (resolving with a promise stores it as a value), no `all`/`race`/`allSettled`/`any`, no async/await, no unhandled-rejection reporting. Virtual clock has no HTML timer nesting clamp, no real wall-clock scheduling, no intervals, no worker/network task sources, no rendering integration. | Promise interop differs from browsers; timers only advance when the host calls `advance_time` or `run_event_loop`; unhandled rejections are silent. |
+| DOM bindings | No `innerHTML`/`outerHTML`, `style.cssText`, `dataset`, `children` live collections, `getElementsByClassName`/`TagName`, `closest`, `matches`, `contains`, `insertBefore`/`replaceChild` (JS wrappers expose `appendChild`/`removeChild`/`append`), `remove()`, `cloneNode`, `DocumentFragment`, `Text`/`Comment` constructors, or `window` sizing/location APIs. `style` supports only 16 camelCase properties plus three methods; values are not CSS-validated. `querySelectorAll` returns a snapshot array. `classList` invalid-token errors are mapped to `TypeError` rather than `DOMException`. No `NodeList`/`HTMLCollection`/`DOMException` classes. | Scripts using broader DOM APIs fail with `TypeError`/`undefined`; CSS validity and style errors only surface at re-style time. |
+| Events | Only `Event` (no `MouseEvent`, `KeyboardEvent`, `CustomEvent`, input events, `DOMContentLoaded`, `load`), no event classes hierarchy/`instanceof`, no inline `onclick` attributes, no default actions, no window event target, no shadow retargeting, no listener on non-Element/Document targets. JS listeners are separate from Phase 2 Rust listeners and host/preventDefault/passive details are minimal (no `inPassiveListener` beyond passive cancel block, no full signature/duplicate-callback edge cases with object listeners). `Event` created by host dispatch has no `isTrusted` distinction. | Real page interaction and Rust↔JS event interop are limited; tests dispatch synthetic events explicitly. |
+| Testing and integration | No test262 harness/score, no fuzzing/property suite, no real-page corpus, no page-load `<script>` pipeline, no `document.currentScript`, no ES modules, no source maps, no Node differential beyond one fixture (used only as test expectation, never a dependency), no browser/render loop integration. | No ECMAScript conformance percentage or real-website compatibility claim; Phase 7 networking and Phase 8 shell integration remain future work. |

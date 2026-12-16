@@ -1,0 +1,1371 @@
+//! Core JavaScript runtime: values, objects, environments, calls, and errors.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+
+use vanta_dom::{Document, NodeId};
+
+use crate::ast::{ArrowBody, ArrowFunction, FunctionNode};
+use crate::dom::ListenerEntry;
+use crate::env::{Binding, Env, EnvRef};
+use crate::error::{JsError, StackFrame};
+use crate::event_loop::{Job, TimerEntry};
+use crate::source::{SourceFile, Span};
+use crate::value::{
+    BoundData, FunctionBody, FunctionData, Intrinsics, NativeFn, ObjRef, Object, ObjectKind,
+    PromiseData, PromiseStatus, Property, PropertyKind, Value, make_native,
+};
+
+/// Console message level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleLevel {
+    /// `console.log`
+    Log,
+    /// `console.info`
+    Info,
+    /// `console.warn`
+    Warn,
+    /// `console.error`
+    Error,
+}
+
+/// One captured console message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleEntry {
+    /// Severity.
+    pub level: ConsoleLevel,
+    /// Formatted message line (arguments joined with spaces).
+    pub text: String,
+}
+
+/// Error constructor kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// `Error`
+    Error,
+    /// `TypeError`
+    TypeError,
+    /// `ReferenceError`
+    ReferenceError,
+    /// `RangeError`
+    RangeError,
+    /// `SyntaxError`
+    SyntaxError,
+    /// `URIError`
+    UriError,
+    /// `EvalError`
+    EvalError,
+}
+
+impl ErrorKind {
+    /// Constructor name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Error => "Error",
+            Self::TypeError => "TypeError",
+            Self::ReferenceError => "ReferenceError",
+            Self::RangeError => "RangeError",
+            Self::SyntaxError => "SyntaxError",
+            Self::UriError => "URIError",
+            Self::EvalError => "EvalError",
+        }
+    }
+}
+
+/// Statement completion or control-flow transfer.
+#[derive(Debug, Clone)]
+pub(crate) enum Control {
+    /// Normal completion with a value.
+    Normal(Value),
+    /// `return` completion.
+    Return(Value),
+    /// `break` with optional label.
+    Break(Option<String>),
+    /// `continue` with optional label.
+    Continue(Option<String>),
+}
+
+/// One active call frame used for `this` and stack traces.
+#[derive(Clone)]
+pub(crate) struct CallFrame {
+    pub(crate) name: Option<String>,
+    pub(crate) source: Rc<SourceFile>,
+    pub(crate) span: Span,
+    pub(crate) this: Value,
+    pub(crate) strict: bool,
+}
+
+/// The JavaScript runtime and event loop state.
+pub struct Runtime {
+    pub(crate) global: ObjRef,
+    pub(crate) global_env: EnvRef,
+    pub(crate) intrinsics: Intrinsics,
+    pub(crate) call_stack: Vec<CallFrame>,
+    pub(crate) max_call_depth: usize,
+    pub(crate) max_microtasks_per_checkpoint: usize,
+    pub(crate) max_timer_tasks: usize,
+    pub(crate) console: Vec<ConsoleEntry>,
+    pub(crate) uncaught_errors: Vec<JsError>,
+    pub(crate) node_cache: HashMap<NodeId, ObjRef>,
+    pub(crate) style_cache: HashMap<NodeId, ObjRef>,
+    pub(crate) classlist_cache: HashMap<NodeId, ObjRef>,
+    pub(crate) document_cache: Option<(u32, ObjRef)>,
+    pub(crate) listeners: HashMap<(NodeId, String), Vec<ListenerEntry>>,
+    pub(crate) next_listener_id: u64,
+    pub(crate) timers: Vec<TimerEntry>,
+    pub(crate) next_timer_id: u32,
+    pub(crate) now_ms: f64,
+    pub(crate) microtasks: VecDeque<Job>,
+    pub(crate) rng_state: u64,
+    pub(crate) env: EnvRef,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Runtime {
+    /// Creates a new runtime with built-ins, DOM bindings, and an empty event loop.
+    #[must_use]
+    pub fn new() -> Self {
+        let object_proto = Rc::new(RefCell::new(Object::new(None)));
+        let function_proto = Rc::new(RefCell::new({
+            let mut obj = Object::new(Some(object_proto.clone()));
+            obj.class = "Function".to_string();
+            obj
+        }));
+        let array_proto = Rc::new(RefCell::new({
+            let mut obj = Object::new(Some(object_proto.clone()));
+            obj.class = "Array".to_string();
+            obj.kind = ObjectKind::Array { length: 0 };
+            obj.remove_own("length");
+            obj
+        }));
+        let string_proto = Rc::new(RefCell::new({
+            let mut obj = Object::new(Some(object_proto.clone()));
+            obj.class = "String".to_string();
+            obj
+        }));
+        let number_proto = Rc::new(RefCell::new({
+            let mut obj = Object::new(Some(object_proto.clone()));
+            obj.class = "Number".to_string();
+            obj
+        }));
+        let boolean_proto = Rc::new(RefCell::new({
+            let mut obj = Object::new(Some(object_proto.clone()));
+            obj.class = "Boolean".to_string();
+            obj
+        }));
+        let promise_proto = Rc::new(RefCell::new({
+            let mut obj = Object::new(Some(object_proto.clone()));
+            obj.class = "Promise".to_string();
+            obj
+        }));
+        let error_proto = Rc::new(RefCell::new(Object::new(Some(object_proto.clone()))));
+        let type_error_proto = Rc::new(RefCell::new(Object::new(Some(error_proto.clone()))));
+        let reference_error_proto = Rc::new(RefCell::new(Object::new(Some(error_proto.clone()))));
+        let range_error_proto = Rc::new(RefCell::new(Object::new(Some(error_proto.clone()))));
+        let syntax_error_proto = Rc::new(RefCell::new(Object::new(Some(error_proto.clone()))));
+        let uri_error_proto = Rc::new(RefCell::new(Object::new(Some(error_proto.clone()))));
+        let eval_error_proto = Rc::new(RefCell::new(Object::new(Some(error_proto.clone()))));
+        let event_proto = Rc::new(RefCell::new(Object::new(Some(object_proto.clone()))));
+        let node_proto = Rc::new(RefCell::new(Object::new(Some(object_proto.clone()))));
+        let document_proto = Rc::new(RefCell::new(Object::new(Some(object_proto.clone()))));
+        let global = Rc::new(RefCell::new({
+            let mut obj = Object::new(Some(object_proto.clone()));
+            obj.class = "Window".to_string();
+            obj
+        }));
+        let intrinsics = Intrinsics {
+            object_proto,
+            function_proto,
+            array_proto,
+            string_proto,
+            number_proto,
+            boolean_proto,
+            promise_proto,
+            error_proto,
+            type_error_proto,
+            reference_error_proto,
+            range_error_proto,
+            syntax_error_proto,
+            uri_error_proto,
+            eval_error_proto,
+            event_proto,
+            node_proto,
+            document_proto,
+        };
+        let global_env = Env::global(global.clone());
+        let mut runtime = Self {
+            global,
+            global_env: global_env.clone(),
+            intrinsics,
+            call_stack: Vec::new(),
+            max_call_depth: 256,
+            max_microtasks_per_checkpoint: 10_000,
+            max_timer_tasks: 10_000,
+            console: Vec::new(),
+            uncaught_errors: Vec::new(),
+            node_cache: HashMap::new(),
+            style_cache: HashMap::new(),
+            classlist_cache: HashMap::new(),
+            document_cache: None,
+            listeners: HashMap::new(),
+            next_listener_id: 1,
+            timers: Vec::new(),
+            next_timer_id: 1,
+            now_ms: 0.0,
+            microtasks: VecDeque::new(),
+            rng_state: 0x9E37_79B9_7F4A_7C15,
+            env: global_env,
+        };
+        crate::builtins::init(&mut runtime);
+        crate::dom::init_prototypes(&mut runtime);
+        runtime
+    }
+
+    /// Returns captured console entries in order.
+    #[must_use]
+    pub fn console_entries(&self) -> &[ConsoleEntry] {
+        &self.console
+    }
+
+    /// Returns console output as joined lines.
+    #[must_use]
+    pub fn console_output(&self) -> String {
+        self.console
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Returns uncaught exceptions reported by event/timer/microtask callbacks.
+    #[must_use]
+    pub fn uncaught_errors(&self) -> &[JsError] {
+        &self.uncaught_errors
+    }
+
+    /// Clears captured console entries.
+    pub fn clear_console(&mut self) {
+        self.console.clear();
+    }
+
+    /// Clears recorded uncaught errors.
+    pub fn clear_uncaught_errors(&mut self) {
+        self.uncaught_errors.clear();
+    }
+
+    /// Returns virtual event-loop time in milliseconds.
+    #[must_use]
+    pub fn now_ms(&self) -> f64 {
+        self.now_ms
+    }
+
+    pub(crate) fn record_console(&mut self, level: ConsoleLevel, text: String) {
+        self.console.push(ConsoleEntry { level, text });
+    }
+
+    pub(crate) fn report_uncaught(&mut self, error: JsError) {
+        self.uncaught_errors.push(error);
+    }
+
+    pub(crate) fn next_rng(&mut self) -> f64 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        // 53 random bits mapped into [0, 1).
+        let bits = x >> 11;
+        (bits as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    pub(crate) fn set_span(&mut self, span: Span) {
+        if let Some(frame) = self.call_stack.last_mut() {
+            frame.span = span;
+        }
+    }
+
+    pub(crate) fn push_frame(
+        &mut self,
+        name: Option<String>,
+        source: Rc<SourceFile>,
+        span: Span,
+        this: Value,
+        strict: bool,
+    ) {
+        self.call_stack.push(CallFrame {
+            name,
+            source,
+            span,
+            this,
+            strict,
+        });
+    }
+
+    pub(crate) fn pop_frame(&mut self) {
+        self.call_stack.pop();
+    }
+
+    pub(crate) fn current_strict(&self) -> bool {
+        self.call_stack.last().is_some_and(|frame| frame.strict)
+    }
+
+    pub(crate) fn current_this(&self) -> Value {
+        self.call_stack
+            .last()
+            .map(|frame| frame.this.clone())
+            .unwrap_or(Value::Undefined)
+    }
+
+    pub(crate) fn current_source(&self) -> Option<Rc<SourceFile>> {
+        self.call_stack.last().map(|frame| frame.source.clone())
+    }
+
+    /// Captures the current call stack, innermost frame first.
+    #[must_use]
+    pub fn frames_now(&self) -> Vec<StackFrame> {
+        self.call_stack
+            .iter()
+            .rev()
+            .map(|frame| {
+                let is_top_level = frame.name.is_none();
+                let (line, column) = frame.source.line_col(frame.span.start);
+                StackFrame {
+                    function: if is_top_level {
+                        None
+                    } else {
+                        frame.name.clone()
+                    },
+                    source: frame.source.name().to_string(),
+                    line,
+                    column,
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn error_proto_for(&self, kind: ErrorKind) -> ObjRef {
+        match kind {
+            ErrorKind::Error => self.intrinsics.error_proto.clone(),
+            ErrorKind::TypeError => self.intrinsics.type_error_proto.clone(),
+            ErrorKind::ReferenceError => self.intrinsics.reference_error_proto.clone(),
+            ErrorKind::RangeError => self.intrinsics.range_error_proto.clone(),
+            ErrorKind::SyntaxError => self.intrinsics.syntax_error_proto.clone(),
+            ErrorKind::UriError => self.intrinsics.uri_error_proto.clone(),
+            ErrorKind::EvalError => self.intrinsics.eval_error_proto.clone(),
+        }
+    }
+
+    /// Creates an Error object with `name`, `message`, and `stack` data properties.
+    pub(crate) fn new_error_object(&mut self, kind: ErrorKind, message: &str) -> ObjRef {
+        let proto = self.error_proto_for(kind);
+        let mut object = Object::new(Some(proto));
+        object.class = "Error".to_string();
+        let frames = self.frames_now();
+        let summary = if message.is_empty() {
+            kind.name().to_string()
+        } else {
+            format!("{}: {message}", kind.name())
+        };
+        let mut stack = summary.clone();
+        for frame in &frames {
+            stack.push('\n');
+            stack.push_str(&frame.to_string());
+        }
+        object.set_data("name", Value::string(kind.name()));
+        object.set_data("message", Value::string(message));
+        object.define_property(
+            "stack",
+            Property::data_with(Value::string(stack), true, false, true),
+        );
+        Rc::new(RefCell::new(object))
+    }
+
+    /// Creates a catchable/uncatchable `JsError` of a given kind at the current location.
+    pub(crate) fn make_error(&mut self, kind: ErrorKind, message: impl Into<String>) -> JsError {
+        let message = message.into();
+        let frames = self.frames_now();
+        let object = self.new_error_object_with_frames(kind, &message, &frames);
+        let summary = if message.is_empty() {
+            kind.name().to_string()
+        } else {
+            format!("{}: {message}", kind.name())
+        };
+        JsError::new(Value::Object(object), summary, frames)
+    }
+
+    fn new_error_object_with_frames(
+        &self,
+        kind: ErrorKind,
+        message: &str,
+        frames: &[StackFrame],
+    ) -> ObjRef {
+        let proto = self.error_proto_for(kind);
+        let mut object = Object::new(Some(proto));
+        object.class = "Error".to_string();
+        let summary = if message.is_empty() {
+            kind.name().to_string()
+        } else {
+            format!("{}: {message}", kind.name())
+        };
+        let mut stack = summary.clone();
+        for frame in frames {
+            stack.push('\n');
+            stack.push_str(&frame.to_string());
+        }
+        object.set_data("name", Value::string(kind.name()));
+        object.set_data("message", Value::string(message));
+        object.define_property(
+            "stack",
+            Property::data_with(Value::string(stack), true, false, true),
+        );
+        Rc::new(RefCell::new(object))
+    }
+
+    pub(crate) fn type_error(&mut self, message: impl Into<String>) -> JsError {
+        self.make_error(ErrorKind::TypeError, message)
+    }
+
+    pub(crate) fn range_error(&mut self, message: impl Into<String>) -> JsError {
+        self.make_error(ErrorKind::RangeError, message)
+    }
+
+    pub(crate) fn reference_error(&mut self, message: impl Into<String>) -> JsError {
+        self.make_error(ErrorKind::ReferenceError, message)
+    }
+
+    pub(crate) fn syntax_error(&mut self, message: impl Into<String>) -> JsError {
+        self.make_error(ErrorKind::SyntaxError, message)
+    }
+
+    /// Converts an arbitrary thrown value into a `JsError` with the current stack.
+    pub(crate) fn error_from_thrown(&mut self, value: Value) -> JsError {
+        let frames = self.frames_now();
+        let summary = self.summarize_thrown(&value);
+        JsError::new(value, summary, frames)
+    }
+
+    pub(crate) fn summarize_thrown(&self, value: &Value) -> String {
+        match value {
+            Value::String(text) => format!("Uncaught {text}"),
+            Value::Object(obj) => {
+                let borrow = obj.borrow();
+                let name = own_data_string(&borrow, "name");
+                let message = own_data_string(&borrow, "message");
+                match (name, message) {
+                    (Some(name), Some(message)) if !message.is_empty() => {
+                        format!("{name}: {message}")
+                    }
+                    (Some(name), _) => name,
+                    _ => {
+                        drop(borrow);
+                        format!("Uncaught {}", self.preview_value(value))
+                    }
+                }
+            }
+            other => format!("Uncaught {}", other.primitive_to_string()),
+        }
+    }
+
+    /// Produces a short diagnostic representation of a value for console output.
+    pub(crate) fn preview_value(&self, value: &Value) -> String {
+        match value {
+            Value::Undefined => "undefined".to_string(),
+            Value::Null => "null".to_string(),
+            Value::Bool(value) => value.to_string(),
+            Value::Number(value) => crate::value::number_to_string(*value),
+            Value::String(value) => value.to_string(),
+            Value::Object(obj) => {
+                let borrow = obj.borrow();
+                match &borrow.kind {
+                    ObjectKind::Array { length } => {
+                        let length = *length;
+                        let mut parts = Vec::new();
+                        for index in 0..length.min(100) {
+                            let key = index.to_string();
+                            let item =
+                                borrow.own_property(&key).and_then(|property| {
+                                    match &property.kind {
+                                        PropertyKind::Data { value, .. } => Some(value.clone()),
+                                        PropertyKind::Accessor { .. } => None,
+                                    }
+                                });
+                            match item {
+                                Some(item) => parts.push(format_value_preview(&item)),
+                                None => parts.push(String::new()),
+                            }
+                        }
+                        if length > 100 {
+                            parts.push("...".to_string());
+                        }
+                        format!("[ {} ]", parts.join(", "))
+                    }
+                    ObjectKind::Native(native) => format!("[Function: {}]", native.name),
+                    ObjectKind::Function(func) => {
+                        format!(
+                            "[Function: {}]",
+                            func.name.as_deref().unwrap_or("anonymous")
+                        )
+                    }
+                    ObjectKind::Bound(_) => "[Function: bound]".to_string(),
+                    ObjectKind::Promise(_) => "Promise {}".to_string(),
+                    ObjectKind::Host(_) => "[object Host]".to_string(),
+                    ObjectKind::Ordinary => {
+                        if borrow.class == "Error" {
+                            let name = own_data_string(&borrow, "name")
+                                .unwrap_or_else(|| "Error".to_string());
+                            let message = own_data_string(&borrow, "message").unwrap_or_default();
+                            if message.is_empty() {
+                                name
+                            } else {
+                                format!("{name}: {message}")
+                            }
+                        } else if borrow.class == "Object" {
+                            let entries: Vec<String> = borrow
+                                .properties
+                                .iter()
+                                .filter(|(_, prop)| prop.enumerable)
+                                .filter_map(|(key, prop)| match &prop.kind {
+                                    PropertyKind::Data { value, .. } => {
+                                        Some(format!("{key}: {}", format_value_preview(value)))
+                                    }
+                                    PropertyKind::Accessor { .. } => None,
+                                })
+                                .take(50)
+                                .collect();
+                            format!("{{ {} }}", entries.join(", "))
+                        } else {
+                            format!("[object {}]", borrow.class)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns the shared empty object prototype.
+    #[must_use]
+    pub fn object_proto(&self) -> ObjRef {
+        self.intrinsics.object_proto.clone()
+    }
+
+    pub(crate) fn new_object(&self) -> ObjRef {
+        Rc::new(RefCell::new(Object::new(Some(
+            self.intrinsics.object_proto.clone(),
+        ))))
+    }
+
+    pub(crate) fn new_object_with_proto(&self, proto: Option<ObjRef>) -> ObjRef {
+        Rc::new(RefCell::new(Object::new(proto)))
+    }
+
+    pub(crate) fn new_array(&self, items: Vec<Value>) -> ObjRef {
+        let length = items.len() as u32;
+        let mut object = Object::array(Some(self.intrinsics.array_proto.clone()), length);
+        for (index, item) in items.into_iter().enumerate() {
+            object.set_data(index.to_string(), item);
+        }
+        Rc::new(RefCell::new(object))
+    }
+
+    pub(crate) fn new_array_value(&self, items: Vec<Value>) -> Value {
+        Value::Object(self.new_array(items))
+    }
+
+    /// Collects array elements 0..length from an object, or chars from a string.
+    pub(crate) fn iterable_values(
+        &mut self,
+        doc: &mut Document,
+        value: &Value,
+    ) -> Result<Vec<Value>, JsError> {
+        match value {
+            Value::String(text) => Ok(text.chars().map(|c| Value::string(c.to_string())).collect()),
+            Value::Object(obj) => {
+                let length = match obj.borrow().kind {
+                    ObjectKind::Array { length } => length as usize,
+                    _ => {
+                        return Err(self.type_error(
+                            "value is not iterable (only arrays and strings are supported)",
+                        ));
+                    }
+                };
+                let mut out = Vec::with_capacity(length);
+                for index in 0..length {
+                    let key = index.to_string();
+                    let item = self.get_property(doc, value, &key)?;
+                    out.push(item);
+                }
+                Ok(out)
+            }
+            _ => {
+                Err(self
+                    .type_error("value is not iterable (only arrays and strings are supported)"))
+            }
+        }
+    }
+
+    pub(crate) fn get_property(
+        &mut self,
+        doc: &mut Document,
+        value: &Value,
+        key: &str,
+    ) -> Result<Value, JsError> {
+        match value {
+            Value::Null | Value::Undefined => {
+                let name = if value.is_null() { "null" } else { "undefined" };
+                Err(self.type_error(format!(
+                    "Cannot read properties of {name} (reading '{key}')"
+                )))
+            }
+            Value::String(text) => {
+                if key == "length" {
+                    return Ok(Value::Number(text.chars().count() as f64));
+                }
+                if let Some(index) = parse_array_index(key) {
+                    if let Some(ch) = text.chars().nth(index as usize) {
+                        return Ok(Value::string(ch.to_string()));
+                    }
+                    return Ok(Value::Undefined);
+                }
+                self.get_from_proto(
+                    doc,
+                    &Value::Object(self.intrinsics.string_proto.clone()),
+                    key,
+                    value.clone(),
+                )
+            }
+            Value::Number(_) => self.get_from_proto(
+                doc,
+                &Value::Object(self.intrinsics.number_proto.clone()),
+                key,
+                value.clone(),
+            ),
+            Value::Bool(_) => self.get_from_proto(
+                doc,
+                &Value::Object(self.intrinsics.boolean_proto.clone()),
+                key,
+                value.clone(),
+            ),
+            Value::Object(obj) => {
+                let mut current = Some(obj.clone());
+                let mut guard = 0usize;
+                while let Some(cursor) = current {
+                    guard += 1;
+                    if guard > 10_000 {
+                        return Err(self.range_error("prototype chain is too deep"));
+                    }
+                    let own = {
+                        let borrow = cursor.borrow();
+                        if let ObjectKind::Array { length } = borrow.kind
+                            && key == "length"
+                        {
+                            Some(Property::data(Value::Number(length as f64)))
+                        } else {
+                            borrow.own_property(key).cloned()
+                        }
+                    };
+                    if let Some(property) = own {
+                        return self.read_property(doc, &property, value.clone());
+                    }
+                    current = cursor.borrow().prototype.clone();
+                }
+                Ok(Value::Undefined)
+            }
+        }
+    }
+
+    fn get_from_proto(
+        &mut self,
+        doc: &mut Document,
+        proto_value: &Value,
+        key: &str,
+        receiver: Value,
+    ) -> Result<Value, JsError> {
+        let Some(obj) = proto_value.as_object() else {
+            return Ok(Value::Undefined);
+        };
+        let mut current = Some(obj.clone());
+        let mut guard = 0;
+        while let Some(cursor) = current {
+            guard += 1;
+            if guard > 10_000 {
+                return Err(self.range_error("prototype chain is too deep"));
+            }
+            let own = cursor.borrow().own_property(key).cloned();
+            if let Some(property) = own {
+                return self.read_property(doc, &property, receiver);
+            }
+            current = cursor.borrow().prototype.clone();
+        }
+        Ok(Value::Undefined)
+    }
+
+    fn read_property(
+        &mut self,
+        doc: &mut Document,
+        property: &Property,
+        receiver: Value,
+    ) -> Result<Value, JsError> {
+        match &property.kind {
+            PropertyKind::Data { value, .. } => Ok(value.clone()),
+            PropertyKind::Accessor { get, .. } => match get {
+                Some(getter) => self.call_value(doc, getter, receiver, &[]),
+                None => Ok(Value::Undefined),
+            },
+        }
+    }
+
+    pub(crate) fn set_property(
+        &mut self,
+        doc: &mut Document,
+        base: &Value,
+        key: &str,
+        value: Value,
+        strict: bool,
+    ) -> Result<(), JsError> {
+        let Value::Object(obj) = base else {
+            if strict {
+                return Err(self.type_error(format!(
+                    "Cannot create property '{key}' on {}",
+                    base.type_of()
+                )));
+            }
+            return Ok(());
+        };
+        {
+            let mut borrow = obj.borrow_mut();
+            if let ObjectKind::Array { length: _ } = borrow.kind {
+                if key == "length" {
+                    let new_len = match &value {
+                        Value::Number(number) if number.is_finite() && *number >= 0.0 => {
+                            let floor = number.trunc();
+                            if floor > f64::from(u32::MAX) {
+                                return Err(self.range_error("Invalid array length"));
+                            }
+                            floor as u32
+                        }
+                        _ => return Err(self.range_error("Invalid array length")),
+                    };
+                    borrow.properties.retain(|(name, _)| {
+                        parse_array_index(name).is_none_or(|index| index < new_len)
+                    });
+                    if let ObjectKind::Array { length } = &mut borrow.kind {
+                        *length = new_len;
+                    }
+                    return Ok(());
+                }
+                if let Some(index) = parse_array_index(key) {
+                    let new_len = index
+                        .checked_add(1)
+                        .ok_or_else(|| self.range_error("Invalid array length"))?;
+                    if key != "0" && key.starts_with('0') {
+                        // non-canonical indices are ordinary string properties
+                    } else {
+                        borrow.define_property(key, Property::data(value));
+                        if let ObjectKind::Array { length } = &mut borrow.kind {
+                            if new_len > *length {
+                                *length = new_len;
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        let own = {
+            let mut borrow = obj.borrow_mut();
+            if let Some(property) = borrow.own_property_mut(key) {
+                match &mut property.kind {
+                    PropertyKind::Data {
+                        value: slot,
+                        writable,
+                    } => {
+                        if *writable {
+                            *slot = value.clone();
+                            true
+                        } else {
+                            return if strict {
+                                Err(self.type_error(format!(
+                                    "Cannot assign to read only property '{key}'"
+                                )))
+                            } else {
+                                Ok(())
+                            };
+                        }
+                    }
+                    PropertyKind::Accessor { set, .. } => {
+                        let setter = set.clone();
+                        drop(borrow);
+                        if let Some(setter) = setter {
+                            self.call_value(doc, &setter, base.clone(), &[value])?;
+                            return Ok(());
+                        }
+                        return if strict {
+                            Err(self.type_error(format!(
+                                "Cannot set property '{key}' which has only a getter"
+                            )))
+                        } else {
+                            Ok(())
+                        };
+                    }
+                }
+            } else {
+                false
+            }
+        };
+        if own {
+            return Ok(());
+        }
+        // Look for an inherited accessor setter or non-writable property.
+        let mut proto = obj.borrow().prototype.clone();
+        let mut guard = 0;
+        while let Some(cursor) = proto {
+            guard += 1;
+            if guard > 10_000 {
+                return Err(self.range_error("prototype chain is too deep"));
+            }
+            let found = {
+                let borrow = cursor.borrow();
+                borrow.own_property(key).cloned()
+            };
+            if let Some(property) = found {
+                match property.kind {
+                    PropertyKind::Accessor { set, .. } => {
+                        if let Some(setter) = set {
+                            self.call_value(doc, &setter, base.clone(), &[value])?;
+                            return Ok(());
+                        }
+                        return if strict {
+                            Err(self.type_error(format!(
+                                "Cannot set property '{key}' which has only a getter"
+                            )))
+                        } else {
+                            Ok(())
+                        };
+                    }
+                    PropertyKind::Data {
+                        writable: false, ..
+                    } => {
+                        return if strict {
+                            Err(self
+                                .type_error(format!("Cannot assign to read only property '{key}'")))
+                        } else {
+                            Ok(())
+                        };
+                    }
+                    PropertyKind::Data { writable: true, .. } => break,
+                }
+            }
+            proto = cursor.borrow().prototype.clone();
+        }
+        obj.borrow_mut().define_property(key, Property::data(value));
+        Ok(())
+    }
+
+    pub(crate) fn delete_property(
+        &mut self,
+        base: &Value,
+        key: &str,
+        strict: bool,
+    ) -> Result<bool, JsError> {
+        let Value::Object(obj) = base else {
+            return Ok(true);
+        };
+        let mut borrow = obj.borrow_mut();
+        if let ObjectKind::Array { .. } = borrow.kind
+            && key == "length"
+        {
+            return if strict {
+                Err(self.type_error("Cannot delete property 'length' of array"))
+            } else {
+                Ok(false)
+            };
+        }
+        let existing = borrow.own_property(key).cloned();
+        match existing {
+            None => Ok(true),
+            Some(property) if property.configurable => {
+                borrow.remove_own(key);
+                Ok(true)
+            }
+            Some(_) => {
+                if strict {
+                    Err(self.type_error(format!("Cannot delete property '{key}'")))
+                } else {
+                    Ok(false)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn get_identifier(
+        &mut self,
+        doc: &mut Document,
+        name: &str,
+    ) -> Result<Value, JsError> {
+        let mut current = Some(self.env.clone());
+        while let Some(env) = current {
+            let (binding, global) = {
+                let borrow = env.borrow();
+                (
+                    borrow.bindings.get(name).cloned(),
+                    if borrow.is_global {
+                        borrow.global.clone()
+                    } else {
+                        None
+                    },
+                )
+            };
+            if let Some(binding) = binding {
+                if !binding.initialized {
+                    return Err(self
+                        .reference_error(format!("Cannot access '{name}' before initialization")));
+                }
+                return Ok(binding.value);
+            }
+            if let Some(global) = global {
+                let has = {
+                    let borrow = global.borrow();
+                    borrow.own_property(name).is_some()
+                };
+                if has {
+                    return self.get_property(doc, &Value::Object(global), name);
+                }
+            }
+            current = env.borrow().parent.clone();
+        }
+        Err(self.reference_error(format!("{name} is not defined")))
+    }
+
+    pub(crate) fn has_identifier(&self, name: &str) -> bool {
+        let mut current = Some(self.env.clone());
+        while let Some(env) = current {
+            let borrow = env.borrow();
+            if borrow.bindings.contains_key(name) {
+                return true;
+            }
+            if borrow.is_global
+                && let Some(global) = &borrow.global
+                && global.borrow().own_property(name).is_some()
+            {
+                return true;
+            }
+            current = borrow.parent.clone();
+        }
+        false
+    }
+
+    pub(crate) fn declare_lexical(
+        &mut self,
+        env: &EnvRef,
+        name: &str,
+        value: Value,
+        mutable: bool,
+    ) {
+        env.borrow_mut().bindings.insert(
+            name.to_string(),
+            Binding {
+                value,
+                mutable,
+                initialized: true,
+            },
+        );
+    }
+
+    pub(crate) fn declare_var(&mut self, name: &str, value: Option<Value>) -> EnvRef {
+        let mut current = self.env.clone();
+        loop {
+            let (is_function, is_global, parent, exists) = {
+                let borrow = current.borrow();
+                (
+                    borrow.is_function,
+                    borrow.is_global,
+                    borrow.parent.clone(),
+                    borrow.bindings.contains_key(name),
+                )
+            };
+            if is_function {
+                if is_global {
+                    let has_property = {
+                        let borrow = current.borrow();
+                        borrow
+                            .global
+                            .as_ref()
+                            .is_some_and(|global| global.borrow().own_property(name).is_some())
+                    };
+                    if let Some(value) = value
+                        && let Some(global) = current.borrow().global.clone()
+                    {
+                        let mut global_borrow = global.borrow_mut();
+                        match global_borrow.own_property_mut(name) {
+                            Some(property) => {
+                                if let PropertyKind::Data { value: slot, .. } = &mut property.kind {
+                                    *slot = value;
+                                }
+                            }
+                            None => global_borrow.set_data(name.to_string(), value),
+                        }
+                    } else if !exists && !has_property {
+                        if let Some(global) = current.borrow().global.clone() {
+                            global
+                                .borrow_mut()
+                                .set_data(name.to_string(), Value::Undefined);
+                        }
+                    }
+                } else if !exists {
+                    current.borrow_mut().bindings.insert(
+                        name.to_string(),
+                        Binding {
+                            value: value.unwrap_or(Value::Undefined),
+                            mutable: true,
+                            initialized: true,
+                        },
+                    );
+                } else if let Some(value) = value {
+                    if let Some(binding) = current.borrow_mut().bindings.get_mut(name) {
+                        binding.value = value;
+                    }
+                }
+                return current;
+            }
+            let Some(parent) = parent else {
+                return current;
+            };
+            current = parent;
+        }
+    }
+
+    pub(crate) fn create_function_value(
+        &mut self,
+        node: &FunctionNode,
+        env: EnvRef,
+        source: Rc<SourceFile>,
+    ) -> Value {
+        let function = FunctionData {
+            name: node.name.clone(),
+            params: node.params.clone(),
+            body: FunctionBody::Block(node.body.clone()),
+            env,
+            strict: node.strict,
+            source,
+            span: node.span,
+            is_arrow: false,
+            lexical_this: None,
+        };
+        let (obj, _) = self.make_function_object(function);
+        Value::Object(obj)
+    }
+
+    pub(crate) fn create_arrow_value(
+        &mut self,
+        arrow: &ArrowFunction,
+        env: EnvRef,
+        source: Rc<SourceFile>,
+        lexical_this: Value,
+    ) -> Value {
+        let body = match &arrow.body {
+            ArrowBody::Block(stmts) => FunctionBody::Block(stmts.clone()),
+            ArrowBody::Expr(expr) => FunctionBody::Expr(expr.clone()),
+        };
+        let function = FunctionData {
+            name: None,
+            params: arrow.params.clone(),
+            body,
+            env,
+            strict: arrow.strict,
+            source,
+            span: arrow.span,
+            is_arrow: true,
+            lexical_this: Some(lexical_this),
+        };
+        let (obj, _) = self.make_function_object(function);
+        Value::Object(obj)
+    }
+
+    /// Creates a function object and its `.prototype` object.
+    pub(crate) fn make_function_object(&self, function: FunctionData) -> (ObjRef, ObjRef) {
+        let prototype_prop = Rc::new(RefCell::new(Object::new(Some(
+            self.intrinsics.object_proto.clone(),
+        ))));
+        let mut object = Object::new(Some(self.intrinsics.function_proto.clone()));
+        object.class = "Function".to_string();
+        let name = function.name.clone();
+        let param_count = function.params.len();
+        let is_arrow = function.is_arrow;
+        object.kind = ObjectKind::Function(function);
+        object.set_data("name", Value::string(name.unwrap_or_default()));
+        object.define_property(
+            "length",
+            Property::data_with(Value::Number(param_count as f64), false, false, true),
+        );
+        if !is_arrow {
+            object.define_property(
+                "prototype",
+                Property::data_with(Value::Object(prototype_prop.clone()), true, false, false),
+            );
+        }
+        let object = Rc::new(RefCell::new(object));
+        if !is_arrow {
+            prototype_prop
+                .borrow_mut()
+                .set_data("constructor", Value::Object(object.clone()));
+        }
+        (object, prototype_prop)
+    }
+
+    pub(crate) fn make_native_function(&self, name: &str, length: usize, func: NativeFn) -> Value {
+        Value::Object(make_native(
+            name,
+            length,
+            Some(self.intrinsics.function_proto.clone()),
+            func,
+        ))
+    }
+
+    pub(crate) fn new_promise(&self) -> (ObjRef, Rc<RefCell<PromiseData>>) {
+        let data = Rc::new(RefCell::new(PromiseData {
+            status: PromiseStatus::Pending,
+            reactions: Vec::new(),
+            handled: false,
+        }));
+        let mut object = Object::new(Some(self.intrinsics.promise_proto.clone()));
+        object.class = "Promise".to_string();
+        object.kind = ObjectKind::Promise(data.clone());
+        (Rc::new(RefCell::new(object)), data)
+    }
+
+    /// Calls a callable value.
+    pub(crate) fn call_value(
+        &mut self,
+        doc: &mut Document,
+        callee: &Value,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Value, JsError> {
+        let Value::Object(object) = callee else {
+            return Err(self.type_error("value is not a function"));
+        };
+        enum Callable {
+            Native(crate::value::NativeFunction),
+            Function(FunctionData),
+            Bound(BoundData),
+            None,
+        }
+        let callable = {
+            let borrow = object.borrow();
+            match &borrow.kind {
+                ObjectKind::Native(native) => Callable::Native(native.clone()),
+                ObjectKind::Function(function) => Callable::Function(function.clone()),
+                ObjectKind::Bound(bound) => Callable::Bound(bound.clone()),
+                _ => Callable::None,
+            }
+        };
+        match callable {
+            Callable::Native(native) => (native.func)(self, doc, this, args),
+            Callable::Function(function) => {
+                self.invoke_user_function(doc, function, Some(object.clone()), this, args)
+            }
+            Callable::Bound(bound) => {
+                let mut combined = bound.args.clone();
+                combined.extend_from_slice(args);
+                self.call_value(doc, &bound.target, bound.this.clone(), &combined)
+            }
+            Callable::None => Err(self.type_error("value is not a function")),
+        }
+    }
+
+    pub(crate) fn invoke_user_function(
+        &mut self,
+        doc: &mut Document,
+        function: FunctionData,
+        callee_object: Option<ObjRef>,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Value, JsError> {
+        if self.call_stack.len() >= self.max_call_depth {
+            return Err(self.range_error("Maximum call stack size exceeded"));
+        }
+        let this_binding = if function.is_arrow {
+            function.lexical_this.clone().unwrap_or(Value::Undefined)
+        } else if function.strict {
+            this
+        } else if this.is_nullish() {
+            Value::Object(self.global.clone())
+        } else {
+            this
+        };
+        let name = function.name.clone();
+        let source = function.source.clone();
+        let def_span = function.span;
+        self.push_frame(
+            name.clone(),
+            source,
+            def_span,
+            this_binding,
+            function.strict,
+        );
+        let saved_env = self.env.clone();
+        let env = Env::function(function.env.clone());
+        self.env = env.clone();
+        let result = (|| -> Result<Value, JsError> {
+            if !function.is_arrow {
+                let arguments = self.new_array_value(args.to_vec());
+                self.declare_lexical(&env, "arguments", arguments, true);
+            }
+            if let (Some(fname), Some(callee)) = (&function.name, &callee_object)
+                && !env.borrow().bindings.contains_key(fname)
+            {
+                self.declare_lexical(&env, fname, Value::Object(callee.clone()), true);
+            }
+            for (index, param) in function.params.iter().enumerate() {
+                let mut value = args.get(index).cloned().unwrap_or(Value::Undefined);
+                if value.is_undefined()
+                    && let Some(default) = &param.default
+                {
+                    value = self.eval_expr(doc, default)?;
+                }
+                self.declare_lexical(&env, &param.name, value, true);
+            }
+            match &function.body {
+                FunctionBody::Block(body) => {
+                    self.hoist_block(doc, body, &env)?;
+                    match self.exec_statements(doc, body)? {
+                        Control::Return(value) => Ok(value),
+                        _ => Ok(Value::Undefined),
+                    }
+                }
+                FunctionBody::Expr(expr) => self.eval_expr(doc, expr),
+            }
+        })();
+        self.env = saved_env;
+        self.pop_frame();
+        result
+    }
+
+    /// Constructs an object with `new`.
+    pub(crate) fn construct_value(
+        &mut self,
+        doc: &mut Document,
+        callee: &Value,
+        args: &[Value],
+    ) -> Result<Value, JsError> {
+        let Value::Object(object) = callee else {
+            return Err(self.type_error("value is not a constructor"));
+        };
+        enum Callable {
+            Native(crate::value::NativeFunction),
+            Function(FunctionData),
+            None,
+        }
+        let callable = {
+            let borrow = object.borrow();
+            match &borrow.kind {
+                ObjectKind::Native(native) => Callable::Native(native.clone()),
+                ObjectKind::Function(function) => {
+                    if function.is_arrow {
+                        Callable::None
+                    } else {
+                        Callable::Function(function.clone())
+                    }
+                }
+                _ => Callable::None,
+            }
+        };
+        match callable {
+            Callable::Native(native) => {
+                let proto = self
+                    .get_property(doc, callee, "prototype")
+                    .ok()
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_else(|| self.intrinsics.object_proto.clone());
+                let this = self.new_object_with_proto(Some(proto));
+                let this_value = Value::Object(this.clone());
+                let result = (native.func)(self, doc, this_value.clone(), args)?;
+                if result.is_object() {
+                    Ok(result)
+                } else {
+                    Ok(this_value)
+                }
+            }
+            Callable::Function(function) => {
+                let proto = self
+                    .get_property(doc, callee, "prototype")
+                    .ok()
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_else(|| self.intrinsics.object_proto.clone());
+                let this = self.new_object_with_proto(Some(proto));
+                let this_value = Value::Object(this.clone());
+                let result = self.invoke_user_function(
+                    doc,
+                    function,
+                    Some(object.clone()),
+                    this_value.clone(),
+                    args,
+                )?;
+                if result.is_object() {
+                    Ok(result)
+                } else {
+                    Ok(this_value)
+                }
+            }
+            Callable::None => Err(self.type_error("value is not a constructor")),
+        }
+    }
+}
+
+fn own_data_string(object: &Object, key: &str) -> Option<String> {
+    match &object.own_property(key)?.kind {
+        PropertyKind::Data { value, .. } => match value {
+            Value::String(text) => Some(text.to_string()),
+            Value::Number(number) => Some(crate::value::number_to_string(*number)),
+            Value::Bool(value) => Some(value.to_string()),
+            Value::Null => Some("null".to_string()),
+            Value::Undefined => Some("undefined".to_string()),
+            Value::Object(_) => None,
+        },
+        PropertyKind::Accessor { .. } => None,
+    }
+}
+
+fn format_value_preview(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("'{text}'"),
+        Value::Undefined => "undefined".to_string(),
+        Value::Null => "null".to_string(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(value) => crate::value::number_to_string(*value),
+        Value::Object(obj) => {
+            let borrow = obj.borrow();
+            if let ObjectKind::Array { length } = borrow.kind {
+                return format!("[Array({length})]");
+            }
+            if borrow.class == "Function" {
+                return "[Function]".to_string();
+            }
+            "[Object]".to_string()
+        }
+    }
+}
+
+fn parse_array_index(key: &str) -> Option<u32> {
+    if key.is_empty() || key.len() > 10 {
+        return None;
+    }
+    if !key.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if key.len() > 1 && key.starts_with('0') {
+        return None;
+    }
+    let index: u32 = key.parse().ok()?;
+    if index == u32::MAX {
+        return None;
+    }
+    Some(index)
+}

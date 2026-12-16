@@ -4,12 +4,12 @@ Status date: 2026-12-16.
 
 ## Current state
 
-Phases 1–4 are implemented with **zero external runtime or dev dependencies**. Phase 5 adds exactly two direct third-party dependencies, both pinned in `Cargo.lock` and approved by ADR-0023:
+Phases 1–4 and Phase 6 (`vanta-js`) are implemented with **zero external runtime or dev dependencies**. `vanta-js` uses only `std`, `vanta-dom`, and `vanta-css`. Phase 5 adds exactly two direct third-party dependencies, both pinned in `Cargo.lock` and approved by ADR-0023:
 
 - `wgpu = "=31.0.1"` (`default-features = false`; features `std`, `wgsl`, `vulkan`, `gles`; licence MIT OR Apache-2.0) for GPU drawing: the headless offscreen-texture/readback path and the surface presentation path. Chosen because the brief requires wgpu and re-implementing a WebGPU GPU abstraction is out of scope.
 - `winit = "=0.30.13"` (`default-features = false`; features `x11`, `wayland`, `wayland-dlopen`, `rwh_06`; licence Apache-2.0) for window creation, surface creation, and the event loop. Chosen because the brief requires a winit window path; platform window APIs are not re-implemented.
 
-`Cargo.lock` has **246 package entries**: 8 VANTA workspace crates (`vanta`, `vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`, `vanta-layout`, `vanta-renderer`) plus **238 registry crates** pulled by the wgpu/winit feature sets above (including `windows-sys`/`wayland`/`x11` bindings, `naga`, `wgpu-hal`, `wgpu-core`, `rustix`, etc.). These dependency versions are exact-pinned in the manifest and lockfile.
+`Cargo.lock` has **247 package entries**: 9 VANTA workspace crates (`vanta`, `vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`, `vanta-layout`, `vanta-renderer`, `vanta-js`) plus **238 registry crates** pulled by the wgpu/winit feature sets above (including `windows-sys`/`wayland`/`x11` bindings, `naga`, `wgpu-hal`, `wgpu-core`, `rustix`, etc.). These dependency versions are exact-pinned in the manifest and lockfile.
 
 All other subsystems and harnesses remain first-party, no third-party crate added: HTML tokenizer/character-reference table/DOM/CSS/layout/formatting, in-house PNG decoder and bounded zlib/DEFLATE inflater (`png.rs`, `inflate.rs`), built-in 5×7 ASCII bitmap font (`font.rs`, `font_data.rs`), tests, examples, and benchmark harnesses (`benches/phase1.rs`, `phase3.rs`, `phase4.rs`, `phase5.rs`; `std::time::Instant`/`std::hint::black_box` only, no Criterion). The WPT tree-construction and `css-parsing-tests` probes are development-only scripts using Python's standard library.
 

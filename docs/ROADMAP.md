@@ -21,7 +21,7 @@ VANTA is an independent browser engine written from scratch in Rust. It does not
 | 3 | CSS | Complete for the documented scope | Custom CSS Syntax 3 tokenizer/parser and An+B, Selectors 4 subset with matching against Phase 2 DOM, `@media` subset, cascade/inheritance/CSS-wide keywords, and 53 computed longhands with shorthands (30 core plus 23 layout properties added in Phase 4). Known gaps are listed in `docs/KNOWN_GAPS.md`. |
 | 4 | Layout | Complete for the documented scope | `vanta-layout`: box model/box tree, block flow and margin collapsing, inline formatting/line breaking/white-space with pluggable `FontMetrics`, relative/absolute/fixed positioning and basic z-order, flexbox for the supported flex property set, overflow/scrolling/clipping, diagnostics, tests, snapshot, and benchmarks. Grid layout and sticky positioning are explicit known gaps. |
 | 5 | Rendering | Complete for the documented scope; GPU/window runtime unverified on the build VM | `vanta-renderer`: display list from layout, CPU reference rasterizer, first-party 5×7 ASCII bitmap text, first-party PNG/DEFLATE decoder, axis-aligned clipping, source-over alpha, basic z-order paint, dirty-region repaint, wgpu headless + winit window paths (compile/lint verified; no adapter/display existed to execute them), tests, fixtures, benchmarks, ADRs. Gaps in `docs/KNOWN_GAPS.md`. |
-| 6 | JavaScript | Planned | Custom lexer/parser/interpreter, objects, closures, exceptions, DOM bindings, event loop, timers, promises. |
+| 6 | JavaScript | Complete for the documented subset | `vanta-js`: custom tokenizer, spanned parser/AST with early errors, tree-walking interpreter, objects/prototypes/closures, exceptions with stack traces, selected built-ins, DOM bindings over Phase 2 DOM, deterministic microtask/timer event loop. Explicit gaps (classes, generators, async/await, templates, regex, destructuring, `for...in`, BigInt, GC, test262, page-load wiring) are in `docs/KNOWN_GAPS.md`. |
 | 7 | Networking | Planned | URL, DNS, HTTP/1.1, HTTP/2, TLS verification, HTTP/3 feasibility, caching, cookies, same-origin. |
 | 8 | Browser | Planned | Address bar, navigation, tabs, history, bookmarks, downloads, private profiles, settings, diagnostics. |
 | 9 | Security and compatibility | Planned | Origin isolation, process/task isolation, CSP, secure cookies, permissions, sandboxing, conformance and malicious-content testing. Security work also runs continuously from Phase 1. |
@@ -276,7 +276,15 @@ it had no GPU adapter and no display server (ADR-0027).
 
 ## Phase 6 — JavaScript
 
-**Status:** Planned.
+**Status:** Complete for the documented subset (2026-12-16). ADR-0028 (value
+model), ADR-0029 (parser/interpreter), ADR-0030 (DOM bindings/event loop).
+Delivered in `crates/vanta-js` with spec `docs/specs/06-javascript.md`,
+12 integration tests plus a Node differential check, and `benches/phase6.rs`.
+Not delivered: GC (Rc cycles leak until runtime drop), test262 runner,
+page-load/HTML script execution wiring, classes/generators/async/await,
+templates, regex literals, destructuring/spread/rest, `for...in`, BigInt,
+Date/RegExp/Map/Set, unhandled-rejection reporting, and Web IDL/live
+collections; see `docs/KNOWN_GAPS.md`.
 
 **Goal:** Execute JavaScript for web pages with a custom engine, initially an interpreter, and connect it to the DOM and event loop.
 

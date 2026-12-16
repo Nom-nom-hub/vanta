@@ -117,9 +117,12 @@ Run from the workspace root with a Rust toolchain installed.
 | Phase 3 benchmark | `cargo bench --bench phase3` |
 | Phase 4 benchmark | `cargo bench --bench phase4` |
 | Phase 5 benchmark | `cargo bench --bench phase5` |
+| Phase 6 benchmark | `cargo bench --bench phase6` |
 | Top-level CSS tests | `cargo test --test css_tokenizer --test css_parser --test css_selectors --test css_style` |
 | Top-level layout tests | `cargo test --test layout_phase4` |
 | Top-level renderer tests | `cargo test --test render_phase5` |
+| Top-level JavaScript tests | `cargo test --test js_phase6 --test js_node_diff` |
+| Run a JS fixture | `cargo run --example run_js -- tests/fixtures/phase6_core.js` |
 | Renderer unit tests | `cargo test -p vanta-renderer --lib` |
 | Open an HTML file in a window (needs a display and GPU adapter) | `cargo run --example render_window -- tests/fixtures/simple.html` |
 | Dump CSS parse output | `cargo run --example dump_css -- <mode> < input.css` (modes listed in `examples/dump_css.rs`) |
@@ -393,6 +396,47 @@ regression test.
   presentation, GPU-vs-CPU pixel equivalence, PNG/inflate fuzzing, and
   screenshot tests (no adapter or display server on the build VM).
 
+### 7.11 Phase 6 JavaScript
+
+- Unit/parser tests in `tests/js_phase6.rs`: spanned AST parsing, parser depth
+  limits (`ParserOptions`), negative syntax error table (templates, regex
+  literals, classes, generators, destructuring, spread, `for...in`, optional
+  chaining, unterminated tokens/literals), early-error table (const
+  initializer, duplicate lexical/var collisions, duplicate params, return/break/
+  continue context and labels, invalid assignment target, strict delete,
+  duplicate `switch` default). `parse_script` errors are asserted for kind
+  (`Syntax` vs `Early`) and message fragment.
+- Fixture scripts: `tests/fixtures/phase6_core.js` (100+ runtime assertions
+  over operators, numbers, strings, arrays, objects, JSON, Math, closures,
+  `this`, prototypes, classes absent, try/catch/finally, loops, for-of, switch,
+  arrows, default parameters, `arguments`, parseInt/parseFloat),
+  `phase6_dom.html` + `phase6_dom.js` (getElementById/querySelector/
+  querySelectorAll, `textContent`, attributes, `classList` add/toggle/replace/
+  length/item, `style` properties, createElement/appendChild, Event listeners),
+  `phase6_events.js` (microtask vs timeout FIFO ordering, promise chain,
+  rejection catch, queueMicrotask, clearTimeout, timer arguments),
+  `phase6_errors.js` (caught TypeError stack, timer callback throw), and
+  `phase6_differential.js` (deterministic JSON output for Node comparison).
+- DOM assertion path: run script on a document parsed from the HTML fixture,
+  assert DOM mutations directly through `Document` getters, then recompute
+  Phase 3 styles (`compute_styles`) and Phase 4 layout (`layout_document`) and
+  assert computed color/width/background/font-weight and that the appended
+  node has a layout box with its text.
+- Events: host `Runtime::dispatch_event` and JS `dispatchEvent` assert
+  capture/target/bubble order with `eventPhase`, `target`, `preventDefault`
+  cancellation, `stopPropagation`, `removeEventListener`, `once`, and passive
+  listeners that cannot cancel. Listener exceptions are asserted to land in
+  `uncaught_errors` while later listeners still run.
+- Scheduling: exact console line order proves sync code -> microtasks (FIFO
+  chains) -> 0 ms timers -> 10 ms timers, `advance_time` partial steps,
+  `clearTimeout`, and loop starvation cap via >10,000 timer tasks.
+- Stack traces: caught error `stack` includes function names; uncaught throw
+  frames include `inner`, `middle`, and top-level with line numbers.
+- Node differential: `tests/js_node_diff.rs` runs `node` on
+  `phase6_differential.js` and compares stdout byte-for-byte with the engine;
+  if `node` is absent it prints a skip message and returns without failing.
+  Node is only a test expectation oracle, never a dependency.
+
 ## 8. Fuzzing and property testing (planned)
 
 - **Fuzzing:** `cargo-fuzz` targets for `parse_document`, `Tokenizer`, and
@@ -437,11 +481,12 @@ regression test.
 - Weaken an assertion, delete a test, or widen a tolerance to hide a regression.
 - Claim standards compliance from a small fixture set.
 
-## 12. Current Phase 5 results
+## 12. Current Phase 6 results
 
-Last run: 2026-12-16, Rust 1.100.1.
+Last run: 2026-12-16, Rust 1.100.1, Node v24.22.1 present for the differential
+check.
 
-- `cargo test --workspace`: **180 tests passed, 0 failed, 0 ignored**.
+- `cargo test --workspace`: **193 tests passed, 0 failed, 0 ignored**.
   Breakdown: `vanta-core` 6 unit tests, `vanta-dom` 2 unit tests,
   `vanta-html` 32 unit tests, `vanta-renderer` 11 unit tests,
   `tests/dom.rs` 9, `tests/dom_interfaces.rs` 10, `tests/events.rs` 7,
@@ -465,9 +510,13 @@ Last run: 2026-12-16, Rust 1.100.1.
 - External CSS parsing probe (`tools/css_parsing_probe.py /tmp/css-parsing-tests`):
   277 total, 277 passed, 0 failed across 9 files; 14 files skipped with
   printed reasons (byte-encoding stylesheets and CSS Color 3/4/5 fixtures).
-- Benchmark numbers for Phases 2, 3, 4 layout, and Phase 5 renderer
-  (`benches/phase5.rs`) are recorded in `docs/PERFORMANCE.md`. Phase 5
-  benchmarks ran on the CPU reference rasterizer only; no GPU/window
-  benchmark was possible on this VM.
+- Phase 6 JS differential check: `tests/js_node_diff.rs` compared the
+  engine output with Node v24.22.1 for `tests/fixtures/phase6_differential.js`
+  and matched byte-for-byte.
+- Benchmark numbers for Phases 2, 3, 4 layout, Phase 5 renderer
+  (`benches/phase5.rs`), and Phase 6 JavaScript (`benches/phase6.rs`: parse
+  53.5 µs/parse / 16.3 MB/s, run 213.8 µs, event-loop tick 0.8 µs) are
+  recorded in `docs/PERFORMANCE.md`. Phase 5 benchmarks ran on the CPU
+  reference rasterizer only; no GPU/window benchmark was possible on this VM.
 - The winit window path (`window::run_window`, `examples/render_window`) was
   compiled and clippy-checked, not run (no display server).

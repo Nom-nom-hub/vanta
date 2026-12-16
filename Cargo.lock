@@ -1629,6 +1629,7 @@ dependencies = [
  "vanta-css",
  "vanta-dom",
  "vanta-html",
+ "vanta-js",
  "vanta-layout",
  "vanta-renderer",
  "vanta-style",
@@ -1655,6 +1656,14 @@ name = "vanta-html"
 version = "0.1.0"
 dependencies = [
  "vanta-core",
+ "vanta-dom",
+]
+
+[[package]]
+name = "vanta-js"
+version = "0.1.0"
+dependencies = [
+ "vanta-css",
  "vanta-dom",
 ]
 

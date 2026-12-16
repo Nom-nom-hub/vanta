@@ -1,0 +1,32 @@
+//! First-party JavaScript engine for the VANTA Phase 6 subset.
+//!
+//! The engine has a hand-written tokenizer, recursive-descent parser with
+//! early errors, and a tree-walking interpreter. It binds to the Phase 2 DOM
+//! and runs a deterministic, host-driven event loop.
+#![forbid(unsafe_code)]
+
+/// Abstract syntax tree types.
+pub mod ast;
+mod builtins;
+/// Host DOM and event bindings.
+pub mod dom;
+mod env;
+mod error;
+mod eval;
+mod event_loop;
+mod json;
+/// Recursive-descent parser.
+pub mod parser;
+mod runtime;
+/// Source positions and parse errors.
+pub mod source;
+/// Tokenizer types and entry point.
+pub mod token;
+mod value;
+
+pub use error::{JsError, StackFrame};
+pub use parser::{ParserOptions, parse_script, parse_script_with};
+pub use runtime::{ConsoleEntry, ConsoleLevel, ErrorKind, Runtime};
+pub use source::{ParseError, ParseErrorKind, SourceFile, Span};
+pub use token::{Keyword, Punct, Token, TokenKind, tokenize};
+pub use value::{ObjRef, Property, PropertyKind, Value};

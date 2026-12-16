@@ -46,16 +46,28 @@ only at the edges; Phase 5 uses `wgpu` and `winit` inside `vanta-renderer`.
   not executed on the build VM (no GPU adapter, no display server); real font
   shaping, non-PNG formats, and full CSS compositing are explicit known gaps**
   listed in [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
-- **Phases 6–9 — JavaScript, networking, storage/browser, security/
-  compatibility:** planned and not started. No empty placeholder crates exist.
+- **Phase 6 — JavaScript:** implemented for the documented subset in the new
+  `vanta-js` crate: first-party tokenizer, spanned AST, recursive-descent
+  parser with early errors, tree-walking interpreter, objects/prototypes,
+  closures, exceptions with stack traces, selected built-ins, DOM bindings
+  through the Phase 2 DOM, and a deterministic host-driven event loop with
+  promises, microtasks, and timers. Classes, generators, async/await,
+  templates, regex literals, destructuring, `for...in`, BigInt, Date/RegExp/
+  Map/Set, and many other ECMAScript features are explicit known gaps; there
+  is no test262 pass claim and no page-load script wiring yet. See
+  [docs/specs/06-javascript.md](docs/specs/06-javascript.md) and
+  [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
+- **Phases 7–9 — networking, storage/browser, security/compatibility:**
+  planned and not started. No empty placeholder crates exist.
 
 The workspace has **two direct third-party dependencies**, both confined to
 `vanta-renderer`: `wgpu = "=31.0.1"` (features `std`, `wgsl`, `vulkan`, `gles`)
 and `winit = "=0.30.13"` (features `x11`, `wayland`, `wayland-dlopen`,
 `rwh_06`). `Cargo.lock` contains 238 transitive registry packages from those
-feature sets. Phases 1–4 use zero third-party crates. Workspace crates:
-`vanta`, `vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`,
-`vanta-layout`, `vanta-renderer`.
+feature sets. Phases 1–4 and 6 use zero third-party crates (`vanta-js` uses
+only `std`, `vanta-dom`, and `vanta-css`). Workspace crates: `vanta`,
+`vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`,
+`vanta-layout`, `vanta-renderer`, `vanta-js`.
 
 ## What works now
 
@@ -128,9 +140,10 @@ feature sets. Phases 1–4 use zero third-party crates. Workspace crates:
 - `examples/parse_html.rs`, `examples/dump_tree.rs`, `examples/dump_css.rs`,
   and `examples/render_window.rs`: parser diagnostics, html5lib-style tree
   dump, CSS parsing probe JSON output, and an HTML-file window viewer.
-- `benches/phase1.rs`, `benches/phase3.rs`, `benches/phase4.rs`, and
-  `benches/phase5.rs`: standard-library-only benchmark harnesses for HTML/DOM,
-  CSS/style, layout, and renderer display-list/paint/dirty repaint.
+- `benches/phase1.rs`, `benches/phase3.rs`, `benches/phase4.rs`,
+  `benches/phase5.rs`, and `benches/phase6.rs`: standard-library-only
+  benchmark harnesses for HTML/DOM, CSS/style, layout, renderer display-list/
+  paint/dirty repaint, and JS parse/run/event-loop tick.
 
 The parser follows the WHATWG HTML Living Standard as reviewed on 2026-12-16,
 including processing-instruction tokens/nodes and the folded select parsing
@@ -140,12 +153,16 @@ sanitizer.
 
 ## Not implemented (see docs/KNOWN_GAPS.md)
 
-- JavaScript execution, Web IDL bindings, live collections, selectors,
+- JavaScript beyond the documented Phase 6 subset (no classes, generators,
+  async/await, templates, regex literals, destructuring, spread/rest,
+  `for...in`, BigInt, Date/RegExp/Map/Set, `eval`, GC, test262 run, or
+  page-load script execution wiring); no Web IDL layer or live collections;
   shadow DOM, custom elements, mutation observers, ranges, and
   `insertAdjacentHTML`/`document.write`.
-- Event loop/timers, predefined UI event classes, default actions, inline
-  event handler attributes, and shadow-DOM retargeting; events are a Rust
-  foundation only.
+- Unified event loop with rendering/browser shell, predefined UI event
+  classes, default actions, inline event handler attributes, window event
+  targets, and shadow-DOM retargeting; Phase 6 JS listeners live in
+  `vanta-js` separately from Phase 2 Rust listeners.
 - Encoding sniffing/decoding from bytes and streaming parse input.
 - Upstream experimental `<selectedcontent>` select behavior.
 - CSS beyond the documented subset: full CSS Color 4/5 spaces/functions and
@@ -172,8 +189,7 @@ sanitizer.
   images/gradients, or full CSS stacking; no layout-driven damage tracking or
   GPU partial redraw; and the wgpu/winit runtime paths are unverified on
   hardware without a GPU adapter/display server (see docs/KNOWN_GAPS.md).
-- JavaScript, networking, storage, browser UI, CSP, sandboxing, and site
-  isolation.
+- Networking, storage, browser UI, CSP, sandboxing, and site isolation.
 - HTML sanitizer, fuzzing harness, and full conformance runners.
 - Legacy `serialize_node` returns an empty string for an unknown handle;
   checked serializers and HTML mutation APIs report typed errors instead.

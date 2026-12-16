@@ -1,0 +1,14 @@
+[package]
+name = "vanta-js"
+description = "VANTA first-party JavaScript engine (ES subset): lexer, parser, interpreter, built-ins, DOM bindings, event loop."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+vanta-css = { path = "../vanta-css" }
+vanta-dom = { path = "../vanta-dom" }

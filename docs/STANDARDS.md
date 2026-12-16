@@ -14,7 +14,7 @@ VANTA targets web standards where they are testable and practical, and records l
 | CSS and style | CSS Syntax 3, Selectors 4 (subset), CSS Cascading and Inheritance, CSS Values and Units, CSS Color (subset), CSS Media Queries (subset), property specs (Display, Box Model, Positioning, Overflow, Flexbox, Text, Fonts) | Phase 3 implemented for the documented subset, extended in Phase 4: CSS Syntax tokenizer/parser and An+B; selector subset with DOM matching and specificity; `@media` subset; cascade/inheritance/CSS-wide keywords; 53 computed longhands and documented shorthands including layout-needed properties. External CSS parsing probe: 277/277 passed across 9 files, 14 files skipped with reasons (byte-encoding stylesheets and CSS Color 3/4/5). _No full CSS conformance or modern-site compatibility claim._ Grid placement properties, transforms, calc(), and later CSS features are not implemented. |
 | Layout | CSS Box Model, CSS Display, CSS Inline Layout, CSS Text, CSS Positioning, CSS Overflow, CSS Flexbox (supported property set); CSS Grid is a known gap | Phase 4 implemented for the documented scope in `vanta-layout`: box model/box tree, block flow/margin collapsing, inline formatting/line breaking/white-space via `FontMetrics` (`SimpleFontMetrics` test metrics), relative/absolute/fixed positioning and basic z-order, flexbox for supported flex properties, overflow/clipping/scroll extents and offsets, and box-tree snapshot. Grid layout (`UnsupportedDisplayGrid` + block fallback) and sticky positioning (`UnsupportedPositionSticky` + normal flow) are explicit known gaps. No WPT/reftest layout suite has run; no full CSS Layout conformance claim. |
 | Rendering | PNG (ISO/IEC 15948) subset, zlib RFC 1950, DEFLATE RFC 1951; CSS Compositing/Blending source-over alpha; CSS Color byte values; wgpu API/WebGPU concepts; no browser pixel-output standard | Phase 5 implemented for the documented scope in `vanta-renderer`: display list from layout, CPU reference rasterizer, 5×7 ASCII bitmap text matching `SimpleFontMetrics` advances (non-ASCII counted missing, not drawn), in-house PNG/DEFLATE decoder with limits, clipping/alpha/basic z-order, dirty-region repaint, wgpu headless + winit window paths compiled but not executed on the GPU-less/display-less build VM. Tests: 11 unit + 8 integration (pixel checks on fixtures; GPU test skipped with `NoAdapter`). No screenshot/browser pixel-comparison claim. |
-| JavaScript | ECMA-262; WHATWG HTML event loop/timers; Web IDL (subset) | Planned for Phase 6. No implementation yet. |
+| JavaScript | ECMA-262; WHATWG HTML event loop/timers; Web IDL (subset) | Implemented for a documented Phase 6 subset only (ES grammar, built-ins, DOM bindings, microtasks/timers); no test262 run and no conformance claim. |
 | URL and Fetch | WHATWG URL, WHATWG Fetch, WHATWG Infra | Planned for Phase 7 (URL foundations) and later integration. No implementation yet. |
 | Networking | RFC 9110 (HTTP semantics), RFC 9111 (caching), RFC 9112 (HTTP/1.1), RFC 9113 (HTTP/2), RFC 9114 (HTTP/3 when feasible); DNS RFCs | Planned for Phase 7. No implementation yet. |
 | TLS | RFC 8446 (TLS 1.3), certificate/hostname validation per RFC 5280 and related PKIX standards; TLS 1.2 for compatibility where required | Planned for Phase 7. Verification always enabled. No implementation yet. |
@@ -144,9 +144,26 @@ VANTA targets web standards where they are testable and practical, and records l
 
 ### JavaScript (Phase 6)
 
-- **Standards:** ECMA-262 (current edition at implementation), WHATWG HTML event loop, timers, and scripting interfaces, Web IDL for bindings; WHATWG Console for diagnostics if in scope.
-- **Approach:** unit tests for lexer/parser/interpreter; test262 runner with reported pass/fail/skip counts by edition and feature once the engine supports enough of the harness; integration tests for DOM bindings, promises, timers, and event loop ordering.
-- **Non-claims:** no JS engine exists yet. No claim of ECMAScript conformance before measured test262 results.
+- **Standards:** ECMA-262 language semantics (documented subset), WHATWG HTML
+  event loop/timers ordering model adapted to a deterministic virtual clock,
+  WHATWG Console diagnostics, and a narrow hand-written DOM binding subset
+  (not Web IDL generated).
+- **Implemented evidence:** `tests/js_phase6.rs` (12 integration tests:
+  core fixture with 100+ assertions, parser/AST and depth limits, negative
+  syntax and early-error tables, DOM mutation visible after `compute_styles`
+  and `layout_document`, capture/target/bubble event dispatch, once/passive/
+  removal, deterministic microtask-vs-timeout ordering, `advance_time`,
+  stack traces/uncaught callback errors, exception unwinding, loop caps) and
+  `tests/js_node_diff.rs` (byte-for-byte console output check against Node
+  for `tests/fixtures/phase6_differential.js`, skipped with a printed message
+  when Node is absent; Node is never a dependency).
+- **Deliberate deviations:** UTF-8 scalar-value string indexing/length
+  instead of UTF-16 code units; reference counting without cycle collection;
+  deterministic virtual clock with no HTML timer nesting clamp; JS event
+  listeners stored in the runtime rather than the Phase 2 DOM.
+- **Non-claims:** no test262 run or ECMAScript conformance percentage; no
+  real-website compatibility; no page-load script wiring yet. Full subset and
+  gaps are in `docs/specs/06-javascript.md` and `docs/KNOWN_GAPS.md`.
 
 ### Networking, URL, TLS, cookies (Phase 7)
 

@@ -1,0 +1,2894 @@
+//! Built-in objects, functions, prototypes, and global properties.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use vanta_dom::Document;
+
+use crate::dom;
+use crate::error::JsError;
+use crate::json;
+use crate::runtime::{ConsoleLevel, ErrorKind, Runtime};
+use crate::value::{
+    BoundData, HostObject, NativeFn, ObjRef, Object, ObjectKind, PromiseData, Property, Value,
+    number_to_string,
+};
+
+pub(crate) fn init(rt: &mut Runtime) {
+    install_object(rt);
+    install_function(rt);
+    install_array(rt);
+    install_string(rt);
+    install_number(rt);
+    install_boolean(rt);
+    install_math(rt);
+    install_json(rt);
+    install_errors(rt);
+    install_promise(rt);
+    install_console(rt);
+    install_globals(rt);
+    install_timers(rt);
+    install_event(rt);
+    install_window(rt);
+}
+
+fn define_method(rt: &Runtime, target: &ObjRef, name: &str, length: usize, func: NativeFn) {
+    let value = rt.make_native_function(name, length, func);
+    target
+        .borrow_mut()
+        .define_property(name, Property::data_with(value, true, false, true));
+}
+
+fn define_global(rt: &Runtime, name: &str, value: Value) {
+    rt.global
+        .borrow_mut()
+        .define_property(name, Property::data_with(value, true, false, true));
+}
+
+fn install_constructor(
+    rt: &mut Runtime,
+    name: &str,
+    length: usize,
+    proto: &ObjRef,
+    func: NativeFn,
+) -> Value {
+    let value = rt.make_native_function(name, length, func);
+    if let Value::Object(object) = &value {
+        object.borrow_mut().define_property(
+            "prototype",
+            Property::data_with(Value::Object(proto.clone()), false, false, false),
+        );
+    }
+    proto.borrow_mut().define_property(
+        "constructor",
+        Property::data_with(value.clone(), true, false, true),
+    );
+    define_global(rt, name, value.clone());
+    value
+}
+
+fn arg(args: &[Value], index: usize) -> Value {
+    args.get(index).cloned().unwrap_or(Value::Undefined)
+}
+
+fn this_object(rt: &mut Runtime, this: &Value) -> Result<Value, JsError> {
+    if this.is_object() {
+        Ok(this.clone())
+    } else {
+        Err(rt.type_error("method called on a non-object receiver"))
+    }
+}
+
+fn require_callable(rt: &mut Runtime, value: &Value, what: &str) -> Result<Value, JsError> {
+    if value.is_callable() {
+        Ok(value.clone())
+    } else {
+        Err(rt.type_error(format!("{what} is not a function")))
+    }
+}
+
+fn own_enumerable_keys(object: &ObjRef) -> Vec<String> {
+    object
+        .borrow()
+        .properties
+        .iter()
+        .filter(|(_, property)| property.enumerable)
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Object
+// ---------------------------------------------------------------------------
+
+fn install_object(rt: &mut Runtime) {
+    let proto = rt.intrinsics.object_proto.clone();
+    let ctor = install_constructor(
+        rt,
+        "Object",
+        1,
+        &proto,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            match value {
+                Value::Object(_) => Ok(value),
+                Value::Null | Value::Undefined => Ok(Value::Object(rt.new_object())),
+                other => {
+                    let _ = rt.js_to_string(doc, &other)?;
+                    Ok(Value::Object(rt.new_object()))
+                }
+            }
+        }),
+    );
+    let Some(ctor_obj) = ctor.as_object().cloned() else {
+        return;
+    };
+
+    define_method(
+        rt,
+        &ctor_obj,
+        "keys",
+        1,
+        Rc::new(|rt, _doc, _this, args| {
+            let value = arg(args, 0);
+            let Value::Object(object) = value else {
+                return Err(rt.type_error("Object.keys called on a non-object"));
+            };
+            let keys: Vec<Value> = own_enumerable_keys(&object)
+                .into_iter()
+                .map(Value::string)
+                .collect();
+            Ok(rt.new_array_value(keys))
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "values",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            let Value::Object(object) = value else {
+                return Err(rt.type_error("Object.values called on a non-object"));
+            };
+            let mut values = Vec::new();
+            for key in own_enumerable_keys(&object) {
+                values.push(rt.get_property(doc, &Value::Object(object.clone()), &key)?);
+            }
+            Ok(rt.new_array_value(values))
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "entries",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            let Value::Object(object) = value else {
+                return Err(rt.type_error("Object.entries called on a non-object"));
+            };
+            let mut entries = Vec::new();
+            for key in own_enumerable_keys(&object) {
+                let item = rt.get_property(doc, &Value::Object(object.clone()), &key)?;
+                entries.push(rt.new_array_value(vec![Value::string(key), item]));
+            }
+            Ok(rt.new_array_value(entries))
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "assign",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let target = arg(args, 0);
+            if !target.is_object() {
+                return Err(rt.type_error("Object.assign target must be an object"));
+            }
+            for source in args.iter().skip(1) {
+                let Value::Object(source_obj) = source else {
+                    continue;
+                };
+                if source_obj.borrow().is_callable() {
+                    continue;
+                }
+                for key in own_enumerable_keys(source_obj) {
+                    let item = rt.get_property(doc, source, &key)?;
+                    rt.set_property(doc, &target, &key, item, true)?;
+                }
+            }
+            Ok(target)
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "create",
+        2,
+        Rc::new(|rt, _doc, _this, args| {
+            let proto_value = arg(args, 0);
+            let proto = match proto_value {
+                Value::Null => None,
+                Value::Object(object) => Some(object),
+                _ => return Err(rt.type_error("Object prototype may only be an Object or null")),
+            };
+            Ok(Value::Object(rt.new_object_with_proto(proto)))
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "getPrototypeOf",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            match value {
+                Value::Object(object) => {
+                    let prototype = object.borrow().prototype.clone();
+                    Ok(match prototype {
+                        Some(proto) => Value::Object(proto),
+                        None => Value::Null,
+                    })
+                }
+                Value::Null | Value::Undefined => {
+                    Err(rt.type_error("Cannot convert undefined or null to object"))
+                }
+                _ => {
+                    let _ = rt.js_to_string(doc, &value)?;
+                    Ok(Value::Object(rt.intrinsics.object_proto.clone()))
+                }
+            }
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "setPrototypeOf",
+        2,
+        Rc::new(|rt, _doc, _this, args| {
+            let target = arg(args, 0);
+            let proto_value = arg(args, 1);
+            let Value::Object(object) = &target else {
+                return Err(rt.type_error("Object.setPrototypeOf called on a non-object"));
+            };
+            let proto = match proto_value {
+                Value::Null => None,
+                Value::Object(proto_obj) => Some(proto_obj),
+                _ => return Err(rt.type_error("Object prototype may only be an Object or null")),
+            };
+            if proto
+                .as_ref()
+                .is_some_and(|candidate| Rc::ptr_eq(candidate, object))
+            {
+                return Err(rt.type_error("Cyclic __proto__ value"));
+            }
+            object.borrow_mut().prototype = proto;
+            Ok(target)
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "hasOwn",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let target = arg(args, 0);
+            let key_value = arg(args, 1);
+            let key = rt.js_to_string(doc, &key_value)?;
+            let Value::Object(object) = target else {
+                return Err(rt.type_error("Cannot convert undefined or null to object"));
+            };
+            let has = object.borrow().own_property(&key).is_some();
+            Ok(Value::Bool(has))
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "is",
+        2,
+        Rc::new(|_rt, _doc, _this, args| Ok(Value::Bool(same_value(&arg(args, 0), &arg(args, 1))))),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "defineProperty",
+        3,
+        Rc::new(|rt, doc, _this, args| {
+            let target = arg(args, 0);
+            let key_value = arg(args, 1);
+            let descriptor = arg(args, 2);
+            let Value::Object(object) = &target else {
+                return Err(rt.type_error("Object.defineProperty called on a non-object"));
+            };
+            let Value::Object(descriptor_obj) = &descriptor else {
+                return Err(rt.type_error("Property description must be an object"));
+            };
+            let key = rt.js_to_string(doc, &key_value)?;
+            let has = |name: &str| descriptor_obj.borrow().own_property(name).is_some();
+            let flag =
+                |rt: &mut Runtime, doc: &mut Document, name: &str| -> Result<bool, JsError> {
+                    if has(name) {
+                        let value = rt.get_property(doc, &descriptor, name)?;
+                        Ok(value.truthy())
+                    } else {
+                        Ok(false)
+                    }
+                };
+            let enumerable = flag(rt, doc, "enumerable")?;
+            let configurable = flag(rt, doc, "configurable")?;
+            if has("get") || has("set") {
+                let get = if has("get") {
+                    let value = rt.get_property(doc, &descriptor, "get")?;
+                    if value.is_undefined() {
+                        None
+                    } else if value.is_callable() {
+                        Some(value)
+                    } else {
+                        return Err(rt.type_error("Getter must be a function"));
+                    }
+                } else {
+                    None
+                };
+                let set = if has("set") {
+                    let value = rt.get_property(doc, &descriptor, "set")?;
+                    if value.is_undefined() {
+                        None
+                    } else if value.is_callable() {
+                        Some(value)
+                    } else {
+                        return Err(rt.type_error("Setter must be a function"));
+                    }
+                } else {
+                    None
+                };
+                object.borrow_mut().define_property(
+                    key,
+                    Property {
+                        kind: crate::value::PropertyKind::Accessor { get, set },
+                        enumerable,
+                        configurable,
+                    },
+                );
+            } else {
+                let value = if has("value") {
+                    rt.get_property(doc, &descriptor, "value")?
+                } else {
+                    Value::Undefined
+                };
+                let writable = flag(rt, doc, "writable")?;
+                object.borrow_mut().define_property(
+                    key,
+                    Property {
+                        kind: crate::value::PropertyKind::Data { value, writable },
+                        enumerable,
+                        configurable,
+                    },
+                );
+            }
+            Ok(target)
+        }),
+    );
+
+    define_method(
+        rt,
+        &proto,
+        "toString",
+        0,
+        Rc::new(|_rt, _doc, this, _args| Ok(Value::string(object_to_string_tag(&this)))),
+    );
+    define_method(
+        rt,
+        &proto,
+        "valueOf",
+        0,
+        Rc::new(|_rt, _doc, this, _args| Ok(this)),
+    );
+    define_method(
+        rt,
+        &proto,
+        "hasOwnProperty",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let key_value = arg(args, 0);
+            let key = rt.js_to_string(doc, &key_value)?;
+            if let Value::Object(object) = &this {
+                let has = object.borrow().own_property(&key).is_some();
+                Ok(Value::Bool(has))
+            } else {
+                Ok(Value::Bool(false))
+            }
+        }),
+    );
+}
+
+fn object_to_string_tag(value: &Value) -> String {
+    let tag = match value {
+        Value::Undefined => "Undefined",
+        Value::Null => "Null",
+        Value::Bool(_) => "Boolean",
+        Value::Number(_) => "Number",
+        Value::String(_) => "String",
+        Value::Object(object) => {
+            let borrow = object.borrow();
+            match &borrow.kind {
+                ObjectKind::Array { .. } => "Array",
+                ObjectKind::Native(_) | ObjectKind::Function(_) | ObjectKind::Bound(_) => {
+                    "Function"
+                }
+                _ => {
+                    return format!("[object {}]", borrow.class);
+                }
+            }
+        }
+    };
+    format!("[object {tag}]")
+}
+
+fn same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Undefined, Value::Undefined) => true,
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Number(a), Value::Number(b)) => {
+            if a.is_nan() && b.is_nan() {
+                true
+            } else if *a == 0.0 && *b == 0.0 {
+                a.is_sign_positive() == b.is_sign_positive()
+            } else {
+                a == b
+            }
+        }
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Function.prototype
+// ---------------------------------------------------------------------------
+
+fn install_function(rt: &mut Runtime) {
+    let proto = rt.intrinsics.function_proto.clone();
+    define_method(
+        rt,
+        &proto,
+        "call",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let callee = require_callable(rt, &this, "Function.prototype.call target")?;
+            let this_arg = arg(args, 0);
+            let call_args = if args.len() > 1 { &args[1..] } else { &[] };
+            rt.call_value(doc, &callee, this_arg, call_args)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "apply",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let callee = require_callable(rt, &this, "Function.prototype.apply target")?;
+            let this_arg = arg(args, 0);
+            let arg_array = arg(args, 1);
+            let mut call_args = Vec::new();
+            match arg_array {
+                Value::Null | Value::Undefined => {}
+                Value::Object(object) => {
+                    let length_value =
+                        rt.get_property(doc, &Value::Object(object.clone()), "length")?;
+                    let length = rt.js_to_number(doc, &length_value)?;
+                    if length.is_finite() && length > 0.0 {
+                        let count = (length as usize).min(1_000_000);
+                        for index in 0..count {
+                            call_args.push(rt.get_property(
+                                doc,
+                                &Value::Object(object.clone()),
+                                &index.to_string(),
+                            )?);
+                        }
+                    }
+                }
+                _ => return Err(rt.type_error("CreateListFromArrayLike called on non-object")),
+            }
+            rt.call_value(doc, &callee, this_arg, &call_args)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "bind",
+        1,
+        Rc::new(|rt, _doc, this, args| {
+            let callee = require_callable(rt, &this, "Function.prototype.bind target")?;
+            let bound_this = arg(args, 0);
+            let prefix = if args.len() > 1 {
+                args[1..].to_vec()
+            } else {
+                Vec::new()
+            };
+            let length = match &callee {
+                Value::Object(object) => match &object.borrow().kind {
+                    ObjectKind::Native(native) => native.length.saturating_sub(prefix.len()),
+                    ObjectKind::Function(function) => {
+                        function.params.len().saturating_sub(prefix.len())
+                    }
+                    ObjectKind::Bound(bound) => bound.args.len().saturating_sub(prefix.len()),
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            let mut object = Object::new(Some(rt.intrinsics.function_proto.clone()));
+            object.class = "Function".to_string();
+            object.kind = ObjectKind::Bound(BoundData {
+                target: callee,
+                this: bound_this,
+                args: prefix,
+            });
+            object.set_data("length", Value::Number(length as f64));
+            object.set_data("name", Value::string("bound"));
+            Ok(Value::Object(Rc::new(RefCell::new(object))))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "toString",
+        0,
+        Rc::new(|_rt, _doc, _this, _args| Ok(Value::string("function () { [native code] }"))),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Array
+// ---------------------------------------------------------------------------
+
+fn array_length(rt: &mut Runtime, doc: &mut Document, value: &Value) -> Result<usize, JsError> {
+    let length_value = rt.get_property(doc, value, "length")?;
+    let length = rt.js_to_number(doc, &length_value)?;
+    if !length.is_finite() || length <= 0.0 {
+        return Ok(0);
+    }
+    Ok((length.min(u32::MAX as f64) as usize).min(10_000_000))
+}
+
+fn normalize_index(index: i64, length: usize) -> usize {
+    if index < 0 {
+        let sum = length as i64 + index;
+        if sum < 0 { 0 } else { sum as usize }
+    } else {
+        (index as usize).min(length)
+    }
+}
+
+fn install_array(rt: &mut Runtime) {
+    let proto = rt.intrinsics.array_proto.clone();
+    let array_ctor = install_constructor(
+        rt,
+        "Array",
+        1,
+        &proto,
+        Rc::new(|rt, doc, _this, args| {
+            if args.len() == 1 {
+                if let Value::Number(number) = args[0] {
+                    if !number.is_finite()
+                        || number < 0.0
+                        || number.fract() != 0.0
+                        || number > f64::from(u32::MAX)
+                    {
+                        return Err(rt.range_error("Invalid array length"));
+                    }
+                    let length = number as u32;
+                    let mut object = Object::array(Some(rt.intrinsics.array_proto.clone()), length);
+                    object.class = "Array".to_string();
+                    let _ = doc;
+                    return Ok(Value::Object(Rc::new(RefCell::new(object))));
+                }
+            }
+            Ok(rt.new_array_value(args.to_vec()))
+        }),
+    );
+    if let Some(ctor_obj) = array_ctor.as_object().cloned() {
+        define_method(
+            rt,
+            &ctor_obj,
+            "isArray",
+            1,
+            Rc::new(|_rt, _doc, _this, args| {
+                let is_array = matches!(
+                    arg(args, 0),
+                    Value::Object(object) if matches!(object.borrow().kind, ObjectKind::Array { .. })
+                );
+                Ok(Value::Bool(is_array))
+            }),
+        );
+    }
+
+    define_method(
+        rt,
+        &proto,
+        "push",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let mut length = array_length(rt, doc, &target)?;
+            for item in args {
+                rt.set_property(doc, &target, &length.to_string(), item.clone(), true)?;
+                length += 1;
+            }
+            rt.set_property(doc, &target, "length", Value::Number(length as f64), true)?;
+            Ok(Value::Number(length as f64))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "pop",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let target = this_object(rt, &this)?;
+            let length = array_length(rt, doc, &target)?;
+            if length == 0 {
+                rt.set_property(doc, &target, "length", Value::Number(0.0), true)?;
+                return Ok(Value::Undefined);
+            }
+            let index = length - 1;
+            let key = index.to_string();
+            let item = rt.get_property(doc, &target, &key)?;
+            rt.delete_property(&target, &key, false)?;
+            rt.set_property(doc, &target, "length", Value::Number(index as f64), true)?;
+            Ok(item)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "shift",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let target = this_object(rt, &this)?;
+            let length = array_length(rt, doc, &target)?;
+            if length == 0 {
+                rt.set_property(doc, &target, "length", Value::Number(0.0), true)?;
+                return Ok(Value::Undefined);
+            }
+            let first = rt.get_property(doc, &target, "0")?;
+            for index in 1..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                rt.set_property(doc, &target, &(index - 1).to_string(), item, true)?;
+            }
+            let last_key = (length - 1).to_string();
+            rt.delete_property(&target, &last_key, false)?;
+            rt.set_property(
+                doc,
+                &target,
+                "length",
+                Value::Number((length - 1) as f64),
+                true,
+            )?;
+            Ok(first)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "indexOf",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let search = arg(args, 0);
+            let from_value = arg(args, 1);
+            let from_number = rt.js_to_number(doc, &from_value)?;
+            let length = array_length(rt, doc, &target)?;
+            let start = if from_number.is_nan() || from_number < 0.0 {
+                0
+            } else {
+                (from_number as usize).min(length)
+            };
+            for index in start..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                if strict_equals(&item, &search) {
+                    return Ok(Value::Number(index as f64));
+                }
+            }
+            Ok(Value::Number(-1.0))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "includes",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let search = arg(args, 0);
+            let from_value = arg(args, 1);
+            let from_number = rt.js_to_number(doc, &from_value)?;
+            let length = array_length(rt, doc, &target)?;
+            let start = if from_number.is_nan() || from_number < 0.0 {
+                0
+            } else {
+                (from_number as usize).min(length)
+            };
+            for index in start..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                if strict_equals(&item, &search)
+                    || (matches!(item, Value::Number(n) if n.is_nan())
+                        && matches!(search, Value::Number(n) if n.is_nan()))
+                {
+                    return Ok(Value::Bool(true));
+                }
+            }
+            Ok(Value::Bool(false))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "join",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let separator_value = arg(args, 0);
+            let separator = if separator_value.is_undefined() {
+                ",".to_string()
+            } else {
+                rt.js_to_string(doc, &separator_value)?
+            };
+            let length = array_length(rt, doc, &target)?;
+            let mut parts = Vec::new();
+            for index in 0..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                if item.is_nullish() {
+                    parts.push(String::new());
+                } else {
+                    parts.push(rt.js_to_string(doc, &item)?);
+                }
+            }
+            Ok(Value::string(parts.join(&separator)))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "toString",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let target = this_object(rt, &this)?;
+            let length = array_length(rt, doc, &target)?;
+            let mut parts = Vec::new();
+            for index in 0..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                if item.is_nullish() {
+                    parts.push(String::new());
+                } else {
+                    parts.push(rt.js_to_string(doc, &item)?);
+                }
+            }
+            Ok(Value::string(parts.join(",")))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "slice",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let length = array_length(rt, doc, &target)?;
+            let start_value = arg(args, 0);
+            let start_number = if start_value.is_undefined() {
+                0.0
+            } else {
+                rt.js_to_number(doc, &start_value)?
+            };
+            let end_value = arg(args, 1);
+            let end_number = if end_value.is_undefined() {
+                length as f64
+            } else {
+                rt.js_to_number(doc, &end_value)?
+            };
+            let start = normalize_index(to_integer(start_number), length);
+            let end = normalize_index(to_integer(end_number), length);
+            let mut items = Vec::new();
+            if start < end {
+                for index in start..end {
+                    items.push(rt.get_property(doc, &target, &index.to_string())?);
+                }
+            }
+            Ok(rt.new_array_value(items))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "concat",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let mut items = Vec::new();
+            let mut append =
+                |rt: &mut Runtime, value: &Value, items: &mut Vec<Value>| -> Result<(), JsError> {
+                    if let Value::Object(object) = value
+                        && matches!(object.borrow().kind, ObjectKind::Array { .. })
+                    {
+                        let length = array_length(rt, doc, value)?;
+                        for index in 0..length {
+                            items.push(rt.get_property(doc, value, &index.to_string())?);
+                        }
+                        return Ok(());
+                    }
+                    items.push(value.clone());
+                    Ok(())
+                };
+            append(rt, &target, &mut items)?;
+            for value in args {
+                append(rt, value, &mut items)?;
+            }
+            Ok(rt.new_array_value(items))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "reverse",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let target = this_object(rt, &this)?;
+            let length = array_length(rt, doc, &target)?;
+            for index in 0..length / 2 {
+                let other = length - 1 - index;
+                let left = rt.get_property(doc, &target, &index.to_string())?;
+                let right = rt.get_property(doc, &target, &other.to_string())?;
+                rt.set_property(doc, &target, &index.to_string(), right, true)?;
+                rt.set_property(doc, &target, &other.to_string(), left, true)?;
+            }
+            Ok(target)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "forEach",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let callback = require_callable(rt, &arg(args, 0), "callback")?;
+            let this_arg = arg(args, 1);
+            let length = array_length(rt, doc, &target)?;
+            for index in 0..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                rt.call_value(
+                    doc,
+                    &callback,
+                    this_arg.clone(),
+                    &[item, Value::Number(index as f64), target.clone()],
+                )?;
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "map",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let callback = require_callable(rt, &arg(args, 0), "callback")?;
+            let this_arg = arg(args, 1);
+            let length = array_length(rt, doc, &target)?;
+            let mut items = Vec::with_capacity(length);
+            for index in 0..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                items.push(rt.call_value(
+                    doc,
+                    &callback,
+                    this_arg.clone(),
+                    &[item, Value::Number(index as f64), target.clone()],
+                )?);
+            }
+            Ok(rt.new_array_value(items))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "filter",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let callback = require_callable(rt, &arg(args, 0), "callback")?;
+            let this_arg = arg(args, 1);
+            let length = array_length(rt, doc, &target)?;
+            let mut items = Vec::new();
+            for index in 0..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                let keep = rt.call_value(
+                    doc,
+                    &callback,
+                    this_arg.clone(),
+                    &[item.clone(), Value::Number(index as f64), target.clone()],
+                )?;
+                if keep.truthy() {
+                    items.push(item);
+                }
+            }
+            Ok(rt.new_array_value(items))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "reduce",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let callback = require_callable(rt, &arg(args, 0), "callback")?;
+            let length = array_length(rt, doc, &target)?;
+            let mut index = 0usize;
+            let mut acc = if args.len() >= 2 {
+                args[1].clone()
+            } else {
+                if length == 0 {
+                    return Err(rt.type_error("Reduce of empty array with no initial value"));
+                }
+                index = 1;
+                rt.get_property(doc, &target, "0")?
+            };
+            while index < length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                acc = rt.call_value(
+                    doc,
+                    &callback,
+                    Value::Undefined,
+                    &[acc, item, Value::Number(index as f64), target.clone()],
+                )?;
+                index += 1;
+            }
+            Ok(acc)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "some",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let callback = require_callable(rt, &arg(args, 0), "callback")?;
+            let this_arg = arg(args, 1);
+            let length = array_length(rt, doc, &target)?;
+            for index in 0..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                let result = rt.call_value(
+                    doc,
+                    &callback,
+                    this_arg.clone(),
+                    &[item, Value::Number(index as f64), target.clone()],
+                )?;
+                if result.truthy() {
+                    return Ok(Value::Bool(true));
+                }
+            }
+            Ok(Value::Bool(false))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "every",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let callback = require_callable(rt, &arg(args, 0), "callback")?;
+            let this_arg = arg(args, 1);
+            let length = array_length(rt, doc, &target)?;
+            for index in 0..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                let result = rt.call_value(
+                    doc,
+                    &callback,
+                    this_arg.clone(),
+                    &[item, Value::Number(index as f64), target.clone()],
+                )?;
+                if !result.truthy() {
+                    return Ok(Value::Bool(false));
+                }
+            }
+            Ok(Value::Bool(true))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "find",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let callback = require_callable(rt, &arg(args, 0), "callback")?;
+            let this_arg = arg(args, 1);
+            let length = array_length(rt, doc, &target)?;
+            for index in 0..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                let result = rt.call_value(
+                    doc,
+                    &callback,
+                    this_arg.clone(),
+                    &[item.clone(), Value::Number(index as f64), target.clone()],
+                )?;
+                if result.truthy() {
+                    return Ok(item);
+                }
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "sort",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let compare = match arg(args, 0) {
+                Value::Undefined => None,
+                other => Some(require_callable(rt, &other, "comparefn")?),
+            };
+            let length = array_length(rt, doc, &target)?;
+            let mut items = Vec::with_capacity(length);
+            for index in 0..length {
+                items.push(rt.get_property(doc, &target, &index.to_string())?);
+            }
+            // Stable insertion sort so comparison callbacks can return errors.
+            let mut sorted: Vec<Value> = Vec::with_capacity(items.len());
+            for item in items {
+                let mut position = sorted.len();
+                while position > 0 {
+                    let previous = &sorted[position - 1];
+                    let order = match &compare {
+                        Some(callback) => {
+                            let result = rt.call_value(
+                                doc,
+                                callback,
+                                Value::Undefined,
+                                &[previous.clone(), item.clone()],
+                            )?;
+                            rt.js_to_number(doc, &result)?
+                        }
+                        None => {
+                            let left = string_sort_key(rt, doc, previous)?;
+                            let right = string_sort_key(rt, doc, &item)?;
+                            if left < right {
+                                -1.0
+                            } else if left > right {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        }
+                    };
+                    if order > 0.0 {
+                        position -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                sorted.insert(position, item);
+            }
+            for (index, item) in sorted.into_iter().enumerate() {
+                rt.set_property(doc, &target, &index.to_string(), item, true)?;
+            }
+            Ok(target)
+        }),
+    );
+}
+
+fn string_sort_key(rt: &mut Runtime, doc: &mut Document, value: &Value) -> Result<String, JsError> {
+    if value.is_undefined() {
+        return Ok("\u{10FFFF}".to_string());
+    }
+    rt.js_to_string(doc, value)
+}
+
+fn to_integer(value: f64) -> i64 {
+    if value.is_nan() {
+        0
+    } else if value >= i64::MAX as f64 {
+        i64::MAX
+    } else if value <= i64::MIN as f64 {
+        i64::MIN
+    } else {
+        value.trunc() as i64
+    }
+}
+
+fn strict_equals(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Undefined, Value::Undefined) => true,
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Number(a), Value::Number(b)) => a == b,
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// String
+// ---------------------------------------------------------------------------
+
+fn char_slice(chars: &[char], start: i64, end: i64) -> String {
+    let length = chars.len() as i64;
+    let norm = |index: i64| -> usize {
+        if index < 0 {
+            let sum = length + index;
+            if sum < 0 { 0 } else { sum as usize }
+        } else {
+            (index as usize).min(chars.len())
+        }
+    };
+    let start = norm(start);
+    let end = norm(end);
+    if start >= end {
+        String::new()
+    } else {
+        chars[start..end].iter().collect()
+    }
+}
+
+fn find_subsequence(haystack: &[char], needle: &[char], from: usize) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(from.min(haystack.len()));
+    }
+    if needle.len() > haystack.len() {
+        return None;
+    }
+    let last_start = haystack.len() - needle.len();
+    let mut index = from.min(last_start + 1);
+    while index <= last_start {
+        if haystack[index..index + needle.len()] == *needle {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn string_chars(rt: &mut Runtime, doc: &mut Document, this: &Value) -> Result<Vec<char>, JsError> {
+    let text = rt.js_to_string(doc, this)?;
+    Ok(text.chars().collect())
+}
+
+fn install_string(rt: &mut Runtime) {
+    let proto = rt.intrinsics.string_proto.clone();
+    let ctor = install_constructor(
+        rt,
+        "String",
+        1,
+        &proto,
+        Rc::new(|rt, doc, _this, args| {
+            if args.is_empty() {
+                return Ok(Value::string(""));
+            }
+            let text = rt.js_to_string(doc, &args[0])?;
+            Ok(Value::string(text))
+        }),
+    );
+    if let Some(ctor_obj) = ctor.as_object().cloned() {
+        define_method(
+            rt,
+            &ctor_obj,
+            "fromCharCode",
+            1,
+            Rc::new(|rt, doc, _this, args| {
+                let mut out = String::new();
+                for value in args {
+                    let code = rt.js_to_number(doc, value)?;
+                    let code = if code.is_finite() {
+                        ((code.trunc() as i64) & 0xFFFF) as u32
+                    } else {
+                        0
+                    };
+                    out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+                }
+                Ok(Value::string(out))
+            }),
+        );
+        define_method(
+            rt,
+            &ctor_obj,
+            "fromCodePoint",
+            1,
+            Rc::new(|rt, doc, _this, args| {
+                let mut out = String::new();
+                for value in args {
+                    let code = rt.js_to_number(doc, value)?;
+                    if !code.is_finite()
+                        || code < 0.0
+                        || code.fract() != 0.0
+                        || code > 0x10FFFF as f64
+                    {
+                        return Err(rt.range_error("Invalid code point"));
+                    }
+                    out.push(char::from_u32(code as u32).unwrap_or('\u{FFFD}'));
+                }
+                Ok(Value::string(out))
+            }),
+        );
+    }
+
+    define_method(
+        rt,
+        &proto,
+        "toString",
+        0,
+        Rc::new(|rt, doc, this, _args| Ok(Value::string(rt.js_to_string(doc, &this)?))),
+    );
+    define_method(
+        rt,
+        &proto,
+        "valueOf",
+        0,
+        Rc::new(|rt, doc, this, _args| Ok(Value::string(rt.js_to_string(doc, &this)?))),
+    );
+    define_method(
+        rt,
+        &proto,
+        "charAt",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let index_value = arg(args, 0);
+            let index = rt.js_to_number(doc, &index_value)?;
+            let index = to_integer(index);
+            if index < 0 || index as usize >= chars.len() {
+                return Ok(Value::string(""));
+            }
+            Ok(Value::string(chars[index as usize].to_string()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "charCodeAt",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let index_value = arg(args, 0);
+            let index = rt.js_to_number(doc, &index_value)?;
+            let index = to_integer(index);
+            if index < 0 || index as usize >= chars.len() {
+                return Ok(Value::Number(f64::NAN));
+            }
+            Ok(Value::Number(chars[index as usize] as u32 as f64))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "codePointAt",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let index_value = arg(args, 0);
+            let index = rt.js_to_number(doc, &index_value)?;
+            let index = to_integer(index);
+            if index < 0 || index as usize >= chars.len() {
+                return Ok(Value::Undefined);
+            }
+            Ok(Value::Number(chars[index as usize] as u32 as f64))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "at",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let index_value = arg(args, 0);
+            let index = rt.js_to_number(doc, &index_value)?;
+            let mut index = to_integer(index);
+            if index < 0 {
+                index += chars.len() as i64;
+            }
+            if index < 0 || index as usize >= chars.len() {
+                return Ok(Value::Undefined);
+            }
+            Ok(Value::string(chars[index as usize].to_string()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "indexOf",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let search_value = arg(args, 0);
+            let search_text = rt.js_to_string(doc, &search_value)?;
+            let needle: Vec<char> = search_text.chars().collect();
+            let from_value = arg(args, 1);
+            let from_number = if from_value.is_undefined() {
+                0.0
+            } else {
+                rt.js_to_number(doc, &from_value)?
+            };
+            let from = if from_number.is_nan() || from_number < 0.0 {
+                0
+            } else {
+                (from_number as usize).min(chars.len())
+            };
+            match find_subsequence(&chars, &needle, from) {
+                Some(index) => Ok(Value::Number(index as f64)),
+                None => Ok(Value::Number(-1.0)),
+            }
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "lastIndexOf",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let search_value = arg(args, 0);
+            let search_text = rt.js_to_string(doc, &search_value)?;
+            let needle: Vec<char> = search_text.chars().collect();
+            let mut best: Option<usize> = None;
+            if needle.is_empty() {
+                return Ok(Value::Number(chars.len() as f64));
+            }
+            let last_start = chars.len().saturating_sub(needle.len());
+            let mut index = 0;
+            while index <= last_start {
+                if chars[index..index + needle.len()] == needle[..] {
+                    best = Some(index);
+                }
+                index += 1;
+            }
+            match best {
+                Some(index) => Ok(Value::Number(index as f64)),
+                None => Ok(Value::Number(-1.0)),
+            }
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "includes",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let search_value = arg(args, 0);
+            let search_text = rt.js_to_string(doc, &search_value)?;
+            let needle: Vec<char> = search_text.chars().collect();
+            let from_value = arg(args, 1);
+            let from_number = rt.js_to_number(doc, &from_value)?;
+            let from = if from_number.is_nan() || from_number < 0.0 {
+                0
+            } else {
+                (from_number as usize).min(chars.len())
+            };
+            Ok(Value::Bool(
+                find_subsequence(&chars, &needle, from).is_some(),
+            ))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "startsWith",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let search_value = arg(args, 0);
+            let search_text = rt.js_to_string(doc, &search_value)?;
+            let needle: Vec<char> = search_text.chars().collect();
+            let pos_value = arg(args, 1);
+            let pos_number = rt.js_to_number(doc, &pos_value)?;
+            let pos = if pos_number.is_nan() || pos_number < 0.0 {
+                0
+            } else {
+                (pos_number as usize).min(chars.len())
+            };
+            Ok(Value::Bool(
+                pos + needle.len() <= chars.len() && chars[pos..pos + needle.len()] == needle[..],
+            ))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "endsWith",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let search_value = arg(args, 0);
+            let search_text = rt.js_to_string(doc, &search_value)?;
+            let needle: Vec<char> = search_text.chars().collect();
+            let end_value = arg(args, 1);
+            let end_number = if end_value.is_undefined() {
+                chars.len() as f64
+            } else {
+                rt.js_to_number(doc, &end_value)?
+            };
+            let end = if end_number.is_nan() || end_number < 0.0 {
+                0
+            } else {
+                (end_number as usize).min(chars.len())
+            };
+            Ok(Value::Bool(
+                needle.len() <= end && chars[end - needle.len()..end] == needle[..],
+            ))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "slice",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let start_value = arg(args, 0);
+            let start_number = if start_value.is_undefined() {
+                0.0
+            } else {
+                rt.js_to_number(doc, &start_value)?
+            };
+            let end_value = arg(args, 1);
+            let end_number = if end_value.is_undefined() {
+                chars.len() as f64
+            } else {
+                rt.js_to_number(doc, &end_value)?
+            };
+            Ok(Value::string(char_slice(
+                &chars,
+                to_integer(start_number),
+                to_integer(end_number),
+            )))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "substring",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let chars = string_chars(rt, doc, &this)?;
+            let start_value = arg(args, 0);
+            let start = if start_value.is_undefined() {
+                0.0
+            } else {
+                rt.js_to_number(doc, &start_value)?
+            };
+            let end_value = arg(args, 1);
+            let end = if end_value.is_undefined() {
+                chars.len() as f64
+            } else {
+                rt.js_to_number(doc, &end_value)?
+            };
+            let clamp = |value: f64| -> usize {
+                if value.is_nan() || value < 0.0 {
+                    0
+                } else {
+                    (value.trunc() as usize).min(chars.len())
+                }
+            };
+            let mut start = clamp(start);
+            let mut end = clamp(end);
+            if start > end {
+                std::mem::swap(&mut start, &mut end);
+            }
+            Ok(Value::string(chars[start..end].iter().collect::<String>()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "toUpperCase",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let text = rt.js_to_string(doc, &this)?;
+            Ok(Value::string(text.to_uppercase()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "toLowerCase",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let text = rt.js_to_string(doc, &this)?;
+            Ok(Value::string(text.to_lowercase()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "trim",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let text = rt.js_to_string(doc, &this)?;
+            Ok(Value::string(text.trim().to_string()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "trimStart",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let text = rt.js_to_string(doc, &this)?;
+            Ok(Value::string(text.trim_start().to_string()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "trimEnd",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let text = rt.js_to_string(doc, &this)?;
+            Ok(Value::string(text.trim_end().to_string()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "concat",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let mut text = rt.js_to_string(doc, &this)?;
+            for value in args {
+                text.push_str(&rt.js_to_string(doc, value)?);
+            }
+            Ok(Value::string(text))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "repeat",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let text = rt.js_to_string(doc, &this)?;
+            let count_value = arg(args, 0);
+            let count = rt.js_to_number(doc, &count_value)?;
+            if count.is_nan() {
+                return Ok(Value::string(""));
+            }
+            if count < 0.0 || !count.is_finite() {
+                return Err(rt.range_error("Invalid count value"));
+            }
+            let count = count.trunc() as usize;
+            if count.saturating_mul(text.len()) > 1_000_000 {
+                return Err(rt.range_error("repeat result is too large"));
+            }
+            Ok(Value::string(text.repeat(count)))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "split",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let text = rt.js_to_string(doc, &this)?;
+            let separator_value = arg(args, 0);
+            let limit_value = arg(args, 1);
+            let limit = if limit_value.is_undefined() {
+                usize::MAX
+            } else {
+                let number = rt.js_to_number(doc, &limit_value)?;
+                if number.is_nan() || number <= 0.0 {
+                    0
+                } else if !number.is_finite() {
+                    usize::MAX
+                } else {
+                    number.trunc() as usize
+                }
+            };
+            if limit == 0 {
+                return Ok(rt.new_array_value(Vec::new()));
+            }
+            let parts: Vec<String> = if separator_value.is_undefined() {
+                vec![text]
+            } else {
+                let separator = rt.js_to_string(doc, &separator_value)?;
+                if separator.is_empty() {
+                    text.chars().map(|ch| ch.to_string()).collect()
+                } else {
+                    text.split(&separator).map(str::to_string).collect()
+                }
+            };
+            let items: Vec<Value> = parts.into_iter().take(limit).map(Value::string).collect();
+            Ok(rt.new_array_value(items))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "replace",
+        2,
+        Rc::new(|rt, doc, this, args| replace_impl(rt, doc, &this, args, false)),
+    );
+    define_method(
+        rt,
+        &proto,
+        "replaceAll",
+        2,
+        Rc::new(|rt, doc, this, args| replace_impl(rt, doc, &this, args, true)),
+    );
+    define_method(
+        rt,
+        &proto,
+        "padStart",
+        1,
+        Rc::new(|rt, doc, this, args| pad_impl(rt, doc, &this, args, true)),
+    );
+    define_method(
+        rt,
+        &proto,
+        "padEnd",
+        1,
+        Rc::new(|rt, doc, this, args| pad_impl(rt, doc, &this, args, false)),
+    );
+}
+
+fn replace_impl(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    this: &Value,
+    args: &[Value],
+    all: bool,
+) -> Result<Value, JsError> {
+    let text = rt.js_to_string(doc, this)?;
+    let chars: Vec<char> = text.chars().collect();
+    let pattern_value = arg(args, 0);
+    let pattern = rt.js_to_string(doc, &pattern_value)?;
+    let replacement = arg(args, 1);
+    let replacement_is_fn = replacement.is_callable();
+    let replacement_text = if replacement_is_fn {
+        String::new()
+    } else {
+        rt.js_to_string(doc, &replacement)?
+    };
+    let needle: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    let mut replaced_any = false;
+    loop {
+        let found = if needle.is_empty() {
+            if cursor <= chars.len() {
+                Some(cursor)
+            } else {
+                None
+            }
+        } else {
+            find_subsequence(&chars, &needle, cursor)
+        };
+        let Some(index) = found else {
+            break;
+        };
+        for ch in &chars[cursor..index] {
+            out.push(*ch);
+        }
+        let matched: String = if needle.is_empty() {
+            String::new()
+        } else {
+            chars[index..index + needle.len()].iter().collect()
+        };
+        let inserted = if replacement_is_fn {
+            let result = rt.call_value(
+                doc,
+                &replacement,
+                Value::Undefined,
+                &[
+                    Value::string(matched.clone()),
+                    Value::Number(index as f64),
+                    Value::string(text.clone()),
+                ],
+            )?;
+            rt.js_to_string(doc, &result)?
+        } else {
+            let mut result = String::new();
+            let mut replacement_chars = replacement_text.chars().peekable();
+            while let Some(ch) = replacement_chars.next() {
+                if ch == '$' {
+                    match replacement_chars.peek() {
+                        Some('$') => {
+                            replacement_chars.next();
+                            result.push('$');
+                        }
+                        Some('&') => {
+                            replacement_chars.next();
+                            result.push_str(&matched);
+                        }
+                        _ => result.push('$'),
+                    }
+                } else {
+                    result.push(ch);
+                }
+            }
+            result
+        };
+        out.push_str(&inserted);
+        replaced_any = true;
+        if needle.is_empty() {
+            if index < chars.len() {
+                out.push(chars[index]);
+            }
+            cursor = index + 1;
+            if cursor > chars.len() {
+                break;
+            }
+        } else {
+            cursor = index + needle.len();
+        }
+        if !all {
+            break;
+        }
+    }
+    if cursor <= chars.len() {
+        for ch in &chars[cursor..] {
+            out.push(*ch);
+        }
+    }
+    let _ = replaced_any;
+    Ok(Value::string(out))
+}
+
+fn pad_impl(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    this: &Value,
+    args: &[Value],
+    start: bool,
+) -> Result<Value, JsError> {
+    let text = rt.js_to_string(doc, this)?;
+    let target_value = arg(args, 0);
+    let target = rt.js_to_number(doc, &target_value)?;
+    let target = if target.is_nan() || target <= 0.0 {
+        0
+    } else if !target.is_finite() {
+        return Err(rt.range_error("pad length is too large"));
+    } else {
+        (target.trunc() as usize).min(1_000_000)
+    };
+    let current = text.chars().count();
+    if target <= current {
+        return Ok(Value::string(text));
+    }
+    let pad_value = arg(args, 1);
+    let pad = if pad_value.is_undefined() {
+        " ".to_string()
+    } else {
+        rt.js_to_string(doc, &pad_value)?
+    };
+    let pad_chars: Vec<char> = pad.chars().collect();
+    if pad_chars.is_empty() {
+        return Ok(Value::string(text));
+    }
+    let needed = target - current;
+    let mut fill = String::new();
+    let mut index = 0usize;
+    while fill.chars().count() < needed {
+        fill.push(pad_chars[index % pad_chars.len()]);
+        index += 1;
+    }
+    let fill: String = fill.chars().take(needed).collect();
+    if start {
+        Ok(Value::string(format!("{fill}{text}")))
+    } else {
+        Ok(Value::string(format!("{text}{fill}")))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Number and Boolean
+// ---------------------------------------------------------------------------
+
+fn this_number(rt: &mut Runtime, this: &Value) -> Result<f64, JsError> {
+    match this {
+        Value::Number(number) => Ok(*number),
+        _ => Err(rt.type_error("Number.prototype method requires a Number receiver")),
+    }
+}
+
+fn number_radix_string(value: f64, radix: u32) -> String {
+    if radix == 10 {
+        return number_to_string(value);
+    }
+    if !value.is_finite() {
+        return number_to_string(value);
+    }
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let negative = value < 0.0;
+    let abs = value.abs();
+    let integer = abs.trunc();
+    let fraction = abs - integer;
+    let mut integer_part = if integer <= u64::MAX as f64 {
+        let mut n = integer as u64;
+        if n == 0 {
+            "0".to_string()
+        } else {
+            let mut buffer = Vec::new();
+            while n > 0 {
+                buffer.push(DIGITS[(n % u64::from(radix)) as usize]);
+                n /= u64::from(radix);
+            }
+            buffer.reverse();
+            String::from_utf8(buffer).unwrap_or_default()
+        }
+    } else {
+        number_to_string(integer)
+    };
+    if fraction > 0.0 {
+        let mut fraction_part = String::new();
+        let mut remaining = fraction;
+        let mut steps = 0;
+        while remaining > 0.0 && steps < 20 {
+            remaining *= f64::from(radix);
+            let digit = remaining.floor();
+            let index = (digit as usize).min(35);
+            fraction_part.push(DIGITS[index] as char);
+            remaining -= digit;
+            steps += 1;
+        }
+        while fraction_part.ends_with('0') {
+            fraction_part.pop();
+        }
+        if !fraction_part.is_empty() {
+            integer_part.push('.');
+            integer_part.push_str(&fraction_part);
+        }
+    }
+    if negative {
+        format!("-{integer_part}")
+    } else {
+        integer_part
+    }
+}
+
+fn install_number(rt: &mut Runtime) {
+    let proto = rt.intrinsics.number_proto.clone();
+    let ctor = install_constructor(
+        rt,
+        "Number",
+        1,
+        &proto,
+        Rc::new(|rt, doc, _this, args| {
+            if args.is_empty() {
+                return Ok(Value::Number(0.0));
+            }
+            let number = rt.js_to_number(doc, &args[0])?;
+            Ok(Value::Number(number))
+        }),
+    );
+    if let Some(ctor_obj) = ctor.as_object().cloned() {
+        let constants: [(&str, f64); 8] = [
+            ("MAX_VALUE", f64::MAX),
+            ("MIN_VALUE", f64::from_bits(1)),
+            ("NaN", f64::NAN),
+            ("POSITIVE_INFINITY", f64::INFINITY),
+            ("NEGATIVE_INFINITY", f64::NEG_INFINITY),
+            ("MAX_SAFE_INTEGER", 9_007_199_254_740_991.0),
+            ("MIN_SAFE_INTEGER", -9_007_199_254_740_991.0),
+            ("EPSILON", f64::EPSILON),
+        ];
+        for (name, value) in constants {
+            ctor_obj.borrow_mut().define_property(
+                name,
+                Property::data_with(Value::Number(value), false, false, false),
+            );
+        }
+        define_method(
+            rt,
+            &ctor_obj,
+            "isNaN",
+            1,
+            Rc::new(|_rt, _doc, _this, args| {
+                Ok(Value::Bool(
+                    matches!(arg(args, 0), Value::Number(n) if n.is_nan()),
+                ))
+            }),
+        );
+        define_method(
+            rt,
+            &ctor_obj,
+            "isFinite",
+            1,
+            Rc::new(|_rt, _doc, _this, args| {
+                Ok(Value::Bool(
+                    matches!(arg(args, 0), Value::Number(n) if n.is_finite()),
+                ))
+            }),
+        );
+        define_method(
+            rt,
+            &ctor_obj,
+            "isInteger",
+            1,
+            Rc::new(|_rt, _doc, _this, args| {
+                let result =
+                    matches!(arg(args, 0), Value::Number(n) if n.is_finite() && n.fract() == 0.0);
+                Ok(Value::Bool(result))
+            }),
+        );
+        define_method(
+            rt,
+            &ctor_obj,
+            "isSafeInteger",
+            1,
+            Rc::new(|_rt, _doc, _this, args| {
+                let result = matches!(
+                    arg(args, 0),
+                    Value::Number(n) if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0
+                );
+                Ok(Value::Bool(result))
+            }),
+        );
+        define_method(
+            rt,
+            &ctor_obj,
+            "parseInt",
+            2,
+            Rc::new(|rt, doc, _this, args| parse_int_impl(rt, doc, args)),
+        );
+        define_method(
+            rt,
+            &ctor_obj,
+            "parseFloat",
+            1,
+            Rc::new(|rt, doc, _this, args| {
+                let value = arg(args, 0);
+                let text = rt.js_to_string(doc, &value)?;
+                Ok(Value::Number(parse_float_prefix(&text)))
+            }),
+        );
+    }
+
+    define_method(
+        rt,
+        &proto,
+        "toString",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let number = this_number(rt, &this)?;
+            let radix_value = arg(args, 0);
+            let radix = if radix_value.is_undefined() {
+                10.0
+            } else {
+                rt.js_to_number(doc, &radix_value)?
+            };
+            if radix.is_nan() {
+                return Err(rt.range_error("toString() radix argument must be between 2 and 36"));
+            }
+            let radix = radix.trunc();
+            if !(2.0..=36.0).contains(&radix) {
+                return Err(rt.range_error("toString() radix argument must be between 2 and 36"));
+            }
+            Ok(Value::string(number_radix_string(number, radix as u32)))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "toFixed",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let number = this_number(rt, &this)?;
+            let digits_value = arg(args, 0);
+            let digits = if digits_value.is_undefined() {
+                0.0
+            } else {
+                rt.js_to_number(doc, &digits_value)?
+            };
+            if digits.is_nan() || digits < 0.0 || digits > 100.0 {
+                return Err(rt.range_error("toFixed() digits argument must be between 0 and 100"));
+            }
+            if !number.is_finite() {
+                return Ok(Value::string(number_to_string(number)));
+            }
+            let digits = digits.trunc() as usize;
+            let value = if number == 0.0 { 0.0 } else { number };
+            Ok(Value::string(format!("{value:.digits$}")))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "valueOf",
+        0,
+        Rc::new(|rt, _doc, this, _args| Ok(Value::Number(this_number(rt, &this)?))),
+    );
+}
+
+fn parse_int_impl(rt: &mut Runtime, doc: &mut Document, args: &[Value]) -> Result<Value, JsError> {
+    let value = arg(args, 0);
+    let text = rt.js_to_string(doc, &value)?;
+    let mut chars = text.trim_start().chars().peekable();
+    let mut sign = 1.0f64;
+    match chars.peek() {
+        Some('-') => {
+            sign = -1.0;
+            chars.next();
+        }
+        Some('+') => {
+            chars.next();
+        }
+        _ => {}
+    }
+    let radix_value = arg(args, 1);
+    let mut radix = if radix_value.is_undefined() {
+        0
+    } else {
+        let n = rt.js_to_number(doc, &radix_value)?;
+        if n.is_nan() { 0 } else { n.trunc() as i64 }
+    };
+    if radix != 0 && !(2..=36).contains(&radix) {
+        return Ok(Value::Number(f64::NAN));
+    }
+    if radix == 0 {
+        if chars.peek() == Some(&'0') {
+            let mut lookahead = chars.clone();
+            lookahead.next();
+            if matches!(lookahead.peek(), Some('x' | 'X')) {
+                chars.next();
+                chars.next();
+                radix = 16;
+            } else {
+                radix = 10;
+            }
+        } else {
+            radix = 10;
+        }
+    } else if radix == 16 && chars.peek() == Some(&'0') {
+        let mut lookahead = chars.clone();
+        lookahead.next();
+        if matches!(lookahead.peek(), Some('x' | 'X')) {
+            chars.next();
+            chars.next();
+        }
+    }
+    let radix_u = radix as u32;
+    let mut any = false;
+    let mut result = 0.0f64;
+    for ch in chars {
+        let Some(digit) = ch.to_digit(radix_u) else {
+            break;
+        };
+        any = true;
+        result = result * f64::from(radix_u) + f64::from(digit);
+    }
+    if !any {
+        return Ok(Value::Number(f64::NAN));
+    }
+    Ok(Value::Number(result * sign))
+}
+
+fn parse_float_prefix(text: &str) -> f64 {
+    let trimmed = text.trim_start();
+    let mut chars = trimmed.chars().peekable();
+    let mut end = 0usize;
+    if matches!(chars.peek(), Some('+' | '-')) {
+        end += 1;
+        chars.next();
+    }
+    if trimmed[end..].starts_with("Infinity") {
+        return if trimmed.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    let mut digits = 0usize;
+    while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+        chars.next();
+        end += 1;
+        digits += 1;
+    }
+    if chars.peek() == Some(&'.') {
+        let mut lookahead = chars.clone();
+        lookahead.next();
+        let mut fraction_digits = 0usize;
+        let mut consumed = 0usize;
+        while lookahead.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+            lookahead.next();
+            consumed += 1;
+            fraction_digits += 1;
+        }
+        if digits > 0 || fraction_digits > 0 {
+            end += 1 + consumed;
+            for _ in 0..=consumed {
+                chars.next();
+            }
+            digits += fraction_digits;
+        }
+    }
+    if digits == 0 {
+        return f64::NAN;
+    }
+    if matches!(chars.peek(), Some('e' | 'E')) {
+        let mut lookahead = chars.clone();
+        lookahead.next();
+        let mut consumed = 1usize;
+        if matches!(lookahead.peek(), Some('+' | '-')) {
+            lookahead.next();
+            consumed += 1;
+        }
+        let mut exponent_digits = 0usize;
+        while lookahead.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+            lookahead.next();
+            consumed += 1;
+            exponent_digits += 1;
+        }
+        if exponent_digits > 0 {
+            end += consumed;
+        }
+    }
+    trimmed[..end].parse::<f64>().unwrap_or(f64::NAN)
+}
+
+fn install_boolean(rt: &mut Runtime) {
+    let proto = rt.intrinsics.boolean_proto.clone();
+    let _ = install_constructor(
+        rt,
+        "Boolean",
+        1,
+        &proto,
+        Rc::new(|_rt, _doc, _this, args| Ok(Value::Bool(arg(args, 0).truthy()))),
+    );
+    define_method(
+        rt,
+        &proto,
+        "toString",
+        0,
+        Rc::new(|rt, _doc, this, _args| match this {
+            Value::Bool(value) => Ok(Value::string(if value { "true" } else { "false" })),
+            _ => Err(rt.type_error("Boolean.prototype.toString requires a Boolean receiver")),
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "valueOf",
+        0,
+        Rc::new(|rt, _doc, this, _args| match this {
+            Value::Bool(value) => Ok(Value::Bool(value)),
+            _ => Err(rt.type_error("Boolean.prototype.valueOf requires a Boolean receiver")),
+        }),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Math
+// ---------------------------------------------------------------------------
+
+fn math_arg(rt: &mut Runtime, doc: &mut Document, args: &[Value]) -> Result<f64, JsError> {
+    match args.first() {
+        None => Ok(f64::NAN),
+        Some(value) => rt.js_to_number(doc, value),
+    }
+}
+
+fn install_math(rt: &mut Runtime) {
+    let math = rt.new_object();
+    let constants: [(&str, f64); 8] = [
+        ("E", std::f64::consts::E),
+        ("LN2", std::f64::consts::LN_2),
+        ("LN10", std::f64::consts::LN_10),
+        ("LOG2E", std::f64::consts::LOG2_E),
+        ("LOG10E", std::f64::consts::LOG10_E),
+        ("PI", std::f64::consts::PI),
+        ("SQRT1_2", std::f64::consts::FRAC_1_SQRT_2),
+        ("SQRT2", std::f64::consts::SQRT_2),
+    ];
+    for (name, value) in constants {
+        math.borrow_mut().define_property(
+            name,
+            Property::data_with(Value::Number(value), false, false, false),
+        );
+    }
+    macro_rules! unary {
+        ($name:literal, $func:expr) => {
+            define_method(
+                rt,
+                &math,
+                $name,
+                1,
+                Rc::new(|rt, doc, _this, args| {
+                    let x = math_arg(rt, doc, args)?;
+                    let f: fn(f64) -> f64 = $func;
+                    Ok(Value::Number(f(x)))
+                }),
+            );
+        };
+    }
+    unary!("abs", f64::abs);
+    unary!("ceil", f64::ceil);
+    unary!("floor", f64::floor);
+    unary!("trunc", f64::trunc);
+    unary!("sqrt", f64::sqrt);
+    unary!("cbrt", f64::cbrt);
+    unary!("exp", f64::exp);
+    unary!("log", f64::ln);
+    unary!("log2", f64::log2);
+    unary!("log10", f64::log10);
+    unary!("sin", f64::sin);
+    unary!("cos", f64::cos);
+    unary!("tan", f64::tan);
+    unary!("asin", f64::asin);
+    unary!("acos", f64::acos);
+    unary!("atan", f64::atan);
+    unary!("sign", |x| {
+        if x.is_nan() || x == 0.0 {
+            x
+        } else if x > 0.0 {
+            1.0
+        } else {
+            -1.0
+        }
+    });
+    unary!("round", |x| {
+        if x.is_nan() || x.is_infinite() || x == 0.0 {
+            x
+        } else {
+            (x + 0.5).floor()
+        }
+    });
+    define_method(
+        rt,
+        &math,
+        "pow",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let base = match args.first() {
+                Some(value) => rt.js_to_number(doc, value)?,
+                None => f64::NAN,
+            };
+            let exponent = match args.get(1) {
+                Some(value) => rt.js_to_number(doc, value)?,
+                None => f64::NAN,
+            };
+            Ok(Value::Number(base.powf(exponent)))
+        }),
+    );
+    define_method(
+        rt,
+        &math,
+        "atan2",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let y = match args.first() {
+                Some(value) => rt.js_to_number(doc, value)?,
+                None => f64::NAN,
+            };
+            let x = match args.get(1) {
+                Some(value) => rt.js_to_number(doc, value)?,
+                None => f64::NAN,
+            };
+            Ok(Value::Number(y.atan2(x)))
+        }),
+    );
+    for (name, is_max) in [("max", true), ("min", false)] {
+        define_method(
+            rt,
+            &math,
+            name,
+            2,
+            Rc::new(move |rt, doc, _this, args| {
+                let mut numbers = Vec::with_capacity(args.len());
+                for value in args {
+                    numbers.push(rt.js_to_number(doc, value)?);
+                }
+                if numbers.is_empty() {
+                    return Ok(Value::Number(if is_max {
+                        f64::NEG_INFINITY
+                    } else {
+                        f64::INFINITY
+                    }));
+                }
+                if numbers.iter().any(|n| n.is_nan()) {
+                    return Ok(Value::Number(f64::NAN));
+                }
+                let mut best = numbers[0];
+                for &number in &numbers[1..] {
+                    if (is_max && number > best) || (!is_max && number < best) {
+                        best = number;
+                    }
+                }
+                Ok(Value::Number(best))
+            }),
+        );
+    }
+    define_method(
+        rt,
+        &math,
+        "hypot",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let mut sum = 0.0f64;
+            for value in args {
+                let number = rt.js_to_number(doc, value)?;
+                if number.is_infinite() {
+                    return Ok(Value::Number(f64::INFINITY));
+                }
+                sum += number * number;
+            }
+            Ok(Value::Number(sum.sqrt()))
+        }),
+    );
+    define_method(
+        rt,
+        &math,
+        "random",
+        0,
+        Rc::new(|rt, _doc, _this, _args| Ok(Value::Number(rt.next_rng()))),
+    );
+    define_global(rt, "Math", Value::Object(math));
+}
+
+// ---------------------------------------------------------------------------
+// JSON
+// ---------------------------------------------------------------------------
+
+fn install_json(rt: &mut Runtime) {
+    let json_obj = rt.new_object();
+    define_method(
+        rt,
+        &json_obj,
+        "parse",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            let text = rt.js_to_string(doc, &value)?;
+            json::parse_json(rt, &text)
+        }),
+    );
+    define_method(
+        rt,
+        &json_obj,
+        "stringify",
+        3,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            let space_value = arg(args, 2);
+            let space = match space_value {
+                Value::Undefined | Value::Null => None,
+                Value::Number(number) => {
+                    let count = if number.is_finite() {
+                        (number.trunc() as i64).clamp(0, 10) as usize
+                    } else {
+                        0
+                    };
+                    if count == 0 {
+                        None
+                    } else {
+                        Some(" ".repeat(count))
+                    }
+                }
+                Value::String(text) => {
+                    let truncated: String = text.chars().take(10).collect();
+                    if truncated.is_empty() {
+                        None
+                    } else {
+                        Some(truncated)
+                    }
+                }
+                other => {
+                    let text = rt.js_to_string(doc, &other)?;
+                    let truncated: String = text.chars().take(10).collect();
+                    if truncated.is_empty() {
+                        None
+                    } else {
+                        Some(truncated)
+                    }
+                }
+            };
+            match json::stringify_json(rt, doc, &value, space)? {
+                Some(text) => Ok(Value::string(text)),
+                None => Ok(Value::Undefined),
+            }
+        }),
+    );
+    define_global(rt, "JSON", Value::Object(json_obj));
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+fn install_errors(rt: &mut Runtime) {
+    let error_proto = rt.intrinsics.error_proto.clone();
+    let pairs: [(ErrorKind, ObjRef); 7] = [
+        (ErrorKind::Error, error_proto.clone()),
+        (ErrorKind::TypeError, rt.intrinsics.type_error_proto.clone()),
+        (
+            ErrorKind::ReferenceError,
+            rt.intrinsics.reference_error_proto.clone(),
+        ),
+        (
+            ErrorKind::RangeError,
+            rt.intrinsics.range_error_proto.clone(),
+        ),
+        (
+            ErrorKind::SyntaxError,
+            rt.intrinsics.syntax_error_proto.clone(),
+        ),
+        (ErrorKind::UriError, rt.intrinsics.uri_error_proto.clone()),
+        (ErrorKind::EvalError, rt.intrinsics.eval_error_proto.clone()),
+    ];
+    for (kind, proto) in pairs {
+        proto.borrow_mut().define_property(
+            "name",
+            Property::data_with(Value::string(kind.name()), true, false, true),
+        );
+        if kind != ErrorKind::Error {
+            proto.borrow_mut().define_property(
+                "message",
+                Property::data_with(Value::string(""), true, false, true),
+            );
+        }
+        let name = kind.name();
+        install_constructor(
+            rt,
+            name,
+            1,
+            &proto,
+            Rc::new(move |rt, doc, _this, args| {
+                let message_value = arg(args, 0);
+                let message = if message_value.is_undefined() {
+                    String::new()
+                } else {
+                    rt.js_to_string(doc, &message_value)?
+                };
+                Ok(Value::Object(rt.new_error_object(kind, &message)))
+            }),
+        );
+    }
+    define_method(
+        rt,
+        &error_proto,
+        "toString",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let name_value = rt.get_property(doc, &this, "name")?;
+            let name = if name_value.is_undefined() {
+                "Error".to_string()
+            } else {
+                rt.js_to_string(doc, &name_value)?
+            };
+            let message_value = rt.get_property(doc, &this, "message")?;
+            let message = if message_value.is_undefined() {
+                String::new()
+            } else {
+                rt.js_to_string(doc, &message_value)?
+            };
+            if message.is_empty() {
+                Ok(Value::string(name))
+            } else if name.is_empty() {
+                Ok(Value::string(message))
+            } else {
+                Ok(Value::string(format!("{name}: {message}")))
+            }
+        }),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Promise
+// ---------------------------------------------------------------------------
+
+fn promise_data_from_this(
+    rt: &mut Runtime,
+    this: &Value,
+) -> Result<Rc<RefCell<PromiseData>>, JsError> {
+    if let Value::Object(object) = this {
+        let borrow = object.borrow();
+        if let ObjectKind::Promise(data) = &borrow.kind {
+            return Ok(data.clone());
+        }
+    }
+    Err(rt.type_error("Promise method called on a non-Promise receiver"))
+}
+
+fn settled_promise(rt: &mut Runtime, value: Value, fulfilled: bool) -> Value {
+    let (object, data) = rt.new_promise();
+    if fulfilled {
+        rt.resolve_promise(&data, value);
+    } else {
+        rt.reject_promise(&data, value);
+    }
+    Value::Object(object)
+}
+
+fn install_promise(rt: &mut Runtime) {
+    let proto = rt.intrinsics.promise_proto.clone();
+    let ctor = install_constructor(
+        rt,
+        "Promise",
+        1,
+        &proto,
+        Rc::new(|rt, doc, _this, args| {
+            let executor = arg(args, 0);
+            if !executor.is_callable() {
+                return Err(rt.type_error("Promise executor is not a function"));
+            }
+            let (object, data) = rt.new_promise();
+            let resolve_fn = rt.make_native_function(
+                "resolve",
+                1,
+                Rc::new({
+                    let data = data.clone();
+                    move |rt, _doc, _this, args| {
+                        let value = arg(args, 0);
+                        rt.resolve_promise(&data, value);
+                        Ok(Value::Undefined)
+                    }
+                }),
+            );
+            let reject_fn = rt.make_native_function(
+                "reject",
+                1,
+                Rc::new({
+                    let data = data.clone();
+                    move |rt, _doc, _this, args| {
+                        let reason = arg(args, 0);
+                        rt.reject_promise(&data, reason);
+                        Ok(Value::Undefined)
+                    }
+                }),
+            );
+            if let Err(error) =
+                rt.call_value(doc, &executor, Value::Undefined, &[resolve_fn, reject_fn])
+            {
+                rt.reject_promise(&data, error.value);
+            }
+            Ok(Value::Object(object))
+        }),
+    );
+    if let Some(ctor_obj) = ctor.as_object().cloned() {
+        define_method(
+            rt,
+            &ctor_obj,
+            "resolve",
+            1,
+            Rc::new(|rt, _doc, _this, args| {
+                let value = arg(args, 0);
+                let is_promise = matches!(
+                    &value,
+                    Value::Object(object) if matches!(object.borrow().kind, ObjectKind::Promise(_))
+                );
+                if is_promise {
+                    Ok(value)
+                } else {
+                    Ok(settled_promise(rt, value, true))
+                }
+            }),
+        );
+        define_method(
+            rt,
+            &ctor_obj,
+            "reject",
+            1,
+            Rc::new(|rt, _doc, _this, args| {
+                let reason = arg(args, 0);
+                Ok(settled_promise(rt, reason, false))
+            }),
+        );
+    }
+
+    define_method(
+        rt,
+        &proto,
+        "then",
+        2,
+        Rc::new(|rt, _doc, this, args| {
+            let source = promise_data_from_this(rt, &this)?;
+            let on_fulfilled = args.first().filter(|value| value.is_callable()).cloned();
+            let on_rejected = args.get(1).filter(|value| value.is_callable()).cloned();
+            let (result_object, _result_data) = rt.new_promise();
+            let _ = rt.promise_then(source, result_object.clone(), on_fulfilled, on_rejected);
+            Ok(Value::Object(result_object))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "catch",
+        1,
+        Rc::new(|rt, _doc, this, args| {
+            let source = promise_data_from_this(rt, &this)?;
+            let on_rejected = args.first().filter(|value| value.is_callable()).cloned();
+            let (result_object, _result_data) = rt.new_promise();
+            let _ = rt.promise_then(source, result_object.clone(), None, on_rejected);
+            Ok(Value::Object(result_object))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "finally",
+        1,
+        Rc::new(|rt, _doc, this, args| {
+            let source_this = this.clone();
+            let _ = source_this;
+            let source = promise_data_from_this(rt, &this)?;
+            let on_finally = args.first().filter(|value| value.is_callable()).cloned();
+            let (result_object, _) = rt.new_promise();
+            let Some(callback) = on_finally else {
+                let _ = rt.promise_then(source, result_object.clone(), None, None);
+                return Ok(Value::Object(result_object));
+            };
+            let fulfilled_handler = rt.make_native_function(
+                "finally handler",
+                1,
+                Rc::new({
+                    let callback = callback.clone();
+                    let result_object = result_object.clone();
+                    move |rt, doc, _this, args| {
+                        rt.call_value(doc, &callback, Value::Undefined, &[])?;
+                        let Some(result_data) = promise_data_of(&result_object) else {
+                            return Ok(Value::Undefined);
+                        };
+                        let value = arg(args, 0);
+                        rt.resolve_promise(&result_data, value.clone());
+                        Ok(value)
+                    }
+                }),
+            );
+            let rejected_handler = rt.make_native_function(
+                "finally handler",
+                1,
+                Rc::new({
+                    let callback = callback.clone();
+                    let result_object = result_object.clone();
+                    move |rt, doc, _this, args| {
+                        rt.call_value(doc, &callback, Value::Undefined, &[])?;
+                        let Some(result_data) = promise_data_of(&result_object) else {
+                            return Ok(Value::Undefined);
+                        };
+                        let reason = arg(args, 0);
+                        rt.reject_promise(&result_data, reason.clone());
+                        Err(crate::error::JsError::new(
+                            reason.clone(),
+                            "rejected",
+                            Vec::new(),
+                        ))
+                    }
+                }),
+            );
+            let _ = rt.promise_then(
+                source,
+                result_object.clone(),
+                Some(fulfilled_handler),
+                Some(rejected_handler),
+            );
+            Ok(Value::Object(result_object))
+        }),
+    );
+}
+
+fn promise_data_of(object: &ObjRef) -> Option<Rc<RefCell<PromiseData>>> {
+    let borrow = object.borrow();
+    if let ObjectKind::Promise(data) = &borrow.kind {
+        Some(data.clone())
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// console and global functions
+// ---------------------------------------------------------------------------
+
+fn format_console_argument(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    value: &Value,
+) -> Result<String, JsError> {
+    match value {
+        Value::String(text) => Ok(text.to_string()),
+        _ => {
+            let _ = doc;
+            Ok(rt.preview_value(value))
+        }
+    }
+}
+
+fn install_console(rt: &mut Runtime) {
+    let console = rt.new_object();
+    for (name, level) in [
+        ("log", ConsoleLevel::Log),
+        ("info", ConsoleLevel::Info),
+        ("warn", ConsoleLevel::Warn),
+        ("error", ConsoleLevel::Error),
+    ] {
+        define_method(
+            rt,
+            &console,
+            name,
+            0,
+            Rc::new(move |rt, doc, _this, args| {
+                let mut parts = Vec::with_capacity(args.len());
+                for value in args {
+                    parts.push(format_console_argument(rt, doc, value)?);
+                }
+                rt.record_console(level, parts.join(" "));
+                Ok(Value::Undefined)
+            }),
+        );
+    }
+    define_method(
+        rt,
+        &console,
+        "debug",
+        0,
+        Rc::new(|rt, doc, _this, args| {
+            let mut parts = Vec::with_capacity(args.len());
+            for value in args {
+                parts.push(format_console_argument(rt, doc, value)?);
+            }
+            rt.record_console(ConsoleLevel::Log, parts.join(" "));
+            Ok(Value::Undefined)
+        }),
+    );
+    define_global(rt, "console", Value::Object(console));
+}
+
+fn install_globals(rt: &mut Runtime) {
+    define_global(rt, "NaN", Value::Number(f64::NAN));
+    define_global(rt, "Infinity", Value::Number(f64::INFINITY));
+    define_global(rt, "undefined", Value::Undefined);
+    define_method(
+        rt,
+        &rt.global.clone(),
+        "parseInt",
+        2,
+        Rc::new(|rt, doc, _this, args| parse_int_impl(rt, doc, args)),
+    );
+    define_method(
+        rt,
+        &rt.global.clone(),
+        "parseFloat",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            let text = rt.js_to_string(doc, &value)?;
+            Ok(Value::Number(parse_float_prefix(&text)))
+        }),
+    );
+    define_method(
+        rt,
+        &rt.global.clone(),
+        "isNaN",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            let number = rt.js_to_number(doc, &value)?;
+            Ok(Value::Bool(number.is_nan()))
+        }),
+    );
+    define_method(
+        rt,
+        &rt.global.clone(),
+        "isFinite",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let value = arg(args, 0);
+            let number = rt.js_to_number(doc, &value)?;
+            Ok(Value::Bool(number.is_finite()))
+        }),
+    );
+    define_method(
+        rt,
+        &rt.global.clone(),
+        "queueMicrotask",
+        1,
+        Rc::new(|rt, _doc, _this, args| {
+            let callback = arg(args, 0);
+            if !callback.is_callable() {
+                return Err(rt.type_error("queueMicrotask callback is not a function"));
+            }
+            rt.enqueue_microtask_callback(callback);
+            Ok(Value::Undefined)
+        }),
+    );
+}
+
+fn install_timers(rt: &mut Runtime) {
+    let global = rt.global.clone();
+    define_method(
+        rt,
+        &global,
+        "setTimeout",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let callback = arg(args, 0);
+            if !callback.is_callable() {
+                return Err(rt.type_error("setTimeout callback is not a function"));
+            }
+            let delay_value = arg(args, 1);
+            let delay = if delay_value.is_undefined() {
+                0.0
+            } else {
+                rt.js_to_number(doc, &delay_value)?
+            };
+            let extra = if args.len() > 2 {
+                args[2..].to_vec()
+            } else {
+                Vec::new()
+            };
+            let id = rt.schedule_timer(callback, delay, extra);
+            Ok(Value::Number(f64::from(id)))
+        }),
+    );
+    define_method(
+        rt,
+        &global,
+        "clearTimeout",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let id_value = arg(args, 0);
+            let number = rt.js_to_number(doc, &id_value)?;
+            if number.is_finite() && number >= 0.0 && number <= f64::from(u32::MAX) {
+                rt.clear_timer(number.trunc() as u32);
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+}
+
+fn install_event(rt: &mut Runtime) {
+    let proto = rt.intrinsics.event_proto.clone();
+    install_constructor(
+        rt,
+        "Event",
+        1,
+        &proto,
+        Rc::new(|rt, doc, _this, args| {
+            let type_value = arg(args, 0);
+            let type_name = rt.js_to_string(doc, &type_value)?;
+            let options = arg(args, 1);
+            let mut bubbles = false;
+            let mut cancelable = false;
+            if options.is_object() {
+                bubbles = rt.get_property(doc, &options, "bubbles")?.truthy();
+                cancelable = rt.get_property(doc, &options, "cancelable")?.truthy();
+            }
+            let object = dom::new_event_object(rt, type_name, bubbles, cancelable);
+            Ok(Value::Object(object))
+        }),
+    );
+}
+
+fn install_window(rt: &mut Runtime) {
+    let global = rt.global.clone();
+    let global_value = Value::Object(global.clone());
+    define_global(rt, "window", global_value.clone());
+    define_global(rt, "self", global_value.clone());
+    define_global(rt, "globalThis", global_value);
+    let getter = rt.make_native_function(
+        "get document",
+        0,
+        Rc::new(|rt, doc, _this, _args| {
+            let object = rt.document_object(doc);
+            Ok(Value::Object(object))
+        }),
+    );
+    global
+        .borrow_mut()
+        .define_property("document", Property::accessor(Some(getter), None, true));
+    // Keep the Promise status enum and host object type referenced for host
+    // wrapper diagnostics.
+    let _ = std::mem::size_of::<HostObject>();
+}

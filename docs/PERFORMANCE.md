@@ -279,3 +279,40 @@ cargo bench --bench phase5
 The benchmark prints the CPU model, Rust version, logical CPU count, method,
 input sizes, batch sizes, and timing statistics. See ADR-0006 for the
 measurement policy.
+
+## Phase 6 JavaScript measured run
+
+- **Git revision:** Phase 6 worktree on local `main` after the pushed Phase 5
+  commit `114dc651a81fbb3831db6381146a56ee88e7f127`; final recorded numbers
+  from the Phase 6 benchmark run before the local Phase 6 commit.
+- **Date:** 2026-12-16
+- **Compiler:** `rustc 1.100.1 (20ddd0171 2026-11-25)` (cargo 1.100.1)
+- **Build profile:** `cargo bench` (`bench` profile, optimized, derived from
+  release)
+- **Machine:** AMD Ryzen 7 3800X 8-Core Processor, 2 logical CPUs exposed to
+  the VM; x86_64; Linux (shared cloud VM).
+- **Command:** `cargo bench --bench phase6`
+- **Method:** single-threaded `std::time::Instant` harness in
+  `benches/phase6.rs` using only public APIs and `std::hint::black_box`.
+  Parse: 9 samples of 500 parses after 50 warm-up parses, median of sample
+  means. Run: 31 rounds × 200 executions of the same script on one runtime
+  (reusing the document; runtime creation excluded from the timed region),
+  median of round means. Event-loop tick: 31 rounds × 100 timed
+  `run_event_loop` calls after a setup script scheduled one 0 ms timer and one
+  resolved-promise reaction; scheduling script execution is outside the timed
+  region; each round’s median is taken and then the median of the 31 round
+  medians. Inputs are deterministic synthetic scripts defined in the bench.
+- **Workloads and results (this run):**
+  - `parse`: 873-byte script (functions, recursion, loops, arrays, objects,
+    `try`/`catch`, calls) — **median 53.5 µs/parse, 16.3 MB/s**.
+  - `run`: small script (function loop, 20-element array build, join, string
+    length) — **median 213.8 µs per execution**.
+  - `event-loop tick`: 1 timer macrotask + 1 promise microtask — **median
+    0.8 µs per tick**.
+- **Noise and scope:** an earlier run of the same build measured 50.2 µs parse
+  and 196.8 µs run (about 6–8% run-to-run variation); the final run above is
+  reported. The tick benchmark excludes script setup and memory allocation
+  of new runtimes. There are no benchmarks for DOM binding operations,
+  object allocation, GC (none), startup, memory per object, or comparison
+  against other engines. Numbers are a baseline on a shared 2-CPU VM, not a
+  cross-machine guarantee.

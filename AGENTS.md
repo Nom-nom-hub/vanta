@@ -77,6 +77,7 @@ Active crates (Phases 1–5):
 | `crates/vanta-css/` | CSS Syntax 3 preprocessing/tokenizer/parser, An+B, selectors, specificity, DOM selector matching with limits |
 | `crates/vanta-style/` | `@media` subset, stylesheet/inline parsing, cascade, inheritance, CSS-wide keywords, computed values for 53 supported longhands including Phase 4 layout properties |
 | `crates/vanta-layout/` | Box tree and box model, block flow/margin collapsing, inline formatting/line breaking/white-space, `FontMetrics`/`SimpleFontMetrics`, relative/absolute/fixed positioning, flexbox, overflow/scroll/clip metrics and offsets, basic paint order, layout diagnostics, snapshot |
+| `crates/vanta-js/` | First-party JavaScript subset engine (tokenizer, parser/AST, early errors, tree-walking interpreter, built-ins, Phase 2 DOM bindings, deterministic event loop); no third-party dependencies, `#![forbid(unsafe_code)]`; gaps in `docs/specs/06-javascript.md` and `docs/KNOWN_GAPS.md` |
 | `crates/vanta-renderer/` | Display list from layout paint order, CPU reference rasterizer, dirty regions, built-in 5×7 ASCII bitmap font, in-house PNG/DEFLATE decoder with limits, wgpu headless + winit window paths (`#![forbid(unsafe_code)]`; the only crate with third-party deps `wgpu =31.0.1`, `winit =0.30.13`) |
 | `tests/` | Top-level integration tests and fixtures that use the public facade/APIs (`render_phase5.rs` and `tests/fixtures/png_*.png` for the renderer) |
 | `benches/` | Reproducible benchmark harnesses (`phase1`, `phase3`, `phase4`, and `phase5` benchmarks) |
@@ -86,30 +87,35 @@ Active crates (Phases 1–5):
 | `docs/ADR/` | Architecture decision records |
 | `docs/specs/` | Detailed subsystem specifications |
 
-Planned crates from the long-term architecture (`vanta-js`,
-`vanta-network`, `vanta-storage`, `vanta-browser`, `vanta-app`,
+Phase 6 added `crates/vanta-js`. Planned crates from the long-term
+architecture (`vanta-network`, `vanta-storage`, `vanta-browser`, `vanta-app`,
 `vanta-testing`) are documented in `docs/ARCHITECTURE.md` and
 `docs/ROADMAP.md`. Do **not** create empty crates or placeholder modules for
 them. Create a crate only when it contains real, tested code and its
 interfaces are specified.
 
-Current scope reminder: Phases 1–5 are the HTML subsystem, the Rust-level DOM
+Current scope reminder: Phases 1–6 are the HTML subsystem, the Rust-level DOM
 layer (interfaces, mutations, traversal, events foundation, fragment
 parsing/`innerHTML`/`outerHTML`), the CSS/style subsystem (CSS Syntax
 tokenizer/parser, selector subset and matching, `@media` subset, cascade,
 inheritance, and computed values for the documented 53-longhand property set
 including layout properties), the layout subsystem (`vanta-layout`: box
 model, block/inline/flex formatting, positioning, overflow/scroll, snapshot),
-and the renderer subsystem (`vanta-renderer`: display list, CPU reference
+the renderer subsystem (`vanta-renderer`: display list, CPU reference
 rasterizer, 5×7 ASCII bitmap text, PNG subset decoder, dirty repaint, wgpu
-headless + winit window paths), implemented for the documented scope with
+headless + winit window paths), and the JavaScript subsystem (`vanta-js`:
+first-party ES-subset tokenizer/parser/AST/early errors/interpreter,
+built-ins, Phase 2 DOM bindings, deterministic microtask/timer event loop),
+implemented for the documented scope with
 known gaps listed in `docs/KNOWN_GAPS.md`. Grid layout and sticky positioning
 are explicit known gaps. Non-ASCII glyphs are not drawn (counted as missing);
 image formats beyond the PNG subset, real font shaping, and full CSS
 compositing are not present. The wgpu and winit paths were compiled/linted
-but not executed on the GPU-less, display-less build VM. Web IDL/JavaScript
-bindings, live collections, networking, storage, and browser UI are planned
-work, not present functionality.
+but not executed on the GPU-less, display-less build VM. `vanta-js` provides
+the documented Phase 6 subset only (see its spec and KNOWN_GAPS: no classes,
+generators, async/await, templates, regex literals, destructuring, GC,
+test262 runner, Web IDL layer, or live collections). Networking, storage, and
+browser UI are planned work, not present functionality.
 
 ## 4. Ownership and coordination
 

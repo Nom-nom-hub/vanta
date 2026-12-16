@@ -71,6 +71,7 @@ in the roadmap but are not represented by empty directories.
 | `vanta-style` | `crates/vanta-style` | `@media` subset, stylesheet/inline style conversion, cascade origins/importance/inline/specificity/order, inheritance, CSS-wide keywords, typed computed values for 53 supported longhands (including layout properties), and style computation. | `vanta-css`, `vanta-core`, `vanta-dom` |
 | `vanta-layout` | `crates/vanta-layout` | Box tree and box model, block flow and margin collapsing, inline formatting/line breaking/white-space, pluggable font metrics with built-in test metrics, relative/absolute/fixed positioning, flexbox for supported flex properties, overflow/scroll/clip metrics and offsets, basic paint order, layout diagnostics, box-tree snapshot. | `vanta-dom`, `vanta-style` |
 | `vanta-renderer` | `crates/vanta-renderer` | Display list from `LayoutTree::paint_order` (fills, borders, text runs, images/placeholders, balanced clips), CPU reference rasterizer with source-over alpha and stats, dirty-region repaint, built-in 5×7 ASCII bitmap font, in-house PNG/DEFLATE decoder with limits, wgpu headless + readback renderer, winit window runner, example viewer. `#![forbid(unsafe_code)]`; third-party crates are confined to this crate. | `vanta-layout`, `vanta-style`, `vanta-dom`, `wgpu 31.0.1`, `winit 0.30.13` |
+| `vanta-js` | `crates/vanta-js` | First-party JavaScript subset: tokenizer, spanned AST/parser with early errors, tree-walking interpreter, values/objects/prototypes/closures, exceptions with stack traces, built-ins, DOM bindings over Phase 2 DOM (selector queries via `vanta-css`), deterministic microtask/timer event loop. `#![forbid(unsafe_code)]`; no third-party dependencies. | `vanta-dom`, `vanta-css` |
 
 Dependency direction is one-way:
 
@@ -82,11 +83,13 @@ vanta (facade)
   ├── vanta-layout ──► vanta-style, vanta-dom
   ├── vanta-renderer ──► vanta-layout, vanta-style, vanta-dom
   │                      └── wgpu 31.0.1, winit 0.30.13 (edge only)
+  ├── vanta-js ──► vanta-dom, vanta-css ──► vanta-dom
   └── vanta-dom
 ```
 
 `vanta-dom` and `vanta-core` never depend on `vanta-html`, the renderer, or
-the facade. Layout never depends on the renderer. The workspace has **two
+the facade. Layout never depends on the renderer; `vanta-js` depends only on
+`vanta-dom` and `vanta-css` (no third-party crates). The workspace has **two
 direct third-party dependencies** (`wgpu = "=31.0.1"`, `winit = "=0.30.13"`),
 both confined to `vanta-renderer`; `Cargo.lock` has 238 registry packages
 pulled by their feature sets. See [DEPENDENCIES.md](DEPENDENCIES.md) and
@@ -97,7 +100,6 @@ audit items.
 
 | Crate | Planned phase | Responsibility | Expected general-purpose dependencies |
 | --- | --- | --- | --- |
-| `vanta-js` | 6 | Custom JavaScript lexer, parser, AST, interpreter, runtime, event loop, bindings boundary | `vanta-dom` only through explicit binding interfaces |
 | `vanta-network` | 7 | URL, DNS, HTTP, TLS, loading, cache, cookies | Evaluated Rust HTTP/TLS crates at the edge |
 | `vanta-storage` | 8 | SQLite-backed profiles, history, bookmarks, settings, cache metadata, cookies | SQLite binding crate at the edge |
 | `vanta-browser` | 8 | Sessions, tabs, navigation, history, bookmarks, downloads, settings, private profiles, diagnostics | Engine crates and storage/network interfaces |
@@ -195,8 +197,9 @@ network response bytes
   -> presented frame
 ```
 
-JavaScript (Phase 6) can later mutate the DOM, styles, and event loop between
-tasks. The browser layer coordinates navigation, history, storage, and UI.
+JavaScript (Phase 6) mutates the DOM through `vanta-js` bindings, so styles
+and layout can be recomputed between tasks. The browser layer coordinates
+navigation, history, storage, and UI.
 
 ## 6. Threading and process model (roadmap)
 
@@ -396,8 +399,12 @@ Known limits:
   headless + winit window paths that could not run on the build VM. Full
   details are in [KNOWN_GAPS.md](KNOWN_GAPS.md) and
   [specs/05-renderer.md](specs/05-renderer.md).
-- JavaScript, networking, storage, browser UI, permissions, CSP, sandboxing,
-  and process isolation are planned phases and are not present.
+- `vanta-js` implements the documented Phase 6 JavaScript subset only (no
+  classes, generators, async/await, templates, regex literals, destructuring,
+  `for...in`, BigInt, GC, test262 runner, page-load script wiring, or unified
+  DOM/JS event listener system); see `specs/06-javascript.md` and
+  `KNOWN_GAPS.md`. Networking, storage, browser UI, permissions, CSP,
+  sandboxing, and process isolation are planned phases and are not present.
 - Character encoding errors are not repaired by the HTML parser because input
   is already Unicode text.
 
