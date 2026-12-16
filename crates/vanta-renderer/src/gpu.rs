@@ -11,12 +11,14 @@
 //! [`GpuError::NoAdapter`]; callers must not treat that as a rendered frame.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use vanta_font::FontFace;
 use vanta_layout::Rect;
 use vanta_style::Color;
 
 use crate::display_list::{DisplayList, DrawCommand, ImageId};
-use crate::font::BuiltInFont;
+use crate::font::{BuiltInFont, FontStore};
 use crate::image::ImageStore;
 
 const ATLAS_SIZE: u32 = 2048;
@@ -294,12 +296,13 @@ impl GpuContext {
         view: &wgpu::TextureView,
         list: &DisplayList,
         images: &ImageStore,
+        fonts: &FontStore,
         scale: f32,
         width: u32,
         height: u32,
     ) {
-        let atlas = build_atlas(list, images, &self.device, &self.queue);
-        let vertices = build_vertices(list, images, &atlas, scale, width, height);
+        let atlas = build_atlas(list, images, fonts, scale, &self.device, &self.queue);
+        let vertices = build_vertices(list, images, fonts, &atlas, scale, width, height);
         let vertex_count = vertices.len() as u32;
         let vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("vanta-quads"),
@@ -457,6 +460,21 @@ impl GpuRenderer {
         images: &ImageStore,
         scale: f32,
     ) -> Result<GpuReadback, GpuError> {
+        let fonts = FontStore::default();
+        self.render_to_texture_with_fonts(list, images, &fonts, scale)
+    }
+
+    /// Renders a display list offscreen with loaded/bundled fonts and reads
+    /// the RGBA8 pixels back.
+    ///
+    /// `scale` maps CSS pixels from the display list to device pixels.
+    pub fn render_to_texture_with_fonts(
+        &self,
+        list: &DisplayList,
+        images: &ImageStore,
+        fonts: &FontStore,
+        scale: f32,
+    ) -> Result<GpuReadback, GpuError> {
         if !scale.is_finite() || scale <= 0.0 {
             return Err(GpuError::Device("invalid scale".to_string()));
         }
@@ -471,6 +489,7 @@ impl GpuRenderer {
             &self.color_view,
             list,
             images,
+            fonts,
             scale,
             self.width,
             self.height,
@@ -577,16 +596,37 @@ fn color_linear(color: Color) -> [f32; 4] {
     ]
 }
 
+type RealGlyphKey = (usize, u16, u32);
+
+#[derive(Clone, Copy)]
+struct RealGlyph {
+    uv: [f32; 4],
+    width: u32,
+    height: u32,
+    left: i32,
+    top: i32,
+    advance: f32,
+}
+
+struct RealGlyphRequest {
+    key: RealGlyphKey,
+    face: Arc<FontFace>,
+    size_px: f32,
+}
+
 struct Atlas {
     view: wgpu::TextureView,
     white_uv: [f32; 4],
     image_uvs: HashMap<ImageId, [f32; 4]>,
     glyph_uvs: HashMap<char, [f32; 4]>,
+    real_glyphs: HashMap<RealGlyphKey, RealGlyph>,
 }
 
 fn build_atlas(
     list: &DisplayList,
     images: &ImageStore,
+    fonts: &FontStore,
+    scale: f32,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> Atlas {
@@ -620,11 +660,38 @@ fn build_atlas(
 
     let mut glyph_uvs = HashMap::new();
     let mut chars: Vec<char> = Vec::new();
+    let mut requests: Vec<RealGlyphRequest> = Vec::new();
     for command in &list.commands {
-        if let DrawCommand::TextRun { text, .. } = command {
-            for ch in text.chars() {
-                if ch != ' ' && BuiltInFont::glyph_rows(ch).is_some() && !chars.contains(&ch) {
-                    chars.push(ch);
+        if let DrawCommand::TextRun {
+            text,
+            font_size,
+            font_family,
+            font_weight,
+            font_italic,
+            ..
+        } = command
+        {
+            if let Some(face) = fonts.select(font_family, *font_weight, *font_italic) {
+                let face_key = Arc::as_ptr(&face) as usize;
+                let size_px = (*font_size * scale).max(1.0);
+                let size_key = (size_px * 100.0).round() as u32;
+                for ch in text.chars() {
+                    if let Some(glyph) = face.glyph_index(ch) {
+                        let key = (face_key, glyph, size_key);
+                        if !requests.iter().any(|request| request.key == key) {
+                            requests.push(RealGlyphRequest {
+                                key,
+                                face: Arc::clone(&face),
+                                size_px,
+                            });
+                        }
+                    }
+                }
+            } else {
+                for ch in text.chars() {
+                    if ch != ' ' && BuiltInFont::glyph_rows(ch).is_some() && !chars.contains(&ch) {
+                        chars.push(ch);
+                    }
                 }
             }
         }
@@ -658,6 +725,61 @@ fn build_atlas(
             }
         }
         glyph_uvs.insert(ch, inset(x, y, 5, 7));
+    }
+
+    let mut real_glyphs = HashMap::new();
+    for request in requests {
+        let Some(glyph) = request.face.rasterize_glyph(request.key.1, request.size_px) else {
+            continue;
+        };
+        let width = glyph.width;
+        let height = glyph.height;
+        let uv = if width > 0 && height > 0 {
+            if cursor_x + width > ATLAS_SIZE {
+                cursor_x = 0;
+                cursor_y += row_height.max(1);
+                row_height = 0;
+            }
+            if cursor_y + height > ATLAS_SIZE {
+                continue;
+            }
+            let (x, y) = (cursor_x, cursor_y);
+            cursor_x += width;
+            row_height = row_height.max(height);
+            for row in 0..height {
+                for col in 0..width {
+                    let coverage = glyph
+                        .coverage
+                        .get((row * width + col) as usize)
+                        .copied()
+                        .unwrap_or(0);
+                    if coverage == 0 {
+                        continue;
+                    }
+                    let index = ((y as usize + row as usize) * ATLAS_SIZE as usize
+                        + x as usize
+                        + col as usize)
+                        * 4;
+                    if let Some(pixel) = bytes.get_mut(index..index + 4) {
+                        pixel.copy_from_slice(&[255, 255, 255, coverage]);
+                    }
+                }
+            }
+            inset(x, y, width, height)
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        };
+        real_glyphs.insert(
+            request.key,
+            RealGlyph {
+                uv,
+                width,
+                height,
+                left: glyph.left,
+                top: glyph.top,
+                advance: glyph.advance,
+            },
+        );
     }
 
     let mut image_uvs = HashMap::new();
@@ -736,12 +858,14 @@ fn build_atlas(
         white_uv,
         image_uvs,
         glyph_uvs,
+        real_glyphs,
     }
 }
 
 fn build_vertices(
     list: &DisplayList,
     images: &ImageStore,
+    fonts: &FontStore,
     atlas: &Atlas,
     scale: f32,
     width: u32,
@@ -784,7 +908,9 @@ fn build_vertices(
                 text,
                 font_size,
                 color,
-                ..
+                font_family,
+                font_weight,
+                font_italic,
             } => {
                 push_text(
                     &mut vertices,
@@ -793,6 +919,10 @@ fn build_vertices(
                     text,
                     *font_size,
                     *color,
+                    font_family,
+                    *font_weight,
+                    *font_italic,
+                    fonts,
                     clip,
                     scale,
                     atlas,
@@ -926,6 +1056,10 @@ fn push_text(
     text: &str,
     font_size: f32,
     color: Color,
+    font_family: &[vanta_style::FontFamily],
+    font_weight: f32,
+    font_italic: bool,
+    fonts: &FontStore,
     clip: [f32; 4],
     scale: f32,
     atlas: &Atlas,
@@ -934,6 +1068,47 @@ fn push_text(
         return;
     }
     let rgba = color_linear(color);
+    if let Some(face) = fonts.select(font_family, font_weight, font_italic) {
+        let face_key = Arc::as_ptr(&face) as usize;
+        let size_px = (font_size * scale).max(1.0);
+        let size_key = (size_px * 100.0).round() as u32;
+        let baseline_px = baseline * scale;
+        let mut pen = f64::from(rect.x) * f64::from(scale);
+        let mut previous: Option<u16> = None;
+        for ch in text.chars() {
+            if let Some(glyph) = face.glyph_index(ch) {
+                if let Some(left) = previous {
+                    pen += f64::from(face.kerning(left, glyph)) * f64::from(size_px);
+                }
+                if let Some(real) = atlas.real_glyphs.get(&(face_key, glyph, size_key)) {
+                    if real.width > 0 && real.height > 0 {
+                        let x0 = (pen + f64::from(real.left)) as f32;
+                        let y0 = baseline_px - real.top as f32;
+                        push_device_quad(
+                            vertices,
+                            x0,
+                            y0,
+                            x0 + real.width as f32,
+                            y0 + real.height as f32,
+                            real.uv,
+                            rgba,
+                            clip,
+                        );
+                    }
+                    pen += f64::from(real.advance);
+                } else {
+                    let advance = face.advance_width(glyph).unwrap_or(0.5) * size_px;
+                    pen += f64::from(advance);
+                }
+                previous = Some(glyph);
+            } else {
+                previous = None;
+                pen += f64::from(BuiltInFont::char_advance(ch, font_size) * scale);
+            }
+        }
+        return;
+    }
+    // Last-resort bitmap fallback when no face is available.
     let mut pen = rect.x;
     for ch in text.chars() {
         let advance = BuiltInFont::char_advance(ch, font_size);
@@ -952,6 +1127,44 @@ fn push_text(
             );
         }
         pen += advance;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_device_quad(
+    vertices: &mut Vec<Vertex>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    uv: [f32; 4],
+    color: [f32; 4],
+    clip: [f32; 4],
+) {
+    if !x0.is_finite()
+        || !y0.is_finite()
+        || !x1.is_finite()
+        || !y1.is_finite()
+        || x1 <= x0
+        || y1 <= y0
+    {
+        return;
+    }
+    let corners = [
+        ([x0, y0], [uv[0], uv[1]]),
+        ([x1, y0], [uv[2], uv[1]]),
+        ([x1, y1], [uv[2], uv[3]]),
+        ([x1, y1], [uv[2], uv[3]]),
+        ([x0, y1], [uv[0], uv[3]]),
+        ([x0, y0], [uv[0], uv[1]]),
+    ];
+    for (position, tex_coord) in corners {
+        vertices.push(Vertex {
+            position,
+            uv: tex_coord,
+            color,
+            clip,
+        });
     }
 }
 

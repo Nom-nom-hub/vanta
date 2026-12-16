@@ -7,10 +7,13 @@
 #![forbid(unsafe_code)]
 
 mod chrome;
+mod chrome_bars;
+mod chrome_paint;
 mod compose;
 mod error;
 mod navigation;
 mod page;
+pub mod theme;
 mod web_storage;
 
 use std::collections::HashMap;
@@ -31,10 +34,11 @@ use vanta_storage::{HistoryEntry, ProfileDb, SessionSnapshot, SessionTab, Storag
 use vanta_style::Color;
 
 pub use chrome::{
-    ChromeHit, ChromeLayout, NEW_TAB_WIDTH, STATUS_HEIGHT, TAB_STRIP_HEIGHT, TOOLBAR_HEIGHT,
-    TOP_CHROME_HEIGHT,
+    BRAND_RAIL_WIDTH, CONTROL_HEIGHT, ChromeHit, ChromeLayout, ErrorPageLayout, NEW_TAB_WIDTH,
+    RETRY_HEIGHT, RETRY_WIDTH, STATUS_HEIGHT, TAB_STRIP_HEIGHT, TOOLBAR_HEIGHT, TOP_CHROME_HEIGHT,
 };
-pub use compose::{FrameInput, TabLabel, compose_frame, fit_text, measure_text};
+pub use chrome_paint::{fit_text, measure_text};
+pub use compose::{FrameInput, TabLabel, compose_frame};
 pub use error::{BrowserError, LoadError};
 pub use page::{MouseUpResult, PageView};
 use web_storage::SharedWebStorage;
@@ -342,6 +346,7 @@ pub struct BrowserSession {
     layout: ChromeLayout,
     render_scale: f32,
     edit: Option<AddressEdit>,
+    hovered_chrome: Option<ChromeHit>,
     pressed_chrome: Option<ChromeHit>,
     page_mouse_down: bool,
     profile: Option<ProfileDb>,
@@ -433,6 +438,7 @@ impl BrowserSession {
             layout,
             render_scale: config.render_scale,
             edit: None,
+            hovered_chrome: None,
             pressed_chrome: None,
             page_mouse_down: false,
             profile,
@@ -444,7 +450,7 @@ impl BrowserSession {
             next_job: 0,
             page_options: PageLoadOptions::default(),
             images: ImageStore::new(),
-            fonts: FontStore::new(),
+            fonts: FontStore::with_bundled_defaults(),
             frame,
             frame_dirty: true,
             damage: DamageTracker::new(),
@@ -616,19 +622,21 @@ impl BrowserSession {
     /// Prepares and consumes the current frame for GPU presentation.
     ///
     /// Returns `None` when no damage is pending.
-    pub fn take_present_frame(&mut self) -> Option<(&DisplayList, &ImageStore, usize)> {
+    pub fn take_present_frame(&mut self) -> Option<(&DisplayList, &ImageStore, &FontStore, usize)> {
         if self.damage.is_empty() {
             return None;
         }
         self.prepare_frame();
         let region = self.damage.take();
         let count = region.rects().len();
-        let images = self
+        let (images, fonts) = self
             .tabs
             .get(self.active)
             .and_then(|tab| tab.page.as_ref())
-            .map_or(&self.images, |page| &page.images);
-        Some((&self.frame, images, count))
+            .map_or((&self.images, &self.fonts), |page| {
+                (&page.images, &page.fonts)
+            });
+        Some((&self.frame, images, fonts, count))
     }
 
     fn prepare_frame(&mut self) {
@@ -682,6 +690,10 @@ impl BrowserSession {
             error,
             status: &status,
             status_error,
+            hovered: self.hovered_chrome,
+            pressed: self.pressed_chrome,
+            can_back: active_tab.can_go_back(),
+            can_forward: active_tab.can_go_forward(),
         };
         self.frame = compose_frame(&input);
         self.frame_dirty = false;
@@ -1182,6 +1194,7 @@ impl BrowserSession {
         }
         self.layout = ChromeLayout::new(self.layout.width, self.layout.height, self.tabs.len());
         self.edit = None;
+        self.hovered_chrome = None;
         self.page_mouse_down = false;
         self.save_session();
         self.mark_full_damage();
@@ -1545,16 +1558,32 @@ impl BrowserSession {
         changed
     }
 
+    fn frame_hit_test(&self, x: f32, y: f32) -> ChromeHit {
+        let error_page = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.error.is_some());
+        self.layout.hit_test_frame(x, y, error_page)
+    }
+
     /// Handles pointer movement in window CSS pixels.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
-        let hit = self.layout.hit_test(x, y);
+        let hit = self.frame_hit_test(x, y);
+        let new_hover = match hit {
+            Hit::Page | Hit::None => None,
+            other => Some(other),
+        };
+        let chrome_changed = if self.hovered_chrome != new_hover {
+            self.hovered_chrome = new_hover;
+            self.mark_chrome_damage();
+            true
+        } else {
+            false
+        };
         let content = self.layout.content;
         let active = self.active;
-        let Some(tab) = self.tabs.get_mut(active) else {
-            return false;
-        };
-        let Some(page) = tab.page.as_mut() else {
-            return false;
+        let Some(page) = self.tabs.get_mut(active).and_then(|tab| tab.page.as_mut()) else {
+            return chrome_changed;
         };
         if matches!(hit, Hit::Page) {
             page.mouse_move(x - content.x, y - content.y);
@@ -1566,13 +1595,13 @@ impl BrowserSession {
             self.mark_page_damage();
             true
         } else {
-            false
+            chrome_changed
         }
     }
 
     /// Handles a primary mouse press in window CSS pixels.
     pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
-        let hit = self.layout.hit_test(x, y);
+        let hit = self.frame_hit_test(x, y);
         self.page_mouse_down = false;
         if hit == Hit::Page {
             let content = self.layout.content;
@@ -1587,22 +1616,27 @@ impl BrowserSession {
             self.mark_page_damage();
             return changed;
         }
+        if hit == Hit::None {
+            return false;
+        }
         self.pressed_chrome = Some(hit);
+        self.mark_chrome_damage();
         let active = self.active;
         if let Some(page) = self.tabs.get_mut(active).and_then(|tab| tab.page.as_mut()) {
             page.cancel_pointer();
         }
-        false
+        true
     }
 
     /// Handles a primary mouse release in window CSS pixels.
     pub fn mouse_up(&mut self, x: f32, y: f32) -> bool {
         if let Some(pressed) = self.pressed_chrome.take() {
-            let hit = self.layout.hit_test(x, y);
+            self.mark_chrome_damage();
+            let hit = self.frame_hit_test(x, y);
             if hit == pressed {
                 return self.perform_chrome_action(hit);
             }
-            return false;
+            return true;
         }
         if !self.page_mouse_down {
             return false;
@@ -1688,6 +1722,7 @@ impl BrowserSession {
                 self.focus_address();
                 true
             }
+            ChromeHit::Retry => self.reload(),
             ChromeHit::Page | ChromeHit::None => false,
         }
     }

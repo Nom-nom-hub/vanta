@@ -12,6 +12,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
 use crate::display_list::DisplayList;
+use crate::font::FontStore;
 use crate::gpu::{GpuContext, GpuError, block_on};
 use crate::image::ImageStore;
 
@@ -72,6 +73,7 @@ struct RunningWindow {
 struct ViewerApp {
     display_list: DisplayList,
     images: ImageStore,
+    fonts: FontStore,
     config: WindowConfig,
     window_state: Option<RunningWindow>,
     error: Option<WindowError>,
@@ -133,7 +135,9 @@ impl ApplicationHandler for ViewerApp {
                 running.window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
-                if let Err(error) = draw_frame(running, &self.display_list, &self.images) {
+                if let Err(error) =
+                    draw_frame(running, &self.display_list, &self.images, &self.fonts)
+                {
                     self.error = Some(error);
                     event_loop.exit();
                 }
@@ -218,6 +222,7 @@ fn draw_frame(
     running: &RunningWindow,
     display_list: &DisplayList,
     images: &ImageStore,
+    fonts: &FontStore,
 ) -> Result<(), WindowError> {
     let frame = match running.surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(texture)
@@ -261,6 +266,7 @@ fn draw_frame(
         &view,
         display_list,
         images,
+        fonts,
         scale,
         running.config.width,
         running.config.height,
@@ -280,11 +286,22 @@ pub fn run_window(
     images: ImageStore,
     config: WindowConfig,
 ) -> Result<(), WindowError> {
+    run_window_with_fonts(display_list, images, FontStore::default(), config)
+}
+
+/// Runs a blocking window event loop with explicit font faces.
+pub fn run_window_with_fonts(
+    display_list: DisplayList,
+    images: ImageStore,
+    fonts: FontStore,
+    config: WindowConfig,
+) -> Result<(), WindowError> {
     let event_loop = EventLoop::new().map_err(|error| WindowError::EventLoop(error.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = ViewerApp {
         display_list,
         images,
+        fonts,
         config,
         window_state: None,
         error: None,

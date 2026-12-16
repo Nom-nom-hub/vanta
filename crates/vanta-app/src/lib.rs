@@ -361,13 +361,14 @@ impl ApplicationHandler<UserEvent> for BrowserApp {
                 self.request_redraw_if_needed();
             }
             WindowEvent::RedrawRequested => {
-                let Some((list, images, _damage_count)) = self.session.take_present_frame() else {
+                let Some((list, images, fonts, _damage_count)) = self.session.take_present_frame()
+                else {
                     return;
                 };
                 let Some(presenter) = self.presenter.as_ref() else {
                     return;
                 };
-                let result = presenter.present(list, images);
+                let result = presenter.present_with_fonts(list, images, fonts);
                 if let Err(error) = result {
                     self.error = Some(window_error_message(&error));
                     event_loop.exit();

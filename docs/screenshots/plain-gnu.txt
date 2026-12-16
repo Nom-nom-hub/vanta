@@ -1,0 +1,35 @@
+vanta-headless summary
+requested_url: https://www.gnu.org/software/
+outcome: ok
+viewport: 1024x768 scale=1
+elapsed_ms: 417.638
+final_url: https://www.gnu.org/software/
+http_status: 200
+title: Software - GNU Project - Free Software Foundation
+dom_node_count: 3134
+dom_arena_slots: 3134
+body_bytes: 56143
+timing_dns_ms: 32.247
+timing_connect_ms: 38.726
+timing_tls_ms: 25.440
+timing_write_ms: 0.006
+timing_read_ms: 29.067
+timing_request_total_ms: 102.420
+author_stylesheets_fetched: 3
+page_stylesheets_total: 9 (user-agent + inline + fetched)
+images_loaded: 6
+fonts_loaded: 0
+embedded_default_fonts: ready
+css_diagnostics: 160
+layout_diagnostics: 0
+scripts_total: 0
+scripts_executed: 0
+page_errors: 0
+html_errors: 0 (dropped=0)
+console_entries: 0
+uncaught_errors: 0
+render: painted=true full=true damage_rects=1 canvas=1024x768
+render_pixels_written: 2367847
+png_path: docs/screenshots/plain-gnu.png
+png_dimensions: 1024x768
+png_bytes: 3146804

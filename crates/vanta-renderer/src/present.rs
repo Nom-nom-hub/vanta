@@ -12,6 +12,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId};
 
 use crate::display_list::DisplayList;
+use crate::font::FontStore;
 use crate::gpu::{GpuContext, GpuError, block_on};
 use crate::image::ImageStore;
 use crate::window::{WindowConfig, WindowError, is_srgb_format};
@@ -149,6 +150,21 @@ impl SurfacePresenter {
         display_list: &DisplayList,
         images: &ImageStore,
     ) -> Result<(), WindowError> {
+        let fonts = FontStore::default();
+        self.present_with_fonts(display_list, images, &fonts)
+    }
+
+    /// Draws `display_list` into the surface with loaded/bundled fonts and
+    /// presents it.
+    ///
+    /// # Errors
+    /// Returns [`WindowError::Gpu`] on validation failure.
+    pub fn present_with_fonts(
+        &self,
+        display_list: &DisplayList,
+        images: &ImageStore,
+        fonts: &FontStore,
+    ) -> Result<(), WindowError> {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
@@ -182,6 +198,7 @@ impl SurfacePresenter {
             &view,
             display_list,
             images,
+            fonts,
             scale,
             self.surface_config.width,
             self.surface_config.height,

@@ -1,0 +1,37 @@
+vanta-headless summary
+requested_url: https://example.com/
+outcome: ok
+viewport: 1024x768 scale=1
+elapsed_ms: 78.842
+final_url: https://example.com/
+http_status: 200
+title: Example Domain
+dom_node_count: 16
+dom_arena_slots: 16
+body_bytes: 577
+timing_dns_ms: 2.591
+timing_connect_ms: 14.689
+timing_tls_ms: 11.511
+timing_write_ms: 0.005
+timing_read_ms: 12.395
+timing_request_total_ms: 31.595
+author_stylesheets_fetched: 0
+page_stylesheets_total: 2 (user-agent + inline + fetched)
+images_loaded: 0
+fonts_loaded: 0
+embedded_default_fonts: ready
+css_diagnostics: 0
+layout_diagnostics: 0
+scripts_total: 1
+scripts_executed: 0
+  script[0]: kind=external executed=false bytes=1963 url=https://example.com/s.js skip_reason=script threw or failed to parse
+page_errors: 1
+  page_error[0]: script at https://example.com/s.js: SyntaxError: spread elements is not supported in the Phase 6 JS subset (https://example.com/s.js:1:959)
+html_errors: 0 (dropped=0)
+console_entries: 0
+uncaught_errors: 0
+render: painted=true full=true damage_rects=1 canvas=1024x768
+render_pixels_written: 2329600
+png_path: docs/screenshots/plain-example.png
+png_dimensions: 1024x768
+png_bytes: 3146804

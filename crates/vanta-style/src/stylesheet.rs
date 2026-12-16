@@ -837,7 +837,9 @@ pub fn parse_inline_style(input: &str) -> InlineStyle {
 pub const DEFAULT_USER_AGENT_CSS: &str = "\
 html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, li, section, article, header, footer, main, nav, aside, pre, blockquote, form, fieldset, figure, figcaption { display: block; }
 head, style, script, title, meta, link { display: none; }
+html { font-family: \"Space Grotesk\", sans-serif; }
 body { margin: 8px; }
+code, pre, kbd, samp { font-family: \"JetBrains Mono\", monospace; }
 h1 { font-size: 2em; font-weight: bold; }
 h2 { font-size: 1.5em; font-weight: bold; }
 h3 { font-size: 1.17em; font-weight: bold; }

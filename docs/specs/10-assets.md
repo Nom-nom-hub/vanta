@@ -72,11 +72,22 @@ uses `vanta_network::zlib_decompress` for WOFF table decompression):
   height into layout; the CPU rasterizer draws web-font glyphs and falls back
   to the built-in 5×7 bitmap font when no face matches or a face fails to
   parse.
+- **Bundled defaults (Phase 11):** `vanta-font::bundled` embeds OFL Space
+  Grotesk (Regular/Medium/Bold) and JetBrains Mono (Regular/Medium) from
+  `assets/fonts/` with `include_bytes!` and per-face `OnceLock` caches. The
+  licence files are committed beside the faces. `FontStore::with_bundled_defaults()`
+  installs them as default page/UI faces; `BrowserSession` and `PageView` use
+  it, and the user-agent sheet sets Space Grotesk for `html` and JetBrains
+  Mono for monospace elements. Author web fonts win by family name; a bare
+  `FontStore::new()` and unmatched glyphs still fall back to the bitmap font.
+  No font file is read from disk at runtime.
 - **Gaps:** WOFF2 and CFF2 are rejected honestly; there is no complex
   shaping (Arabic/Indic/ligatures/bidi), no variable fonts, and Latin coverage
   depends on the loaded face's `cmap`/outlines. `@font-face` inside inline
   `<style>` is parsed by the style engine but not fetched by the loader; only
   external stylesheets are expanded for font/image/import dependencies.
+  Complex shaping and full fallback chains remain absent; bundled default
+  fonts cover Latin and the chrome glyph set only.
 
 ## Loading, ordering, and security
 
@@ -108,3 +119,7 @@ uses `vanta_network::zlib_decompress` for WOFF table decompression):
 - Benchmarks in `benches/phase10.rs`; numbers in `docs/PERFORMANCE.md`.
 - Real-site run and PNGs in `docs/compat/phase10/`; comparison in
   `docs/COMPATIBILITY_PHASE10.md`.
+- Phase 11 default-font/chrome tests are in `tests/chrome_phase11.rs` and the
+  new bundled-face tests in `vanta-font`/`vanta-renderer`; full-window
+  screenshots are in `docs/screenshots/` and documented in
+  `docs/CHROME_DESIGN.md`.

@@ -1,4 +1,4 @@
-# Known Gaps — Phase 9 with Phases 1–8
+# Known Gaps — Phase 11 with Phases 1–10
 
 Status date: 2026-12-16. This file lists what the Phase 7–9 networking stack,
 loader, security layer, browser shell/storage, Phase 6 JavaScript engine, Phase
@@ -19,14 +19,14 @@ decisions are in ADR-0014 through ADR-0040.
 | Streaming | No incremental/pull HTML or CSS parser tied to network input. | Complete strings must be available; fragment and stylesheet parsing are synchronous. |
 | Sanitizer | Serialization, `innerHTML`, and `outerHTML` are not HTML sanitizers and make no safety guarantee for embedding output in HTML. CSS parsing is not a sanitizer either. | Do not treat output as sanitized HTML/CSS. |
 | Fuzzing/property tests | No cargo-fuzz targets or property test suite are present. | Panic freedom is covered by hand-written edge cases and external fixture probes, not exhaustive fuzzing. |
-| Later subsystems | JavaScript exists for the documented Phase 6 subset only (see section 11); renderer exists for the documented Phase 5 scope only; layout exists for Phase 4 scope (grid and sticky are gaps below); networking and page loading exist for the documented Phase 7 subset only (see section 12). Phase 8 adds browser shell code (headless session tested; winit/GPU window path compile/lint-only on this VM) and SQLite history/session persistence; CSP, permissions, sandboxing, and site isolation do not exist. | Phase 9 is planned; no compatibility claim exists. |
+| Later subsystems | JavaScript exists for the documented Phase 6 subset only (see section 11); renderer adds Phase 10 images/web fonts and Phase 11 default fonts/chrome; layout exists for Phase 4 scope (grid and sticky are gaps below); networking and page loading exist for the documented Phase 7 subset plus Phase 9 policy and Phase 10 assets. Phase 8 adds browser shell code (headless session tested; winit/GPU window path compile/lint-only on this VM) and SQLite history/session persistence; Phase 11 rebuilds chrome/error pages and bundles default fonts; CSP is a subset, and permissions, sandboxing, and site isolation do not exist. | No full modern-website compatibility claim exists. |
 
 ## 2. Phase 5 renderer gaps
 
 | Area | Gap | Effect |
 | --- | --- | --- |
 | GPU path verification | The wgpu headless renderer and the winit window path compile and pass clippy, but were not executed on the build VM: no wgpu adapter was available (`GpuError::NoAdapter`) and no display server exists. The GPU smoke test prints a skip and returns. | Shader execution, texture readback, atlas sampling, clipping in WGSL, surface configuration, and presentation are unverified at runtime; the CPU reference rasterizer is the only executed paint path. |
-| Text / fonts | Only printable ASCII (U+0020..=U+007E) has glyphs, from a first-party 5×7 bitmap scaled to `round(0.75 × font-size)` ink height with hard edges. Non-ASCII characters are not drawn and are counted in `missing_glyphs`. No font loading, system fonts, `@font-face`, font-family matching, shaping, bidi, kerning, ligatures, bold/italic rendering, text-decoration, subpixel positioning, font fallback, or antialiasing. Glyph advances follow `SimpleFontMetrics`, not real font metrics. | Non-Latin text renders no glyphs. Text is blocky bitmap output, not typographic quality. Complex scripts and mixed fonts are unsupported. |
+| Text / fonts | **Updated by Phase 10/11:** embedded Space Grotesk (Regular/Medium/Bold) and JetBrains Mono (Regular/Medium) are the default page/UI faces, author TTF/OTF/WOFF web fonts load through `FontStore`, and the 5×7 bitmap font is only a last-resort fallback. Remaining gaps: WOFF2/CFF2, system font discovery, complex shaping (Arabic/Indic/ligatures/bidi), variable fonts, full fallback chains, text-decoration, subpixel positioning. Glyphs outside bundled/web-font coverage fall back to bitmap or `missing_glyphs`. | Latin and chrome text now use real outlined fonts; complex scripts, WOFF2 sites, and non-Latin fallback remain limited. |
 | Images | In-house PNG decoder supports only non-interlaced 8-bit grayscale/RGB/gray+alpha/RGBA and indexed 1/2/4/8-bit with `PLTE`/`tRNS`, filters 0–4. 16-bit depth, Adam7 interlacing, JPEG, GIF, WebP, SVG, animated images, and ICC/color management are unsupported (`ImageError::Unsupported` where applicable). No resource loading, fetch, caching, or `<img>` intrinsic-size layout exists; image resources are registered explicitly via `ImageId`/`ImageTable`. Images without resources draw a gray placeholder and emit `image-placeholder`. Canvas is laid out only as a normal CSS box, not a replaced element. PNG/inflate are not fuzzed yet. | Real web images cannot be loaded or decoded beyond the PNG subset. Pages without registered images show placeholders. |
 | Compositing and paint | Paint order is Phase 4's basic stacking order; no full CSS stacking order, `opacity` layers, transforms, blend modes, filters, rounded corners, paths, outlines, box-shadows, visibility/opacity handling, or background images/gradients. Backgrounds are solid fills over the border box with no `background-clip`/`background-origin`; borders are four solid color strips only. There is no CSS background propagation from `body` to the viewport (canvas defaults to opaque white). Inline box backgrounds use the union rectangle of fragments. No antialiasing. | Only simple solid-color pages paint accurately. Layered transparency beyond per-color alpha is not modeled. |
 | Clipping | Axis-aligned clip rectangles only, derived from Phase 4 `clip_rect` (padding box) and the viewport. No rounded clips, `clip-path`, border-radius clipping, `overflow: clip` margin nuances, or non-rectangular masks. The clip stack is precomputed cumulatively (effective depth ≤ 1 command frame) with a 256-entry rasterizer safety cap. | Clipping matches Phase 4's rectangular overflow model only. |
@@ -420,13 +420,15 @@ startup, memory-per-tab, or binary-size measurement was taken.
   recovery beyond URL/title/active flag, no duplicate-tab handling, no "reopen
   closed tab", no favicons or loading per-tab spinner (only the active tab's
   toolbar loading bar).
-- **Chrome/UI:** flat ASCII bitmap labels only (no icons, non-ASCII labels
-  render as missing glyphs, long text truncated with `..`); no tooltip,
-  context menu, clipboard, selection, zoom, find-in-page, history/bookmarks/
-  downloads/settings UI, search engine, or devtools; no keyboard focus ring
-  beyond address-field selection/active tab styling; no accessible roles/names
-  or keyboard tab navigation inside chrome; no touch input; no Windows/macOS
-  window backend feature validation (manifest enables X11/Wayland features).
+- **Chrome/UI (Phase 8 note; visual rebuild in Phase 11):** Phase 8 shipped
+  flat ASCII bitmap labels/rectangles; Phase 11 replaces those with the
+  tokenized theme, real bundled fonts, rounded tabs, icons, connection state,
+  focus ring, loading bar, and Retry error pages (see below and
+  `docs/CHROME_DESIGN.md`). Still absent: tooltip, context menu, clipboard,
+  selection, zoom, find-in-page, history/bookmarks/downloads/settings UI,
+  search engine, devtools, animations/tweens, chrome-wide keyboard focus
+  traversal, accessible roles/names, touch input, and Windows/macOS window
+  backend feature validation (manifest enables X11/Wayland features).
 - **Events/input:** IME preedit/composition is not implemented (only plain text
   and committed IME text accepted); no key repeat handling distinctions, no
   modifier properties in JS events, no `MouseEvent`/`KeyboardEvent`
@@ -523,8 +525,9 @@ startup, memory-per-tab, or binary-size measurement was taken.
   multiple backgrounds are not.
 - **Fonts:** TTF/OTF (`glyf` and common CFF Type 2) and WOFF 1.0 are parsed;
   WOFF2 and CFF2 are rejected honestly. There is no complex shaping
-  (Arabic/Indic/ligatures/bidi), variable fonts, font fallback chains beyond
-  the built-in bitmap font, or system font discovery. `@font-face` inside
+  (Arabic/Indic/ligatures/bidi), variable fonts, full font fallback chains
+  beyond the embedded Space Grotesk/JetBrains Mono defaults and bitmap
+  fallback, or system font discovery. `@font-face` inside
   inline `<style>` is not fetched by the loader; only external stylesheets
   are expanded for `@import`/`@font-face`/background URLs. `local()` sources
   are ignored.
@@ -535,3 +538,29 @@ startup, memory-per-tab, or binary-size measurement was taken.
 - **Real-site evidence:** the Phase 10 seven-site run loaded images on six
   sites and web fonts on rust-lang; BBC's WebP images and MDN/BBC WOFF2 fonts
   remain placeholders/fallback. See `docs/COMPATIBILITY_PHASE10.md`.
+
+
+## Phase 11 chrome and default-font gaps (2026-12-16)
+
+- **Window/GPU runtime:** the winit/GPU window path and the new GPU font atlas
+  compile and pass clippy, but were not executed on this display-less,
+  adapter-less VM. Screenshot and pixel evidence comes from the CPU headless
+  rasterizer; WebGPU text/atlas sampling and surface presentation remain
+  unverified at runtime.
+- **Chrome visual states:** rounded corners are strip-approximated without
+  anti-aliasing; motion tokens exist but no tween/animation loop runs; there
+  is no chrome-wide keyboard focus traversal (address-bar focus ring and F5
+  retry shortcut exist; Retry has hover/pressed but no focus ring), no
+  tooltip, and no accessibility tree. Tab widths clamp to 72–200 px and can
+  overflow without tab scrolling.
+- **Bundled fonts:** embedded faces cover Latin plus the chrome glyph set
+  (`← → × + • ! › ‹ – — …` etc. where present); glyphs outside coverage use
+  the bitmap fallback or count as missing. Complex shaping, bidi, WOFF2/CFF2
+  and system fonts remain unimplemented.
+- **Real-site page layout:** the Phase 11 screenshots prove reachability and
+  window/chrome rendering, not page fidelity. `webfont-rust-lang.png` loads 45
+  web fonts but the page still shows existing layout/image overlap and footer
+  wrapping limits; GNU/example/Hacker News pages have no web fonts and render
+  with the embedded default. No pixel comparison with another browser exists.
+- **PNG size:** `vanta-headless` still writes uncompressed stored-DEFLATE PNGs
+  (3,146,804 bytes per 1024×768 frame); no optimization was added in Phase 11.

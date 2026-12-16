@@ -12,7 +12,7 @@ Phases 1–4, Phase 6 (`vanta-js`), and `vanta-loader` have **zero external runt
 - `rustls-native-certs = "=0.8.5"` (licence Apache-2.0 OR ISC OR MIT) for loading the operating-system trust store. No `webpki-roots` or platform-verifier crate is included. Load errors and empty stores are typed errors, never a verification bypass (ADR-0031).
 - `rusqlite = "=0.39.0"` (`default-features = false`; feature `bundled`; licence MIT) for SQLite profile storage (history and session tabs only) in `vanta-storage`. SQLite is public domain; `libsqlite3-sys 0.37.0` (MIT) compiles the bundled SQLite C amalgamation. Chosen because the brief requires SQLite and the build environment has no system SQLite headers/library; `bundled` gives a pinned, reproducible SQLite version and confines FFI/`unsafe` to the dependency. Bundled vs system packaging and binary-size/build-time impact remain future evaluation (ADR-0036).
 
-`Cargo.lock` has **274 package entries**: 14 VANTA workspace crates (`vanta`, `vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`, `vanta-layout`, `vanta-renderer`, `vanta-js`, `vanta-network`, `vanta-loader`, `vanta-storage`, `vanta-browser`, `vanta-app`) plus **260 registry crates** (+7 registry entries over Phase 7: `rusqlite`, `libsqlite3-sys`, `fallible-iterator`, `fallible-streaming-iterator`, `rsqlite-vfs`, `sqlite-wasm-rs`, `vcpkg`; `smallvec`/`pkg-config` and other build helpers were already present, and `rsqlite-vfs`/`sqlite-wasm-rs` are wasm-target resolution entries not compiled on this host). These dependency versions are exact-pinned in the manifest and lockfile.
+`Cargo.lock` has **274 package entries**: 16 VANTA workspace crates (`vanta`, `vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`, `vanta-layout`, `vanta-renderer`, `vanta-font`, `vanta-js`, `vanta-network`, `vanta-security`, `vanta-loader`, `vanta-storage`, `vanta-browser`, `vanta-app`) plus **258 registry crates** (+7 registry entries over Phase 7: `rusqlite`, `libsqlite3-sys`, `fallible-iterator`, `fallible-streaming-iterator`, `rsqlite-vfs`, `sqlite-wasm-rs`, `vcpkg`; `smallvec`/`pkg-config` and other build helpers were already present, and `rsqlite-vfs`/`sqlite-wasm-rs` are wasm-target resolution entries not compiled on this host). These dependency versions are exact-pinned in the manifest and lockfile.
 
 All other subsystems and harnesses remain first-party with no third-party crate added: URL parsing, HTTP/1.1 framing, redirects, cookies, HTTP cache, gzip/zlib/DEFLATE decompression over HTTP (`vanta-network/src/compress.rs`), HTML tokenizer/character-reference table/DOM/CSS/layout/formatting, in-house PNG decoder and bounded zlib/DEFLATE inflater (`png.rs`, `inflate.rs`), built-in 5×7 ASCII bitmap font (`font.rs`, `font_data.rs`), tests, examples, and benchmark harnesses (`benches/phase1.rs` through `phase8.rs`; `std::time::Instant`/`std::hint::black_box` only, no Criterion). The WPT tree-construction and `css-parsing-tests` probes are development-only scripts using Python's standard library.
 
@@ -226,3 +226,20 @@ Until those ADRs are accepted, none of these crates is an approved dependency.
   ADR-0041 and ADR-0042.
 - Fuzzing still uses the separate `fuzz/` crate (`libfuzzer-sys`), not a
   runtime dependency.
+
+
+## Phase 11 bundled font assets (2026-12-16)
+
+Phase 11 adds **no crate and no registry dependency**; `Cargo.toml` and
+`Cargo.lock` are unchanged. It adds two font asset families under `assets/`:
+
+- `assets/fonts/space-grotesk/SpaceGrotesk-{Regular,Medium,Bold}.ttf` and
+  `OFL.txt` — Space Grotesk, SIL Open Font License 1.1.
+- `assets/fonts/jetbrains-mono/JetBrainsMono-{Regular,Medium}.ttf` and
+  `OFL.txt` — JetBrains Mono, SIL Open Font License 1.1.
+
+The TTFs are embedded in the binary with `include_bytes!` in
+`crates/vanta-font/src/bundled.rs` (not read from disk at runtime). The OFL
+licence files are kept beside the assets and checked by a unit test. Font
+files are assets, not crates; they do not replace any first-party subsystem
+(the font parser and rasterizer remain first-party `vanta-font` code).

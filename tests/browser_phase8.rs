@@ -139,7 +139,7 @@ fn headless_navigation_renders_chrome_and_page_pixels() {
     assert_eq!(report.width, 800);
     assert_eq!(report.height, 600);
     let canvas = session.canvas().expect("canvas");
-    assert_eq!(canvas.pixel(0, 0), Some([28, 31, 36, 255]));
+    assert_eq!(canvas.pixel(0, 0), Some([8, 9, 11, 255]));
     let content = session.layout().content;
     assert_eq!(
         canvas.pixel((content.x + 20.0) as u32, (content.y + 10.0) as u32),
@@ -156,7 +156,7 @@ fn headless_navigation_renders_chrome_and_page_pixels() {
             (address.right() - 6.0) as u32,
             (address.y + address.height * 0.5) as u32
         ),
-        Some([248, 249, 251, 255])
+        Some([10, 12, 14, 255])
     );
     let texts = frame_texts(&mut session);
     assert!(texts.iter().any(|text| text == "Smoke Page"));
@@ -572,7 +572,7 @@ fn address_bar_tabs_loading_indicator_and_invalid_url_error() {
     let width = session.layout().width as u32;
     assert_eq!(
         canvas.pixel(width / 2, (TOP_CHROME_HEIGHT - 2.0) as u32),
-        Some([92, 157, 255, 255]),
+        Some([255, 90, 31, 255]),
         "loading bar should paint at the bottom of the toolbar"
     );
     assert!(session.wait_until_idle(Duration::from_secs(5)));
@@ -597,7 +597,7 @@ fn address_bar_tabs_loading_indicator_and_invalid_url_error() {
             (content.right() - 10.0) as u32,
             (content.bottom() - 10.0) as u32
         ),
-        Some([255, 255, 255, 255])
+        Some([8, 9, 11, 255])
     );
 }
 
@@ -634,7 +634,7 @@ fn failed_network_and_tls_loads_show_plain_error_pages() {
             (content.right() - 10.0) as u32,
             (content.bottom() - 10.0) as u32
         ),
-        Some([255, 255, 255, 255])
+        Some([8, 9, 11, 255])
     );
 
     // TLS failure: plaintext HTTP response on an https URL fails the handshake.

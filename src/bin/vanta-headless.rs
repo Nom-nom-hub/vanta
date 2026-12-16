@@ -27,6 +27,11 @@ Options:
   --height <PIXELS>  Window height in CSS pixels (default: 768)
   --scale <FLOAT>    Device pixels per CSS pixel (default: 1.0)
   --timeout <SECS>   Maximum wait for navigation to finish (default: 30)
+  --capture <MODE>   page (default) or loading (render while the request is
+                     in flight, without waiting for navigation to finish)
+  --focus-address    Focus the address bar before rendering (shows the focus ring)
+  --extra-new-tab    Open one blank tab in the background before rendering
+                     (shows active and inactive tab styling)
   -h, --help         Show this help
 
 Exit status: 0 = page rendered, 1 = load/render/IO error, 2 = usage or timeout.
@@ -42,6 +47,15 @@ struct Args {
     height: u32,
     scale: f32,
     timeout: Duration,
+    capture: CaptureMode,
+    focus_address: bool,
+    extra_new_tab: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureMode {
+    Page,
+    Loading,
 }
 
 enum Parsed {
@@ -78,6 +92,9 @@ where
     let mut height = 768u32;
     let mut scale = 1.0f32;
     let mut timeout_secs = 30.0f64;
+    let mut capture = CaptureMode::Page;
+    let mut focus_address = false;
+    let mut extra_new_tab = false;
     let mut url: Option<String> = None;
 
     while let Some(arg) = iter.next() {
@@ -106,6 +123,20 @@ where
                 timeout_secs = text
                     .parse::<f64>()
                     .map_err(|_| format!("invalid --timeout value '{text}'"))?;
+            }
+            "--capture" => {
+                let text = next_value(&mut iter, "--capture")?;
+                capture = match text.as_str() {
+                    "page" => CaptureMode::Page,
+                    "loading" => CaptureMode::Loading,
+                    _ => return Err(format!("invalid --capture value '{text}'")),
+                };
+            }
+            "--focus-address" => {
+                focus_address = true;
+            }
+            "--extra-new-tab" => {
+                extra_new_tab = true;
             }
             value if value.starts_with('-') => {
                 return Err(format!("unknown option '{value}'"));
@@ -138,6 +169,9 @@ where
         height,
         scale,
         timeout: Duration::from_secs_f64(timeout_secs),
+        capture,
+        focus_address,
+        extra_new_tab,
     }))
 }
 
@@ -202,6 +236,7 @@ struct LoadFacts {
     page_stylesheets: Option<usize>,
     images_loaded: Option<usize>,
     fonts_loaded: Option<usize>,
+    embedded_fonts: Option<bool>,
     css_diagnostics: usize,
     layout_diagnostics: usize,
     layout_diagnostic_details: Vec<String>,
@@ -239,6 +274,7 @@ impl LoadFacts {
             page_stylesheets: None,
             images_loaded: None,
             fonts_loaded: None,
+            embedded_fonts: None,
             css_diagnostics: 0,
             layout_diagnostics: 0,
             layout_diagnostic_details: Vec::new(),
@@ -451,6 +487,12 @@ fn summary_text(
     if let Some(fonts) = facts.fonts_loaded {
         lines.push(format!("fonts_loaded: {fonts}"));
     }
+    if let Some(ready) = facts.embedded_fonts {
+        lines.push(format!(
+            "embedded_default_fonts: {}",
+            if ready { "ready" } else { "unavailable" }
+        ));
+    }
     if facts.dom_nodes.is_some() {
         lines.push(format!("css_diagnostics: {}", facts.css_diagnostics));
         lines.push(format!("layout_diagnostics: {}", facts.layout_diagnostics));
@@ -556,33 +598,60 @@ fn run(args: Args) -> ExitCode {
         restore_session: false,
     };
     let mut session = BrowserSession::new(config);
-    let idle = session.wait_until_idle(args.timeout);
-
-    let (facts, exit_code) = if !idle {
-        let mut facts = LoadFacts::base_from_tab(session.active_tab());
-        facts.outcome = "timeout";
-        facts.timeout = true;
-        facts.load_error_detail = Some(format!(
-            "navigation did not finish within {:.3} s",
-            args.timeout.as_secs_f64()
-        ));
-        (facts, 2)
-    } else if session.active_tab().error().is_some() || session.active_tab().page().is_none() {
-        let facts = collect_error_facts(session.active_tab());
-        (facts, 1)
+    let (facts, exit_code) = if args.capture == CaptureMode::Loading {
+        if session.is_loading() {
+            let mut facts = LoadFacts::base_from_tab(session.active_tab());
+            facts.outcome = "loading";
+            facts.final_url = session.active_tab().url().map(str::to_string);
+            facts.title = session.active_tab().display_title().to_string();
+            (facts, 0)
+        } else {
+            let mut facts = LoadFacts::base_from_tab(session.active_tab());
+            facts.outcome = "capture_error";
+            facts.load_error_detail = Some(
+                "navigation reached a settled state before a loading frame could be captured"
+                    .to_string(),
+            );
+            (facts, 1)
+        }
     } else {
-        let facts = collect_page_facts(session.active_tab());
-        (facts, 0)
+        let idle = session.wait_until_idle(args.timeout);
+        if !idle {
+            let mut facts = LoadFacts::base_from_tab(session.active_tab());
+            facts.outcome = "timeout";
+            facts.timeout = true;
+            facts.load_error_detail = Some(format!(
+                "navigation did not finish within {:.3} s",
+                args.timeout.as_secs_f64()
+            ));
+            (facts, 2)
+        } else if session.active_tab().error().is_some() || session.active_tab().page().is_none() {
+            let facts = collect_error_facts(session.active_tab());
+            (facts, 1)
+        } else {
+            let facts = collect_page_facts(session.active_tab());
+            (facts, 0)
+        }
     };
     let mut facts = facts;
     facts.storage_error = session.storage_error().map(str::to_string);
+    facts.embedded_fonts = Some(session.fonts().has_bundled_defaults());
 
     let mut render_report: Option<RenderReport> = None;
     let mut png_info: Option<(PathBuf, usize, u32, u32)> = None;
 
     if !facts.timeout
-        && (session.active_tab().page().is_some() || session.active_tab().error().is_some())
+        && (session.active_tab().page().is_some()
+            || session.active_tab().error().is_some()
+            || facts.outcome == "loading")
     {
+        if args.extra_new_tab && args.capture == CaptureMode::Page {
+            session.open_new_tab();
+            session.select_tab(0);
+        }
+        if args.focus_address {
+            session.focus_address();
+        }
         session.request_full_repaint();
         match session.render_headless() {
             Ok(report) => {

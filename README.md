@@ -122,8 +122,24 @@ SQLite, and Rust HTTP/TLS crates are allowed only at the edges; Phase 5 uses
   [docs/specs/10-assets.md](docs/specs/10-assets.md),
   [docs/COMPATIBILITY_PHASE10.md](docs/COMPATIBILITY_PHASE10.md), and
   [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
+- **Phase 11 — chrome redesign and bundled default fonts:** implemented for
+  the documented scope in `vanta-font`, `vanta-renderer`, `vanta-browser`,
+  `vanta-app`, and `vanta-headless`: OFL Space Grotesk and JetBrains Mono
+  embedded in the binary via `include_bytes!` and used as default page/UI
+  fonts, with the bitmap font only as last-resort fallback; tokenized dark
+  chrome (`theme.rs`) matching the public site with one orange `#ff5a1f`
+  accent, orange `V` wordmark, rounded tabs with active/inactive/close/new-tab
+  controls, address bar with connection state/focus ring, orange loading bar,
+  dark error pages with what-happened/what-to-do/Retry, and real-font chrome
+  text; full-window headless screenshots for four real sites (including plain
+  pages with no web font), the error page, and the loading state under
+  `docs/screenshots/`. **Not finished:** winit/GPU window rendering was not
+  executed on the display-less VM; chrome has no animation, keyboard focus
+  traversal, or accessibility tree; page layout compatibility limits on
+  real sites remain. See [docs/CHROME_DESIGN.md](docs/CHROME_DESIGN.md) and
+  [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
 
-The workspace has **six direct third-party dependencies**: `wgpu = "=31.0.1"`
+The workspace has **five direct third-party dependencies**: `wgpu = "=31.0.1"`
 (features `std`, `wgsl`, `vulkan`, `gles`) and `winit = "=0.30.13"` (features
 `x11`, `wayland`, `wayland-dlopen`, `rwh_06`) used by `vanta-renderer` and
 `vanta-app`; `rustls = "=0.23.49"` (features `std`, `tls12`, `ring`; default
@@ -234,8 +250,9 @@ MSRV is **Rust 1.89**.
   per-tab URL history + back/forward/reload, address-bar editing, navigation
   worker channel over `vanta-loader` two-phase fetch helpers
   (`fetch_document`/`fetch_resources`/`assemble_page`), first-party chrome
-  model + hit testing, frame composition with page clipped below chrome,
-  loading bar, typed error pages (network/TLS/HTTP/invalid address/internal),
+  model + hit testing (tokenized Phase 11 theme, hover/pressed/disabled
+  states, Retry), frame composition with page clipped below chrome, loading
+  bar, typed error pages (network/TLS/HTTP/invalid address/internal),
   unified host event dispatch (Rust DOM + JS listeners, link navigation,
   wheel scroll, focus/hover/active, text input), SQLite persistence for
   history/session tabs only, damage tracking, and headless CPU painting.
@@ -359,6 +376,9 @@ cargo run --bin vanta -- --help
 cargo run --bin vanta -- --profile /tmp/vanta.sqlite3 http://127.0.0.1:8080/  # needs a display server
 cargo run --example render_window -- tests/fixtures/simple.html
 cargo run --example fetch_url -- https://example.com/   # live network example
+cargo build --release --bin vanta-headless
+./target/release/vanta-headless --out-dir docs/screenshots --name plain-example https://example.com/
+# flags: --capture loading, --focus-address, --extra-new-tab (see docs/CHROME_DESIGN.md)
 ```
 
 External WPT tree-construction probe (development-only; fixtures are not
@@ -374,12 +394,22 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
 
 ## Verification snapshot (2026-12-16)
 
-- `cargo test --workspace`: **303 tests passed, 0 failed, 0 ignored**
-  after Phase 10 (breakdown in [docs/TESTING.md](docs/TESTING.md); the headless
+- `cargo test --workspace`: **313 tests passed, 0 failed, 0 ignored**
+  after Phase 11 (breakdown in [docs/TESTING.md](docs/TESTING.md); the headless
   GPU test still skips with a printed message because the VM has no adapter).
 - `cargo fmt --all -- --check`: pass (rustfmt 1.11.0).
 - `cargo clippy --workspace --all-targets -- -D warnings`: pass
   (clippy 0.1.100).
+- Phase 11 headless evidence (release `vanta-headless`, 1024×768 CPU
+  rasterizer, TLS verification on): `docs/screenshots/` has PNG + summary
+  pairs for example.com (78.842 ms, 0 web fonts), GNU software (417.638 ms,
+  6 images, 0 web fonts, two tabs), Hacker News (567.817 ms, 2 images, 0 web
+  fonts, two tabs), rust-lang.org (1,069.564 ms, 9 images, 45 web fonts), a
+  refused-connection error page (exit 1, 34.113 ms), and a loading capture
+  against a local 4 s-delay server (30.915 ms). All six PNGs are 1024×768
+  RGBA8, 3,146,804 bytes each, and report `embedded_default_fonts: ready`;
+  all six were opened and visually inspected. See
+  [docs/CHROME_DESIGN.md](docs/CHROME_DESIGN.md).
 - Phase 8 tests use only local loopback HTTP/raw TCP servers and temporary
   SQLite files; no test uses the public internet. They cover headless
   navigation/CSS/JS/layout/chrome/error pages, unified Rust+JS events, click
@@ -423,6 +453,7 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
+- [Chrome design and screenshot evidence](docs/CHROME_DESIGN.md)
 - [Specifications](docs/specs/)
 - [Architecture decision records](docs/ADR/)
 - [Phase 1 plan](docs/PHASE1_PLAN.md) and [task plan](docs/plans/phase-1.json)

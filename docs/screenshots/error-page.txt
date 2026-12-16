@@ -1,0 +1,16 @@
+vanta-headless summary
+requested_url: http://127.0.0.1:1/
+outcome: error
+viewport: 1024x768 scale=1
+elapsed_ms: 34.113
+title: This site cannot be reached
+embedded_default_fonts: ready
+page_errors: 0
+load_error_heading: This site cannot be reached
+load_error_class: connect
+load_error_detail: connection to '127.0.0.1:1' failed: Connection refused (os error 111)
+render: painted=true full=true damage_rects=1 canvas=1024x768
+render_pixels_written: 2338501
+png_path: docs/screenshots/error-page.png
+png_dimensions: 1024x768
+png_bytes: 3146804

@@ -462,3 +462,27 @@ from `docs/COMPATIBILITY_PHASE9.md` and are not a controlled comparison.
 | Hacker News | 1,182.593 | 3,825.635 | 2 | 0 | 1 → 1 |
 | BBC News | 3,785.669 | 2,825.957 | 1 | 0 | 48 → 71 |
 | GNU free-sw | 662.673 | 275.433 | 5 | 0 | 0 → 0 |
+
+
+## Phase 11 headless chrome observations (2026-12-16)
+
+Release `vanta-headless`, 1024×768 CPU rasterizer, TLS verification on. Times
+are one-run wall-clock load+render observations from the tool's summary, not
+benchmarks; no before/after speedup claim is made and no Phase 11 benchmark
+harness was added.
+
+| Screenshot | URL | Outcome | Elapsed ms | Images | Web fonts | Page errors |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| `plain-example.png` | https://example.com/ | ok | 78.842 | 0 | 0 | 1 |
+| `plain-gnu.png` | https://www.gnu.org/software/ | ok | 417.638 | 6 | 0 | 0 |
+| `plain-hacker-news.png` | https://news.ycombinator.com/ | ok | 567.817 | 2 | 0 | 1 |
+| `webfont-rust-lang.png` | https://www.rust-lang.org/ | ok | 1,069.564 | 9 | 45 | 3 |
+| `error-page.png` | http://127.0.0.1:1/ | error (connect refused) | 34.113 | — | — | 0 |
+| `loading-state.png` | local 4 s-delay HTTP server | loading | 30.915 | — | — | 0 |
+
+All six PNGs are 1024×768 RGBA8 and 3,146,804 bytes each (the first-party PNG
+encoder still writes stored DEFLATE blocks); all report
+`embedded_default_fonts: ready`. Chrome rendering uses the embedded Space
+Grotesk/JetBrains Mono faces through the same CPU text path. The winit/GPU
+window and GPU font-atlas paths were not executed on this VM, so no window
+frame rate or GPU paint number is measured.

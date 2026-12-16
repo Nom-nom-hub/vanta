@@ -62,6 +62,42 @@ impl LoadError {
             Self::Internal { .. } => None,
         }
     }
+
+    /// Short uppercase category shown above the error heading.
+    #[must_use]
+    pub const fn category(&self) -> &'static str {
+        match self {
+            Self::Network { error, .. } => match error.class() {
+                ErrorClass::Tls | ErrorClass::TrustStore => "CONNECTION SECURITY",
+                ErrorClass::Connect | ErrorClass::Dns | ErrorClass::Timeout => "CONNECTION ERROR",
+                _ => "NETWORK ERROR",
+            },
+            Self::HttpStatus { .. } => "SERVER ERROR",
+            Self::InvalidUrl { .. } => "ADDRESS ERROR",
+            Self::Internal { .. } => "BROWSER ERROR",
+        }
+    }
+
+    /// One-sentence next step shown under "What to do".
+    #[must_use]
+    pub const fn guidance(&self) -> &'static str {
+        match self {
+            Self::Network { error, .. } => match error.class() {
+                ErrorClass::Tls | ErrorClass::TrustStore => {
+                    "Check the address and your system certificates or clock, then try again."
+                }
+                ErrorClass::Connect | ErrorClass::Dns | ErrorClass::Timeout => {
+                    "Check the address and your internet connection, then try again."
+                }
+                _ => "Check the address, then try again.",
+            },
+            Self::HttpStatus { .. } => {
+                "The server refused the request. Try again later or check the address."
+            }
+            Self::InvalidUrl { .. } => "Check the spelling of the address and try again.",
+            Self::Internal { .. } => "Try again. If it keeps failing, restart VANTA.",
+        }
+    }
 }
 
 impl fmt::Display for LoadError {

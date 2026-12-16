@@ -42,4 +42,4 @@ pub use present::SurfacePresenter;
 pub use raster::{Canvas, PaintStats};
 pub use svg::decode_svg;
 pub use webp::decode_webp;
-pub use window::{WindowConfig, WindowError, run_window};
+pub use window::{WindowConfig, WindowError, run_window, run_window_with_fonts};

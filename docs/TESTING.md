@@ -680,3 +680,34 @@ the differential check; no display server or GPU adapter on the VM.
   `docs/COMPATIBILITY_PHASE10.md`.
 - `cargo fmt --all -- --check` and
   `cargo clippy --workspace --all-targets -- -D warnings`: pass.
+
+
+## 15. Phase 11 results (2026-12-16)
+
+- `cargo fmt --all -- --check`: pass (rustfmt 1.11.0).
+- `cargo clippy --workspace --all-targets -- -D warnings`: pass
+  (clippy 0.1.100).
+- `cargo test --workspace`: **313 tests passed, 0 failed, 0 ignored**.
+  - Phase 11 additions:
+    - `tests/chrome_phase11.rs` (4): embedded Space Grotesk/JetBrains Mono
+      defaults on a plain page with no web font, named font families on every
+      text run, real text advances vs bitmap metrics, zero missing glyphs;
+      dark error page tokens, what-happened/what-to-do/Retry content, Retry
+      hit-testing and click-to-reload; loading bar accent pixel and focused
+      address ring pixel; public token contrast/geometry checks.
+    - `vanta-font` bundled tests (2): all embedded faces parse and rasterize
+      Latin glyphs; OFL licence files are present with the font assets.
+    - `vanta-renderer` bundled store test (1): embedded defaults are not
+      counted as web entries, unmatched/generic fallback and web-font
+      precedence work, and weights select available bundled faces.
+    - `vanta-browser` unit tests (3): theme contrast targets, chrome grid and
+      bounds, error-only Retry hit testing.
+  - Existing browser tests updated to the new theme colours for the window
+    background, address field, accent loading bar and error-page background;
+    no assertion was removed or weakened.
+- Headless screenshots: six full-window PNGs + `.txt` summaries under
+  `docs/screenshots/` for four real HTTPS sites (plain and web-font), a
+  refused-connection error page (exit 1 after writing the PNG), and an
+  in-flight loading capture against a local 4 s-delay server. Every PNG was
+  opened and inspected; see `docs/CHROME_DESIGN.md`.
+- Window/GPU path: compiled and clippy-clean only; not executed on this VM.

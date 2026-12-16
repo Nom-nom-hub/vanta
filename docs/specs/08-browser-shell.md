@@ -1,7 +1,8 @@
 # Subsystem specification: Browser window and shell (Phase 8)
 
-Status: **implemented for the documented Phase 8 scope** (2026-12-16). This
-specification describes the code that exists in `vanta-storage`,
+Status: **implemented for the documented Phase 8 scope, with the Phase 11
+visual rebuild** (2026-12-16). This specification describes the code that
+exists in `vanta-storage`,
 `vanta-browser`, `vanta-app`, the renderer surface presenter, the loader
 two-phase fetch helpers, and the unified DOM/JavaScript event dispatch path.
 It narrows the broader planned scope in [09-browser.md](09-browser.md) and
@@ -77,42 +78,64 @@ and GPU pixel output remain runtime-unverified.
 ## 3. First-party chrome and frame composition
 
 Chrome is first-party data constructed as `DisplayList` commands in
-`vanta-browser/src/compose.rs`; it is never a web page and never uses a web
-runtime.
+`vanta-browser/src/compose.rs` (with top-bar paint in
+`chrome_bars.rs` and shared paint helpers in `chrome_paint.rs`); it is never a web page and never uses a web runtime.
+Every colour, type size, spacing step and radius comes from
+`vanta-browser/src/theme.rs`. See [../CHROME_DESIGN.md](../CHROME_DESIGN.md)
+for the token tables, the pre-Phase-11 audit, and screenshot evidence.
 
 Geometry (`chrome.rs`, CSS pixels relative to window top-left):
 
-- Tab strip: 32 px. Each tab has a body rect and a close button; a new-tab
-  button (`+`) follows the last tab. Tab widths shrink with tab count and
-  clamp to 48–180 px.
-- Toolbar: 40 px (`TOP_CHROME_HEIGHT` = 72 px) with Back (`<`), Forward (`>`),
-  Reload (`R`), and an address field.
-- Page viewport: `(0, 72, width, height - 72 - 18)`.
-- Status strip: 18 px at the bottom. It shows loading, ready/new-tab state,
-  load-failure summary, page render diagnostics, or the storage-disabled
-  notice.
+- Brand rail: 104 px on the left with the orange `V` + ink `ANTA` wordmark.
+- Tab strip: 32 px, starting after the brand rail at 8 px inset. Each tab has
+  a body rect, rounded surface, active orange underline, and a 20×20 close
+  button; a 28 px new-tab button (`+`) follows the last tab. Tab widths shrink
+  with tab count and clamp to 72–200 px.
+- Toolbar: 40 px (`TOP_CHROME_HEIGHT` = 72 px) with 32×32 Back/Forward
+  controls, a geometric Reload control, and a 32 px-high rounded address field
+  with a connection-state indicator (`SECURE`, `NOT SECURE`,
+  `INVALID ADDRESS`), mono URL, placeholder/caret, hover border, and a 2 px
+  orange focus ring plus soft halo while editing.
+- Page viewport: `(0, 72, width, height - 72 - 24)`.
+- Status strip: 24 px at the bottom with 11 px JetBrains Mono text and a
+  semantic status dot. It shows loading, ready/new-tab state, load-failure
+  summary, page render diagnostics, or the storage-disabled notice.
+- Error page: centered container max 560 px with category label, heading,
+  URL, `WHAT HAPPENED` detail, `WHAT TO DO` guidance, 104×40 `Retry` button,
+  and `or press F5` hint. `ChromeHit::Retry` is hit-tested only on error pages;
+  clicking it calls the existing reload path.
 
 Composition:
 
-- Full-window `DisplayList` background is dark chrome color; chrome fills,
-  labels, address field, buttons, loading bar, and status text are emitted
-  first.
+- Full-window `DisplayList` background is `COLOR_BG`; chrome fills, labels,
+  address field, controls, loading bar, and status text are emitted first.
 - Page content is emitted under `PushClip(content_rect)`. Page commands from
   `build_display_list` are translated by `(content.x, content.y - scroll_y)`
   and keep balanced clips. Page commands therefore cannot draw over chrome.
-- Loading indicator: a 3 px accent bar at the bottom of the toolbar while the
-  active tab is loading.
+- Loading indicator: a 2 px orange (`COLOR_ACCENT`) bar at the bottom of the
+  toolbar while the active tab is loading.
 - Active tab page is `PageView` (DOM, runtime, stylesheets, layout, display
   list, `scroll_y`, hover/focus/active state). Author stylesheets include
   fetched `<link rel=stylesheet>` results and inline `<style>` elements in
-  document order; the default user-agent stylesheet precedes them.
-  `compute_styles`, `layout_document`, and `build_display_list` run on load,
-  resize, and after page events.
+  document order; the default user-agent stylesheet precedes them and sets
+  `html { font-family: "Space Grotesk", sans-serif; }` and monospace elements
+  to JetBrains Mono. `compute_styles`, `layout_document`, and
+  `build_display_list` run on load, resize, and after page events.
 - Trusted error pages are drawn in the page viewport when a tab has a
-  `LoadError`. They contain a heading, the URL/input when known, the error
-  text, and a hint; page content is absent.
-- Text is drawn with the Phase 5 built-in bitmap font (printable ASCII only);
-  long strings are truncated with `..` by measured advance width.
+  `LoadError`. They contain a category label, heading, URL/input when known,
+  what-happened detail, what-to-do guidance, a Retry button and an F5 hint;
+  page content is absent.
+- Chrome and page text is emitted as real `TextRun`s naming bundled Space
+  Grotesk or JetBrains Mono faces (`vanta-font::bundled`, embedded with
+  `include_bytes!`); long chrome strings are truncated with `…` using real
+  font advances. The 5×7 bitmap font remains only as the renderer's
+  last-resort fallback when no face is available. No font file is read from
+  disk at runtime.
+- Tabs, close buttons, new-tab, transport, reload, address bar and Retry
+  render default/hover/pressed states; Back/Forward render a disabled state
+  when no history exists; the address bar renders focus/editing state.
+  Chrome-wide keyboard focus traversal and motion tweening are not
+  implemented.
 
 ## 4. Navigation state machine and tabs
 
@@ -245,6 +268,16 @@ SQLite schema version 1 (`PRAGMA user_version = 1`, ADR-0036):
 
 ## 8. Testing and benchmarks
 
+- `vanta-headless` renders the complete window (chrome + page) to a 1024×768
+  PNG with a `.txt` summary. Phase 11 adds `--capture loading` (render before
+  navigation settles), `--focus-address`, `--extra-new-tab` (background tab
+  for active/inactive tab captures), and the `embedded_default_fonts` summary
+  line. Evidence is under `docs/screenshots/`; see
+  [../CHROME_DESIGN.md](../CHROME_DESIGN.md).
+- `tests/chrome_phase11.rs` (4 tests, local HTTP only): embedded font defaults
+  on a plain page with no web font, chrome/page families, zero missing glyphs,
+  real advances; error page labels/guidance/Retry layout and click-to-reload;
+  loading bar and focused address ring pixels; token contrast and geometry.
 - `tests/browser_phase8.rs` (10 tests, local HTTP/raw TCP servers only):
   headless navigation/CSS/JS mutation/layout/chrome/page pixel checks; unified
   Rust+JS event dispatch and cancellation/stop propagation; window click to
@@ -266,8 +299,9 @@ SQLite schema version 1 (`PRAGMA user_version = 1`, ADR-0036):
 
 ## 9. Known Phase 8 gaps
 
-- Window/GPU path not executed on the build VM; no visual review, idle CPU,
-  real startup, or memory-per-tab measurements; no Windows/macOS window
+- Window/GPU path not executed on the build VM; no interactive visual review
+  of an open window, idle CPU, real startup, or memory-per-tab measurements;
+  no Windows/macOS window
   backend feature validation.
 - No stop button/cancellation of in-flight network; worker is sequential; one
   window only; no tab reorder/drag, no history/bookmarks/settings/downloads

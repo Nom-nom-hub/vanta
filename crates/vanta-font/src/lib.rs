@@ -8,6 +8,7 @@
 //! variable fonts, complex shaping (ligatures, bidi, mark positioning) and
 //! color/bitmap glyph tables are not implemented.
 
+pub mod bundled;
 mod cff;
 mod outline;
 mod raster;
@@ -17,6 +18,7 @@ mod tables;
 
 use std::fmt;
 
+pub use bundled::{BUNDLED_FONTS, BundledFace, DEFAULT_MONO_FAMILY, DEFAULT_SANS_FAMILY};
 pub use raster::RasterizedGlyph;
 
 use tables::FontTables;

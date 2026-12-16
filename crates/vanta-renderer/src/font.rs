@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use vanta_font::{FontError, FontFace, FontLimits};
+use vanta_font::{BUNDLED_FONTS, FontError, FontFace, FontLimits};
 use vanta_style::{FontFamily, FontStyle};
 
 use crate::font_data::{ASCII_5X7, GLYPH_COLUMNS, GLYPH_ROWS};
@@ -168,10 +168,18 @@ mod tests {
     }
 }
 
-/// Loaded web-font collection used for text measurement and rasterization.
+/// Loaded font collection used for text measurement and rasterization.
+///
+/// `entries` holds page-loaded web faces. `bundled_sans` and `bundled_mono`
+/// hold the embedded OFL defaults added by [`FontStore::with_bundled_defaults`];
+/// [`FontStore::len`] counts only loaded web faces so existing asset summaries
+/// stay honest. A store without bundled defaults keeps the bitmap fallback.
 #[derive(Clone, Default)]
 pub struct FontStore {
     entries: Vec<FontEntry>,
+    bundled_sans: Vec<FontEntry>,
+    bundled_mono: Vec<FontEntry>,
+    bundled_error: Option<String>,
 }
 
 #[derive(Clone)]
@@ -186,15 +194,69 @@ impl std::fmt::Debug for FontStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FontStore")
             .field("len", &self.entries.len())
+            .field("bundled_sans", &self.bundled_sans.len())
+            .field("bundled_mono", &self.bundled_mono.len())
             .finish()
     }
 }
 
 impl FontStore {
-    /// Creates an empty font store.
+    /// Creates an empty font store with no bundled defaults.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a store containing the embedded OFL default sans and mono faces.
+    ///
+    /// If an embedded face fails to parse, the error is recorded in
+    /// [`Self::bundled_error`] and the store keeps only the faces that parsed.
+    #[must_use]
+    pub fn with_bundled_defaults() -> Self {
+        let mut store = Self::new();
+        if let Err(error) = store.insert_bundled_defaults() {
+            store.bundled_error = Some(error.to_string());
+        }
+        store
+    }
+
+    /// Parses and registers the embedded OFL default faces.
+    ///
+    /// # Errors
+    /// Returns a typed parsing error without replacing existing defaults.
+    pub fn insert_bundled_defaults(&mut self) -> Result<(), FontError> {
+        let mut sans = Vec::with_capacity(3);
+        let mut mono = Vec::with_capacity(2);
+        for bundled in BUNDLED_FONTS {
+            let face = bundled.load()?;
+            let entry = FontEntry {
+                family: bundled.family().to_ascii_lowercase(),
+                weight: bundled.weight(),
+                italic: false,
+                face,
+            };
+            if bundled.is_monospace() {
+                mono.push(entry);
+            } else {
+                sans.push(entry);
+            }
+        }
+        self.bundled_sans = sans;
+        self.bundled_mono = mono;
+        self.bundled_error = None;
+        Ok(())
+    }
+
+    /// Error recorded while loading embedded defaults, when any.
+    #[must_use]
+    pub fn bundled_error(&self) -> Option<&str> {
+        self.bundled_error.as_deref()
+    }
+
+    /// True when embedded default faces are available.
+    #[must_use]
+    pub fn has_bundled_defaults(&self) -> bool {
+        !self.bundled_sans.is_empty() || !self.bundled_mono.is_empty()
     }
 
     /// Parses font bytes and registers a face under a CSS family name.
@@ -235,6 +297,11 @@ impl FontStore {
     }
 
     /// Selects the closest loaded face for a CSS family list, weight, and style.
+    ///
+    /// Web-loaded faces win over bundled defaults for the same family name.
+    /// Generic families and unmatched named families fall back to the embedded
+    /// default sans or mono face; a store without bundled defaults returns
+    /// `None` so the caller can use the bitmap fallback.
     #[must_use]
     pub fn select(
         &self,
@@ -243,32 +310,56 @@ impl FontStore {
         italic: bool,
     ) -> Option<Arc<FontFace>> {
         for family in families {
-            let FontFamily::Named(name) = family else {
-                continue;
-            };
-            let wanted = name
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'')
-                .to_ascii_lowercase();
-            let mut best: Option<&FontEntry> = None;
-            let mut best_score = f32::INFINITY;
-            for entry in &self.entries {
-                if entry.family != wanted {
-                    continue;
+            match family {
+                FontFamily::Named(name) => {
+                    let wanted = normalize_family(name);
+                    if let Some(face) = select_named(&self.entries, &wanted, weight, italic) {
+                        return Some(face);
+                    }
+                    if let Some(face) = select_named(&self.bundled_sans, &wanted, weight, italic) {
+                        return Some(face);
+                    }
+                    if let Some(face) = select_named(&self.bundled_mono, &wanted, weight, italic) {
+                        return Some(face);
+                    }
                 }
-                let style_mismatch = if entry.italic == italic { 0.0 } else { 1000.0 };
-                let score = style_mismatch + (entry.weight - weight).abs();
-                if score < best_score {
-                    best_score = score;
-                    best = Some(entry);
+                FontFamily::Generic(generic) => {
+                    let pool = if matches!(
+                        generic,
+                        vanta_style::GenericFamily::Monospace
+                            | vanta_style::GenericFamily::UiMonospace
+                    ) {
+                        &self.bundled_mono
+                    } else {
+                        &self.bundled_sans
+                    };
+                    if let Some(face) = select_best(pool, weight, italic) {
+                        return Some(face);
+                    }
                 }
-            }
-            if let Some(entry) = best {
-                return Some(Arc::clone(&entry.face));
             }
         }
-        None
+        select_best(&self.bundled_sans, weight, italic)
+            .or_else(|| select_best(&self.bundled_mono, weight, italic))
+    }
+
+    /// Measures text with a named CSS family using loaded faces and bundled
+    /// defaults, falling back to built-in bitmap advances only when the store
+    /// has no faces.
+    #[must_use]
+    pub fn measure_family(
+        &self,
+        family: &str,
+        weight: f32,
+        italic: bool,
+        text: &str,
+        font_size: f32,
+    ) -> f32 {
+        let families = [FontFamily::Named(family.to_string())];
+        self.select(&families, weight, italic).map_or_else(
+            || BuiltInFont::text_width(text, font_size),
+            |face| face.text_advance(text, font_size),
+        )
     }
 
     /// Selects a face from a style's computed font properties.
@@ -294,5 +385,121 @@ impl FontStore {
     pub fn face_line_height(&self, style: &vanta_style::ComputedStyle) -> Option<f32> {
         let face = self.select_style(style)?;
         Some(face.line_height() * style.font_size)
+    }
+}
+
+fn normalize_family(name: &str) -> String {
+    name.trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .to_ascii_lowercase()
+}
+
+fn select_named(
+    entries: &[FontEntry],
+    wanted: &str,
+    weight: f32,
+    italic: bool,
+) -> Option<Arc<FontFace>> {
+    let mut best: Option<&FontEntry> = None;
+    let mut best_score = f32::INFINITY;
+    for entry in entries {
+        if entry.family != wanted {
+            continue;
+        }
+        let score = face_score(entry, weight, italic);
+        if score < best_score {
+            best_score = score;
+            best = Some(entry);
+        }
+    }
+    best.map(|entry| Arc::clone(&entry.face))
+}
+
+fn select_best(entries: &[FontEntry], weight: f32, italic: bool) -> Option<Arc<FontFace>> {
+    let mut best: Option<&FontEntry> = None;
+    let mut best_score = f32::INFINITY;
+    for entry in entries {
+        let score = face_score(entry, weight, italic);
+        if score < best_score {
+            best_score = score;
+            best = Some(entry);
+        }
+    }
+    best.map(|entry| Arc::clone(&entry.face))
+}
+
+fn face_score(entry: &FontEntry, weight: f32, italic: bool) -> f32 {
+    let style_mismatch = if entry.italic == italic { 0.0 } else { 1000.0 };
+    style_mismatch + (entry.weight - weight).abs()
+}
+
+#[cfg(test)]
+mod bundled_store_tests {
+    use super::*;
+
+    #[test]
+    fn should_use_embedded_faces_only_after_bundled_defaults_are_installed() {
+        let empty = FontStore::new();
+        assert!(!empty.has_bundled_defaults());
+        assert_eq!(empty.len(), 0);
+        assert!(
+            empty
+                .select(
+                    &[FontFamily::Named("Space Grotesk".to_string())],
+                    400.0,
+                    false
+                )
+                .is_none()
+        );
+
+        let store = FontStore::with_bundled_defaults();
+        assert!(store.has_bundled_defaults());
+        assert_eq!(store.len(), 0, "bundled faces are not web-loaded entries");
+        let sans = store
+            .select(
+                &[FontFamily::Named("Space Grotesk".to_string())],
+                400.0,
+                false,
+            )
+            .expect("bundled sans");
+        let fallback = store
+            .select(
+                &[FontFamily::Named("Unmatched Face".to_string())],
+                400.0,
+                false,
+            )
+            .expect("unmatched families fall back to bundled sans");
+        assert!(Arc::ptr_eq(&sans, &fallback));
+        let mono = store
+            .select(
+                &[FontFamily::Generic(vanta_style::GenericFamily::Monospace)],
+                400.0,
+                false,
+            )
+            .expect("bundled mono");
+        let mono_named = store
+            .select(
+                &[FontFamily::Named("JetBrains Mono".to_string())],
+                400.0,
+                false,
+            )
+            .expect("named bundled mono");
+        assert!(Arc::ptr_eq(&mono, &mono_named));
+        assert!(sans.text_advance("VANTA", 16.0) > 0.0);
+        assert!(mono.text_advance("VANTA", 16.0) > 0.0);
+        assert!(
+            store.measure_family("JetBrains Mono", 500.0, false, "https://vanta.test/", 12.0) > 0.0
+        );
+        assert!(
+            store
+                .select(
+                    &[FontFamily::Named("JetBrains Mono".to_string())],
+                    700.0,
+                    false
+                )
+                .is_some(),
+            "weight matching clamps to the nearest bundled face"
+        );
     }
 }

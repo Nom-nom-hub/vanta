@@ -78,7 +78,7 @@ Active crates (Phases 1–8):
 | `crates/vanta-style/` | `@media` subset, stylesheet/inline parsing, cascade, inheritance, CSS-wide keywords, computed values for 53 supported longhands including Phase 4 layout properties |
 | `crates/vanta-layout/` | Box tree and box model, block flow/margin collapsing, inline formatting/line breaking/white-space, `FontMetrics`/`SimpleFontMetrics`, relative/absolute/fixed positioning, flexbox, overflow/scroll/clip metrics and offsets, basic paint order, layout diagnostics, snapshot |
 | `crates/vanta-js/` | First-party JavaScript subset engine (tokenizer, parser/AST, early errors, tree-walking interpreter, built-ins, Phase 2 DOM bindings, deterministic event loop); no third-party dependencies, `#![forbid(unsafe_code)]`; gaps in `docs/specs/06-javascript.md` and `docs/KNOWN_GAPS.md` |
-| `crates/vanta-renderer/` | Display list from layout paint order, CPU reference rasterizer, dirty regions, built-in 5×7 ASCII bitmap font, in-house PNG/DEFLATE decoder with limits, wgpu headless + readback renderer, winit window runner, and `SurfacePresenter` (`#![forbid(unsafe_code)]`; `wgpu =31.0.1` and `winit =0.30.13` confined here, while `vanta-app` uses winit's event loop) |
+| `crates/vanta-renderer/` | Display list from layout paint order, CPU reference rasterizer, dirty regions, real-font and built-in 5×7 ASCII bitmap fallback rendering, `FontStore` with embedded defaults, in-house PNG/DEFLATE decoder with limits, wgpu headless + readback renderer, winit window runner, and `SurfacePresenter` (`#![forbid(unsafe_code)]`; `wgpu =31.0.1` and `winit =0.30.13` confined here, while `vanta-app` uses winit's event loop) |
 | `crates/vanta-network/` | First-party URL subset, HTTP/1.1 client, keep-alive pool, redirects, in-memory cookies/cache, bounded gzip/zlib/DEFLATE decoder, mandatory rustls TLS verification with OS/explicit trust roots (`#![forbid(unsafe_code)]`; third-party deps `rustls =0.23.49`, `rustls-native-certs =0.8.5` confined here) |
 | `crates/vanta-loader/` | Page loader and script execution wiring: document fetch/parse, linked stylesheets, inline/external scripts in document order through `vanta-js::Runtime::run_script`, event loop drain, typed page errors, plus Send two-phase fetch helpers used by the browser worker (`#![forbid(unsafe_code)]`; no third-party deps) |
 | `crates/vanta-storage/` | SQLite profile schema v1 (`history` and `session_tabs` only), integrity/version checks, transactional saves, typed `StorageError`; bundled `rusqlite =0.39.0` confined here (`#![forbid(unsafe_code)]`) |
@@ -111,12 +111,13 @@ CORS/same-origin, mixed content, secure contexts), and browser shell/storage
 `vanta-browser`: tabs, navigation, Web Storage, CSP inline style filtering;
 `vanta-app` + `vanta` binary: winit event loop/input mapping,
 `SurfacePresenter`; `vanta-headless` real-URL tool). Known gaps are in `docs/KNOWN_GAPS.md`. Grid layout and
-sticky positioning are explicit known gaps. Non-ASCII glyphs are not drawn;
-image formats beyond the PNG subset, real font shaping, and full CSS
+sticky positioning are explicit known gaps. Phase 11 embeds OFL Space Grotesk
+and JetBrains Mono as default page/UI fonts and rebuilds chrome/error pages
+from design tokens in `vanta-browser/src/theme.rs`; see
+`docs/CHROME_DESIGN.md`. Complex shaping, WOFF2, system fonts, and full CSS
 compositing are not present. The wgpu/winit window and GPU presentation paths
 were compiled/linted but **not executed** on the GPU-less, display-less build
-VM; no window was observed. Browser chrome is limited to address bar, tabs,
-back/forward/reload, loading indicator, and plain error pages; no bookmarks,
+VM; no window was observed. Browser chrome still has no bookmarks,
 downloads, settings/history UI, private profiles, devtools, or in-flight
 network cancellation. Persistence is limited to history, session tabs, and origin `localStorage`
 (SQLite schema v2). Phase 9 adds `vanta-security`, SameSite/PSL cookies, cache

@@ -114,7 +114,17 @@ impl PageView {
                 }
             }
         }
-        let mut fonts = FontStore::new();
+        let mut fonts = FontStore::with_bundled_defaults();
+        if let Some(error) = fonts.bundled_error() {
+            let message = format!("bundled default font failed: {error}");
+            loaded
+                .runtime
+                .report_console(ConsoleLevel::Warn, message.clone());
+            loaded.errors.push(PageError::Asset {
+                url: "vanta://bundled-fonts".to_string(),
+                message,
+            });
+        }
         let font_assets = loaded.fonts.clone();
         for font in font_assets {
             if let Err(error) =
