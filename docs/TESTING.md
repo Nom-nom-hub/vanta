@@ -711,3 +711,32 @@ the differential check; no display server or GPU adapter on the VM.
   in-flight loading capture against a local 4 s-delay server. Every PNG was
   opened and inspected; see `docs/CHROME_DESIGN.md`.
 - Window/GPU path: compiled and clippy-clean only; not executed on this VM.
+
+## 16. Phase 16 results (2026-12-16)
+
+- `cargo fmt --all -- --check`: pass.
+- `cargo clippy --workspace --all-targets -- -D warnings`: pass.
+- `cargo test --workspace`: **385 tests passed, 0 failed, 0 ignored**
+  (including new Phase 16 tests below).
+- `tests/render_phase16.rs` (2 tests): compares the shared atlas packing,
+  padded upload layout, UV math, vertex builder, nearest sampling, clip, and
+  blend path (`software_gpu_render`) against the CPU reference rasterizer for
+  bundled-font strings and a colored image; failed with 9,064 mismatched
+  pixels on the old double-divided UV code and passes with 0 mismatches after
+  the fix (channel tolerance 2). Also verifies the 1024×768 self-check frame
+  has 0 mismatches through the software shader path.
+- `vanta-renderer` unit tests: UV half-texel values normalized once; upload
+  row padding to 256-byte copy alignment (`atlas_row_pitch(100) == 512`);
+  comparison detects wrong upload pitch, swapped glyph channels, and offset
+  glyph rectangles. `png_encode`/existing renderer tests unchanged.
+- `tests/browser_phase16.rs` (2 tests): error page shows the real trust-store
+  and DNS reasons (not the old generic placeholder) and address normalization
+  uses the same parser as headless.
+- `vanta-network` unit test: malformed certificates are skipped while a valid
+  root remains; all-malformed roots produce an empty store (typed trust-store
+  error path).
+- `vanta --gpu-selfcheck` on the cloud VM prints `SKIPPED - no wgpu GPU adapter`
+  and writes no PNG (honest skip, no fake frame). Real GPU/window run is pending
+  on Windows per `docs/WINDOW.md`.
+- `docs/screenshots/error-page.png` refreshed and opened: `WHAT HAPPENED` shows
+  `connection to '127.0.0.1:1' failed: Connection refused (os error 111)`.

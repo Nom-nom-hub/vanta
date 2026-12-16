@@ -130,18 +130,9 @@ fn worker_main(
     events: &Sender<WorkerEvent>,
     waker: &WakerSlot,
 ) {
-    let mut loader = match PageLoader::new() {
-        Ok(loader) => Some(loader),
-        Err(error) => {
-            let _ = error;
-            None
-        }
-    };
-    let init_error: Option<NetworkError> = if loader.is_none() {
-        PageLoader::new().err()
-    } else {
-        None
-    };
+    // Initialize once and keep the typed error so the error page shows the
+    // real reason instead of a generic placeholder.
+    let mut loader = PageLoader::new();
     while let Ok(command) = commands.recv() {
         match command {
             WorkerCommand::Shutdown => break,
@@ -151,10 +142,8 @@ fn worker_main(
                 context,
             } => {
                 let result = match loader.as_mut() {
-                    Some(active) => active.fetch_document_with_context(url, context),
-                    None => Err(init_error.clone().unwrap_or(NetworkError::TrustStore {
-                        message: "network loader initialization failed".to_string(),
-                    })),
+                    Ok(active) => active.fetch_document_with_context(url, context),
+                    Err(error) => Err(error.clone()),
                 };
                 if events
                     .send(WorkerEvent::DocumentFetched {
@@ -169,8 +158,15 @@ fn worker_main(
             }
             WorkerCommand::FetchResources { job_id, plan } => {
                 let outcomes = match loader.as_mut() {
-                    Some(active) => active.fetch_resources(&plan),
-                    None => Vec::new(),
+                    Ok(active) => active.fetch_resources(&plan),
+                    Err(error) => plan
+                        .fetches
+                        .iter()
+                        .map(|fetch| FetchOutcome::Network {
+                            url: fetch.url.clone(),
+                            error: error.clone(),
+                        })
+                        .collect(),
                 };
                 if events
                     .send(WorkerEvent::ResourcesFetched { job_id, outcomes })

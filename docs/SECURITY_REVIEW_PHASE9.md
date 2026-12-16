@@ -667,10 +667,14 @@ kept as the pre-fix snapshot; statuses in the table were updated.
 - **F-18 (request encoder):** caller `Transfer-Encoding`, hop-by-hop headers,
   mismatched `Host`, and mismatched `Content-Length` are rejected; header
   values reject non-ASCII bytes (`>= 0x7f`). Existing network tests pass.
-- **F-19 (system trust store):** not changed. `system_trust_store` still fails
-  closed on load errors or rejected certificates; this avoids any verification
-  bypass at the cost of HTTPS availability when the OS store has a malformed
-  CA. Tracked as residual hardening, not a bypass.
+- **F-19 (system trust store):** **fixed in Phase 16.** `system_trust_store`
+  now skips individually malformed/unusable platform certificates and partial
+  store load errors while usable roots remain; it still fails closed with a
+  typed `TrustStore` error when no usable roots remain. No verification bypass
+  was added. The unit test
+  `vanta-network::tls::tests::should_skip_malformed_certificates_but_keep_valid_roots`
+  proves an invalid certificate does not discard a valid root and an all-invalid
+  set yields an empty store.
 - **F-22 (isolation):** no sandbox/site-isolation was added. The honest
   single-process statement is now in `docs/specs/09-security-and-real-sites.md`,
   `docs/ADR/ADR-0040-fuzzing-audit-and-isolation-statement.md`, `README.md`, and

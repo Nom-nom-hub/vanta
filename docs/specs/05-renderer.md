@@ -96,6 +96,19 @@ produces pixels or typed errors. It is `#![forbid(unsafe_code)]`; `wgpu` and
     Atlas (2048×2048 RGBA8, rebuilt per frame) holds the reserved white texel,
     ASCII glyph cells, and decoded images (largest-fit omission on overflow;
     no garbage UVs).
+  - **Phase 16:** pure `atlas.rs` functions own packing, half-texel UVs
+    (`glyph_uv`, normalized once), row pitch rounded to the 256-byte copy
+    alignment, and padded upload data. The WGSL and the software comparison
+    path share them. The old UV closure divided left/top by the atlas size
+    twice while leaving right/bottom in texel units; glyph quads interpolated
+    from the atlas origin to each glyph corner, producing scrambled shapes with
+    correct advances.
+  - Real-font glyph pen/baseline positions are rounded in device pixels to
+    match the CPU rasterizer before emitting quads.
+  - `software_gpu_render` runs the same atlas, padded upload, vertices,
+    nearest sampling, fragment clip, and alpha blend on the CPU for tests and
+    no-adapter self-check comparison (`pixel_mismatch_count` uses a channel
+    tolerance).
   - `render_to_texture(list, images, scale) -> GpuReadback { width, height,
     pixels }` renders to an `Rgba8Unorm` offscreen texture and reads back
     tightly packed RGBA8 with row padding removed.
@@ -108,6 +121,14 @@ produces pixels or typed errors. It is `#![forbid(unsafe_code)]`; `wgpu` and
   - `Outdated`/`Lost` reconfigure and request redraw; `Timeout`/`Occluded`
     skip; `Validation` returns a typed `WindowError`. Event-loop, window, GPU,
     and surface errors are returned, not swallowed.
+  - **Phase 16:** `SurfacePresenter` (`present.rs`) is the window presenter;
+    when GPU/surface setup fails, `vanta-app` logs the reason and uses
+    `CpuPresenter`, which paints the whole frame with the CPU `Canvas` and
+    presents the finished `0x00RRGGBB` pixels through a softbuffer framebuffer.
+    `vanta --gpu-selfcheck` renders the deterministic test frame through the
+    wgpu offscreen path, reads it back, compares with CPU, writes
+    `docs/screenshots/window-gpu.png` on an adapter, and exits nonzero on
+    mismatch; with no adapter it prints `SKIPPED` and writes no PNG.
 - **Example**: `examples/render_window.rs` renders an HTML file (optional
   CSS file) or a built-in demo page through the window path and prints parse,
   CSS, and display-list diagnostics to stderr.
@@ -191,9 +212,12 @@ renderer.
 
 - First-party: `vanta-layout`, `vanta-style`, `vanta-dom`.
 - Third-party (graphics/window edge only): `wgpu = "=31.0.1"` (features
-  `std, wgsl, vulkan, gles`; MIT OR Apache-2.0) and `winit = "=0.30.13"`
-  (features `x11, wayland, wayland-dlopen, rwh_06`; Apache-2.0). See
-  `docs/DEPENDENCIES.md` and ADR-0023 for weight measurements.
+  `std, wgsl, vulkan, gles`; MIT OR Apache-2.0), `winit = "=0.30.13"`
+  (features `x11, wayland, wayland-dlopen, rwh_06`; Apache-2.0), and
+  `softbuffer = "=0.4.8"` (features `x11, x11-dlopen, wayland, wayland-dlopen`;
+  MIT OR Apache-2.0; raw CPU-fallback framebuffer presentation only). See
+  `docs/DEPENDENCIES.md` and ADR-0023 for weight measurements and the Phase 16
+  amendment.
 - No image decoding or font crates; PNG/DEFLATE and bitmap font are
   first-party.
 
@@ -228,21 +252,32 @@ renderer.
   8. Headless wgpu smoke test: renders a scene to a 64×48 texture and compares
      readback with CPU reference; on a machine with no adapter it prints a
      skip message and returns without claiming a render.
+- **Phase 16 tests:** `tests/render_phase16.rs` compares the shared
+  atlas/padded-upload/vertex/shader model (`software_gpu_render`) against the
+  CPU reference for bundled-font strings and a colored image (failed with
+  9,064 mismatched pixels before the UV fix; passes with 0 after) and checks
+  the 1024×768 self-check frame. Unit tests in `atlas.rs`/`gpu.rs` verify UV
+  normalization once, 256-byte row padding, and that the comparison detects a
+  wrong row pitch, swapped glyph channels, and offset glyph rectangles.
 - Not covered by automated tests in this environment: real GPU adapter
-  execution (skipped: no adapter), winit window presentation (no display
-  server), GPU-vs-CPU full pixel equivalence, and GPU text/image draw pixels.
+  execution (skipped: no adapter), winit window presentation or CPU fallback
+  presentation (no display server), and real hardware GPU pixel readback
+  (`vanta --gpu-selfcheck` prints `SKIPPED` here; run on Windows per
+  `docs/WINDOW.md`).
 
 ## 10. Phase status and failure modes
 
-Phase status: **implemented for the documented Phase 5 scope** (2026-12-16).
-The CPU pipeline, PNG decoder, display list, dirty-region repaint, and
-pixel-readback tests run headlessly. The wgpu and winit paths compile and
-pass clippy, but were not executable on the build VM (no GPU adapter or
-display server). Known gaps are listed in [../KNOWN_GAPS.md](../KNOWN_GAPS.md).
+Phase status: **implemented for the documented Phase 5 scope, with Phase 16
+GPU text/self-check/fallback fixes** (2026-12-16). The CPU pipeline, PNG
+decoder, display list, dirty-region repaint, software GPU-shader comparison,
+and pixel-readback tests run headlessly. The wgpu and winit paths compile and
+pass clippy, but real GPU/window execution still needs a hardware run on
+Windows (`docs/WINDOW.md`). Known gaps are listed in
+[../KNOWN_GAPS.md](../KNOWN_GAPS.md).
 
 | Failure | Detection | Handling |
 | --- | --- | --- |
-| No GPU adapter/surface | `request_adapter` error | `GpuError::NoAdapter`; GPU test skips with a message; window returns error |
+| No GPU adapter/surface | `request_adapter` error | `GpuError::NoAdapter`; GPU test skips with a message; `--gpu-selfcheck` skips; window logs and uses CPU fallback presenter |
 | Surface lost/outdated | `CurrentSurfaceTexture::Lost/Outdated` | Reconfigure and request redraw |
 | Surface validation error | `CurrentSurfaceTexture::Validation` | Returned as `WindowError`; event loop exits |
 | Device/request failure | wgpu error | Typed `GpuError` with message |

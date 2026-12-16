@@ -1,6 +1,12 @@
-# Known Gaps — Phase 15 with Phases 1–14
+# Known Gaps — Phase 16 with Phases 1–15
 
-Status date: 2026-12-16. This file lists what the Phase 7–9 networking stack,
+Status date: 2026-12-16. Phase 16 fixed the GPU atlas UV double-division/unit
+mismatch, added shared pure atlas/upload/UV code and a software GPU-vs-CPU
+comparison test, added `vanta --gpu-selfcheck`, added CPU whole-window fallback
+when no GPU device is available, and fixed the Windows trust-store/worker error
+path that showed a generic "Page not reachable"-style error. Real GPU and
+window execution still need the owner's Windows run documented in
+[WINDOW.md](WINDOW.md). This file lists what the Phase 7–9 networking stack,
 loader, security layer, browser shell/storage, Phase 6 JavaScript engine, Phase
 5 renderer, Phase 4 layout, and Phase 3 CSS/style do not do, and where Phases
 1–2 still have measured failures. Nothing here is claimed as working. Scope
@@ -19,21 +25,21 @@ decisions are in ADR-0014 through ADR-0040.
 | Streaming | No incremental/pull HTML or CSS parser tied to network input. | Complete strings must be available; fragment and stylesheet parsing are synchronous. |
 | Sanitizer | Serialization, `innerHTML`, and `outerHTML` are not HTML sanitizers and make no safety guarantee for embedding output in HTML. CSS parsing is not a sanitizer either. | Do not treat output as sanitized HTML/CSS. |
 | Fuzzing/property tests | No cargo-fuzz targets or property test suite are present. | Panic freedom is covered by hand-written edge cases and external fixture probes, not exhaustive fuzzing. |
-| Later subsystems | JavaScript exists for the documented Phase 6–15 subset only (see section 11); renderer adds Phase 10 images/web fonts, Phase 11 default fonts/chrome, and Phase 15 lossy WebP; layout exists for Phase 4 scope plus Phase 15 grid and sticky insets; networking and page loading exist for the documented Phase 7 subset plus Phase 9 policy and Phase 10 assets. Phase 8 adds browser shell code (headless session tested; winit/GPU window path compile/lint-only on this VM) and SQLite history/session persistence; Phase 11 rebuilds chrome/error pages and bundles default fonts; CSP is a subset, and permissions, sandboxing, and site isolation do not exist. | No full modern-website compatibility claim exists. |
+| Later subsystems | JavaScript exists for the documented Phase 6–15 subset only (see section 11); renderer adds Phase 10 images/web fonts, Phase 11 default fonts/chrome, and Phase 15 lossy WebP; layout exists for Phase 4 scope plus Phase 15 grid and sticky insets; networking and page loading exist for the documented Phase 7 subset plus Phase 9 policy and Phase 10 assets. Phase 8 adds browser shell code (headless session tested; real window/GPU execution still requires Windows hardware) and SQLite history/session persistence; Phase 11 rebuilds chrome/error pages and bundles default fonts; Phase 16 fixes GPU atlas UVs and adds `--gpu-selfcheck` plus CPU window fallback. CSP is a subset, and permissions, sandboxing, and site isolation do not exist. | No full modern-website compatibility claim exists. |
 
 ## 2. Phase 5 renderer gaps
 
 | Area | Gap | Effect |
 | --- | --- | --- |
-| GPU path verification | The wgpu headless renderer and the winit window path compile and pass clippy, but were not executed on the build VM: no wgpu adapter was available (`GpuError::NoAdapter`) and no display server exists. The GPU smoke test prints a skip and returns. | Shader execution, texture readback, atlas sampling, clipping in WGSL, surface configuration, and presentation are unverified at runtime; the CPU reference rasterizer is the only executed paint path. |
+| GPU path verification | **Updated by Phase 16:** the atlas packer, 256-byte-padded upload layout, UV math, vertex builder, nearest sampling, clipping, and source-over blend are shared with `software_gpu_render`, which matches the CPU reference with 0 mismatches in `tests/render_phase16.rs`; mutation tests catch wrong pitch, swapped channels, and offset rects. The wgpu headless renderer and winit window path still were not executed on the build VM: no wgpu adapter (`GpuError::NoAdapter`) and no display server exist. `vanta --gpu-selfcheck` prints a clear skip here. | Atlas/UV/text logic is verified in software; real WGSL shader execution, device readback, surface presentation, and `docs/screenshots/window-gpu.png` still require the owner's Windows run (`docs/WINDOW.md`). |
 | Text / fonts | **Updated by Phase 10/11:** embedded Space Grotesk (Regular/Medium/Bold) and JetBrains Mono (Regular/Medium) are the default page/UI faces, author TTF/OTF/WOFF web fonts load through `FontStore`, and the 5×7 bitmap font is only a last-resort fallback. Remaining gaps: WOFF2/CFF2, system font discovery, complex shaping (Arabic/Indic/ligatures/bidi), variable fonts, full fallback chains, text-decoration, subpixel positioning. Glyphs outside bundled/web-font coverage fall back to bitmap or `missing_glyphs`. | Latin and chrome text now use real outlined fonts; complex scripts, WOFF2 sites, and non-Latin fallback remain limited. |
 | Images | In-house PNG decoder supports only non-interlaced 8-bit grayscale/RGB/gray+alpha/RGBA and indexed 1/2/4/8-bit with `PLTE`/`tRNS`, filters 0–4. Phase 10 adds baseline JPEG, first-frame GIF, SVG-for-`<img>`, and WebP container validation; Phase 15 adds lossy VP8 key-frame decoding (including `VP8X` + uncompressed `ALPH` alpha). 16-bit PNG, Adam7 interlacing, WebP VP8L lossless/animated/compressed-alpha, progressive JPEG, animated GIF, SVG text/CSS/filters, and ICC/color management remain unsupported (`ImageError::Unsupported` where applicable). PNG/inflate/WebP are not fuzzed yet. | Real web images now include PNG/JPEG/GIF/SVG subset and lossy WebP; lossless WebP and other formats still show placeholders or image errors. |
 | Compositing and paint | Paint order is Phase 4's basic stacking order; no full CSS stacking order, `opacity` layers, transforms, blend modes, filters, rounded corners, paths, outlines, box-shadows, visibility/opacity handling, or background images/gradients. Backgrounds are solid fills over the border box with no `background-clip`/`background-origin`; borders are four solid color strips only. There is no CSS background propagation from `body` to the viewport (canvas defaults to opaque white). Inline box backgrounds use the union rectangle of fragments. No antialiasing. | Only simple solid-color pages paint accurately. Layered transparency beyond per-color alpha is not modeled. |
 | Clipping | Axis-aligned clip rectangles only, derived from Phase 4 `clip_rect` (padding box) and the viewport. No rounded clips, `clip-path`, border-radius clipping, `overflow: clip` margin nuances, or non-rectangular masks. The clip stack is precomputed cumulatively (effective depth ≤ 1 command frame) with a 256-entry rasterizer safety cap. | Clipping matches Phase 4's rectangular overflow model only. |
 | Dirty regions | `DamageTracker`/`DirtyRegion` and `Canvas::paint_dirty` exist and are measured on the CPU path, but layout emits no damage rectangles and the window path redraws the full list on every redraw request. Dirty paint replays the whole command list clipped to the damaged region; there are no retained layers or GPU partial repaint. Merging touching/overlapping rects over-damages; more than 64 rectangles merge into one bounding rectangle. | Only callers that supply their own accurate damage get partial repaint. Window redraws are full-frame. |
-| GPU implementation limits | The atlas is 2048×2048 RGBA8 and is rebuilt/uploaded every frame; glyphs or images that do not fit are omitted. Glyph quads approximate the CPU ink box without per-pixel CPU coverage; GPU text pixels are not verified against CPU output. No device-lost callback handling beyond surface statuses, no validation error scopes, no partial scissor redraw, no surface-format sRGB color conversion (a non-sRGB surface format is preferred; if only sRGB is available colors are written in sRGB-encoded space to an sRGB target), and no GPU memory/startup benchmarks. | Large images or large glyph sets can fail to draw on the GPU path; GPU visual output may differ from the CPU reference and is untested here. |
-| Window path | Event-driven redraw only on expose/resize/scale change; no incremental damage, input handling beyond close/resize, scrolling integration, clipboard, or browser chrome. Window path not executed on the build VM. | A real window could not be opened or visually inspected in this environment. |
-| Verification gaps | No visual regression baseline images, no GPU-vs-CPU full-frame pixel comparison, no idle CPU/wakeup measurement, no window startup test. Pixel assertions cover the CPU reference path on fixtures and direct display lists only. | Visual correctness is proven only for the asserted CPU pixels; no browser-comparison claim exists. |
+| GPU implementation limits | The atlas is 2048×2048 RGBA8 and is rebuilt/uploaded every frame; glyphs or images that do not fit are omitted. **Phase 16:** real-font glyph quads snap pen/baseline positions like the CPU rasterizer and are compared against CPU output through the software shader path; the 5×7 bitmap fallback still uses nearest-sampled atlas cells and is not claimed pixel-identical to CPU bitmap stamps. No device-lost callback handling beyond surface statuses, no validation error scopes, no partial scissor redraw, no surface-format sRGB color conversion (a non-sRGB surface format is preferred; if only sRGB is available colors are written in sRGB-encoded space to an sRGB target), and no GPU memory/startup benchmarks. | Large images or large glyph sets can fail to draw on the GPU path; bitmap fallback may differ; real GPU output still needs hardware verification. |
+| Window path | Event-driven redraw only on expose/resize/scale change; no incremental damage, input handling beyond close/resize, scrolling integration, clipboard, or browser chrome. **Phase 16** adds a CPU whole-window fallback (`CpuPresenter`, softbuffer presentation only) when no GPU window device/surface can be created, with a clear console log. Window paths still were not executed on the build VM (no display). | A real window could not be opened or visually inspected in this environment; the CPU fallback presenter also needs a display/hardware run. |
+| Verification gaps | **Phase 16** adds software GPU-vs-CPU full-frame comparisons for glyphs/images and the `--gpu-selfcheck` test frame, plus mutation tests for atlas pitch/channel/rect faults. Still absent: real GPU pixel comparison on hardware, visual regression baseline images, idle CPU/wakeup measurement, and a window startup test. | Real GPU/visual correctness is not claimed until the owner runs the Windows self-check; only the software shader model and CPU pixels are asserted here. |
 | Robustness and limits | PNG dimensions/pixels/encoded bytes and inflate output are bounded; the atlas is bounds-checked. Display-list command count and canvas dimensions are not capped beyond overflow checks, and renderer traversal of layout input is linear. | Hostile layout trees or huge canvas requests can still consume large memory; limits belong before browser exposure. |
 
 ## 3. Phase 4 layout gaps
@@ -366,9 +372,11 @@ Limits of this evidence:
 - No fuzzing or property-based tests are active.
 - No browser harness, screenshot comparison, or webpage compatibility corpus
   exists yet, and no WPT/reftest layout conformance suite has been run.
-- The wgpu headless renderer and winit window path were compiled and linted
-  but not executed on the build VM (no GPU adapter, no display server); no
-  GPU-vs-CPU comparison or window visual check exists yet (ADR-0027).
+- **Updated by Phase 16:** the wgpu headless renderer and winit window path
+  still were not executed on the build VM (no GPU adapter, no display server).
+  Software GPU-vs-CPU comparison and atlas/UV mutation tests now exist
+  (`tests/render_phase16.rs`, `vanta-renderer` unit tests, `vanta --gpu-selfcheck`
+  software path); no real GPU readback or window visual check exists yet.
 
 
 ## 11. Phase 6 JavaScript gaps
@@ -468,12 +476,14 @@ startup, memory-per-tab, or binary-size measurement was taken.
   `cargo audit`/`cargo deny`; bundled SQLite binary-size/compile-time impact
   was not isolated. `session_tabs` restores URLs/titles/active tab only.
 - **Testing:** no GUI/window test run on hardware display, no visual review,
-  no screenshot, no accessibility test, no test262/WPT page corpus, no
-  multi-window or long-session soak test, no CPU idle power/usage measurement,
+  no GPU hardware screenshot, no accessibility test, no test262/WPT page corpus,
+  no multi-window or long-session soak test, no CPU idle power/usage measurement,
   no cross-platform window test, and no real HTTPS page navigation in the
   shell tests (TLS failure paths use a local handshake-failure server; HTTPS
   success is covered only in Phase 7 network/loader tests, not via the window
-  session).
+  session). **Phase 16** adds software atlas/shader comparison and the Windows
+  `--gpu-selfcheck` command documented in [WINDOW.md](WINDOW.md); the real
+  Windows window/GPU run is still pending.
 
 ## Phase 9 security and real-site gaps
 
@@ -500,10 +510,12 @@ startup, memory-per-tab, or binary-size measurement was taken.
   contexts; partitioned cookies (CHIPS), persistent cookie/cache storage,
   HSTS, cookie prefixes beyond `__Secure-`/`__Host-`, and cache invalidation
   on unsafe methods remain absent. Cache entries are still in-memory.
-- **Request encoder residual (F-18 fixed; F-19 open):** caller headers are
-  validated (Host/Content-Length/hop-by-hop/non-ASCII), but one unusable
-  system trust certificate still disables the whole system trust store
-  (fail-closed, no verification bypass).
+- **Request encoder residual (F-18 fixed; F-19 fixed in Phase 16):** caller
+  headers are validated (Host/Content-Length/hop-by-hop/non-ASCII). Individual
+  malformed/unusable platform certificates or store load errors are now skipped
+  while usable roots remain; the store still fails closed with a typed
+  `TrustStore` error if no usable roots remain (no verification bypass).
+  Regression test: `vanta-network::tls::tests`.
 - **Web Storage:** localStorage persists in SQLite schema v2 per origin and
   sessionStorage is in-memory; no quota/eviction beyond key/value limits,
   no storage events, no IndexedDB/Cache Storage, no private-profile cleanup.
@@ -560,11 +572,13 @@ startup, memory-per-tab, or binary-size measurement was taken.
 
 ## Phase 11 chrome and default-font gaps (2026-12-16)
 
-- **Window/GPU runtime:** the winit/GPU window path and the new GPU font atlas
-  compile and pass clippy, but were not executed on this display-less,
-  adapter-less VM. Screenshot and pixel evidence comes from the CPU headless
-  rasterizer; WebGPU text/atlas sampling and surface presentation remain
-  unverified at runtime.
+- **Window/GPU runtime:** the winit/GPU window path and GPU font atlas compile
+  and pass clippy, but were not executed on this display-less, adapter-less VM.
+  **Phase 16** fixes the atlas UV double-division/unit mismatch and adds shared
+  pure atlas/upload/UV functions, a software GPU-vs-CPU comparison test, the
+  `--gpu-selfcheck` command, and a CPU whole-window fallback presenter. Real
+  wgpu text/atlas sampling, surface presentation, and the fallback window still
+  need a hardware/display run on Windows (`docs/WINDOW.md`).
 - **Chrome visual states:** rounded corners are strip-approximated without
   anti-aliasing; motion tokens exist but no tween/animation loop runs; there
   is no chrome-wide keyboard focus traversal (address-bar focus ring and F5
@@ -674,3 +688,24 @@ startup, memory-per-tab, or binary-size measurement was taken.
   scripts not executed (3 unsupported types, 4 throwing), 55
   `UnsupportedBlockInsideInline` diagnostics, and visual blank header band /
   clipped card edges.
+
+## Phase 16 window, GPU text, and trust-store gaps (2026-12-16)
+
+- **Real hardware pending:** this cloud VM has no display and no wgpu adapter.
+  The UV fix, atlas upload layout, shader sampling model, clipping, blending,
+  and error page are verified in software; `vanta --gpu-selfcheck` prints
+  `SKIPPED` here and writes no `window-gpu.png`. Run the Windows command in
+  [WINDOW.md](WINDOW.md) and report its output plus the PNG before claiming a
+  real GPU pass.
+- **CPU fallback window:** `CpuPresenter` paints the whole frame with the CPU
+  rasterizer and presents it through `softbuffer` (presentation only, added as
+  a direct windowing-edge dependency; see ADR-0023 Phase 16 amendment). It has
+  not been opened on a display and uses the non-sRGB 0x00RRGGBB framebuffer
+  format; visual verification is pending.
+- **Bitmap fallback:** real-font GPU glyphs are pixel-snapped and matched
+  against CPU output by the software shader test. The 5×7 bitmap fallback still
+  stretches atlas cells with nearest sampling and may differ slightly from CPU
+  bitmap stamps; bundled Space Grotesk/JetBrains Mono are the normal path.
+- **Error page detail:** long network reasons wrap to four lines with
+  ellipsis truncation at the end; the typed error class and the leading reason
+  text remain visible.

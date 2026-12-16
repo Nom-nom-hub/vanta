@@ -36,6 +36,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish = false
+default-run = "vanta"
 
 [dependencies]
 vanta-core = { path = "crates/vanta-core" }

@@ -79,7 +79,7 @@ in the roadmap but are not represented by empty directories.
 | `vanta-loader` | `crates/vanta-loader` | Page resource loader and script execution wiring: fetch document, `vanta-html` parse, fetch/parse linked stylesheets with `vanta-style`, fetch inline/external scripts and run them in document order with `vanta-js::Runtime::run_script`, drain the event loop, and return typed page errors/records; plus Send two-phase fetch helpers for the browser worker (`fetch_document`/`fetch_resources`/`assemble_page`). `#![forbid(unsafe_code)]`; no third-party dependencies. | `vanta-network`, `vanta-html`, `vanta-dom`, `vanta-style`, `vanta-js` |
 | `vanta-storage` | `crates/vanta-storage` | SQLite profile schema v1 with only `history` and `session_tabs`: open/version/integrity checks, transactional session replacement, history append/query, typed errors, in-memory profiles. `#![forbid(unsafe_code)]`; bundled `rusqlite` confined here. | `rusqlite =0.39.0` (`bundled`) |
 | `vanta-browser` | `crates/vanta-browser` | Toolkit-independent browser session: tabs, URL history/back/forward/reload, address-bar editing, tokenized first-party chrome model (`theme.rs`) + hit testing + hover/pressed/disabled/focus states, frame composition with page clipping, loading indicator, trusted error pages with Retry, unified host event dispatch over DOM/JS hooks, navigation worker channel, SQLite wiring, damage tracking, headless CPU painting. | `vanta-loader`, `vanta-dom`, `vanta-js`, `vanta-style`, `vanta-layout`, `vanta-renderer`, `vanta-network`, `vanta-storage` |
-| `vanta-app` | `crates/vanta-app` | Desktop shell: winit event loop/window lifecycle, resize/input/text/shortcut mapping, wake-proxy redraw scheduling, `SurfacePresenter` calls, CLI/profile path handling. | `vanta-browser`, `vanta-renderer`, `winit =0.30.13` |
+| `vanta-app` | `crates/vanta-app` | Desktop shell: winit event loop/window lifecycle, resize/input/text/shortcut mapping, wake-proxy redraw scheduling, `SurfacePresenter`/`CpuPresenter` calls, `--gpu-selfcheck`, CLI/profile path handling. | `vanta-browser`, `vanta-layout`, `vanta-renderer`, `vanta-style`, `winit =0.30.13` |
 
 Dependency direction is one-way:
 
@@ -107,12 +107,13 @@ third-party crates). `vanta-network` does not depend on HTML/CSS/DOM/JS;
 `vanta-loader` composes network bytes with engine subsystems; `vanta-browser`
 has no `winit` or `wgpu` dependency; `vanta-app` has no direct `wgpu`/SQLite/
 HTML/CSS/JS access and calls only `SurfacePresenter` and `BrowserSession` public
-APIs. The workspace has **five direct third-party dependencies**:
-`wgpu = "=31.0.1"` (renderer) and `winit = "=0.30.13"` (renderer/app),
-`rustls = "=0.23.49"` (features `std`, `tls12`, `ring`) and
-`rustls-native-certs = "=0.8.5"` (network), and `rusqlite = "=0.39.0"`
-(features off, `bundled`; storage). `Cargo.lock` has 274 package entries: 14
-workspace crates and 260 registry crates (+7 registry crates over Phase 7).
+APIs (plus softbuffer window presentation in the CPU fallback presenter, Phase 16). The workspace has **six direct third-party dependencies**:
+`wgpu = "=31.0.1"`, `winit = "=0.30.13"`, and `softbuffer = "=0.4.8"`
+(renderer window edge), `rustls = "=0.23.49"` (features `std`, `tls12`, `ring`)
+and `rustls-native-certs = "=0.8.5"` (network), and `rusqlite = "=0.44.0"`
+(features off, `bundled`; storage). `Cargo.lock` has 281 package entries: 16
+workspace crates and 265 registry crates (+7 registry crates in Phase 16 for
+softbuffer and its transitives).
 See [DEPENDENCIES.md](DEPENDENCIES.md), ADR-0023, ADR-0031, ADR-0032, and
 ADR-0036 for purpose, licences, weight measurements, and open transitive audit
 items.

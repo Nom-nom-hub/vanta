@@ -36,7 +36,7 @@ work.
 
 - The runnable binary is `vanta` (built from the root package, delegating to
   `vanta_app::run_cli`) with usage:
-  `vanta [--profile PATH] [--no-restore] [URL]`.
+  `vanta [--profile PATH] [--no-restore] [--gpu-selfcheck] [URL]`.
 - Default profile path: `$VANTA_PROFILE_DIR/profile.sqlite3` if set, else
   `$XDG_DATA_HOME/vanta/profile.sqlite3`, else
   `$HOME/.local/share/vanta/profile.sqlite3`, else `./vanta-profile.sqlite3`.
@@ -63,7 +63,13 @@ work.
   On wake, `BrowserSession::poll` drains results and requests a redraw only
   if state/damage changed.
 - Window creation, GPU adapter/surface creation, and event-loop failures return
-  an error message and nonzero exit status. The window is never faked.
+  an error message and nonzero exit status. **Phase 16:** if GPU/surface setup
+  fails, the shell logs `GPU window device unavailable (...); falling back to
+  the CPU renderer for the whole window (chrome and page)` and uses
+  `CpuPresenter` (CPU-painted whole frame presented via softbuffer) instead of
+  broken output; `--gpu-selfcheck` renders/readbacks the GPU test frame,
+  compares with CPU, and writes `docs/screenshots/window-gpu.png` on an adapter.
+  See [../WINDOW.md](../WINDOW.md).
 
 ### Build-VM verification boundary
 
@@ -150,7 +156,13 @@ Composition:
 - Worker protocol (sequential, plain `Send` data):
   1. UI sends `FetchDocument { job_id, url }` to the navigation thread.
   2. Worker returns `FetchedDocument` (final URL, status, timing, bytes,
-     decoded HTML) or `NetworkError`.
+     decoded HTML) or `NetworkError`. **Phase 16:** the worker initializes
+     `PageLoader` once and keeps its typed initialization error for every
+     document/resource response instead of replacing it with a generic
+     placeholder. Individual malformed platform certificates are skipped while
+     usable system roots remain; an empty usable store still returns a typed
+     `TrustStore` error. Error pages therefore show the real DNS/TLS/connection/
+     timeout/trust-store reason.
   3. UI parses HTML and plans resource fetches/stylesheets/scripts; if there
      are subresources it sends `FetchResources { job_id, plan }` and retains
      the non-`Send` prepared document on the UI thread.
@@ -166,7 +178,10 @@ Composition:
 - HTTP status ≥ 400 for the document shows an `HttpStatus` error page; 2xx
   loads the document. Subresource failures are recorded in
   `LoadedPage::errors` and do not replace the page with an error page.
-- A failed or invalid load clears the page view and sets an error state.
+- A failed or invalid load clears the page view and sets an error state. The
+  error page shows the typed `LoadError` display string under `WHAT HAPPENED`
+  (up to four wrapped lines, ellipsized only if still longer), so a screenshot
+  identifies the actual failure reason.
 - Successful load sets the final redirect URL and document title, updates the
   current per-tab history entry to the final URL, appends a profile history
   row, and saves the session tabs.

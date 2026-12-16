@@ -54,6 +54,11 @@ trust path.
    (including enterprise-installed roots on platforms that expose them). Load
    errors, empty stores, or unusable certificates return a typed
    `TrustStore` error; there is no silent fallback to "accept anything".
+   **Phase 16 amendment:** individual malformed platform certificates or
+   partial store load errors are skipped while usable roots remain; the store
+   still returns a typed `TrustStore` error if no usable roots remain. This
+   keeps verification fail-closed while avoiding Windows stores being disabled
+   by one unparsable legacy certificate.
 2. **`webpki-roots`** — bundled Mozilla roots; deterministic and
    platform-independent, but adds MPL-2.0-licensed data and requires manual
    root updates, and does not honor OS-installed roots. Rejected for Phase 7.

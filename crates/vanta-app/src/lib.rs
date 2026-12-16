@@ -6,12 +6,16 @@
 //! waits when idle and never runs a continuous frame loop.
 #![forbid(unsafe_code)]
 
+mod selfcheck;
+
+pub use selfcheck::{gpu_selfcheck_frame, run_gpu_selfcheck};
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use vanta_browser::{BrowserConfig, BrowserSession, KeyModifiers};
-use vanta_renderer::{SurfacePresenter, WindowConfig, WindowError};
+use vanta_renderer::{CpuPresenter, SurfacePresenter, WindowConfig, WindowError};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -37,6 +41,8 @@ pub struct Cli {
     pub profile_path: Option<PathBuf>,
     /// Do not restore session tabs on startup.
     pub no_restore: bool,
+    /// Run the GPU text self-check and exit.
+    pub gpu_selfcheck: bool,
     /// Print usage and exit.
     pub help: bool,
 }
@@ -68,6 +74,8 @@ pub const fn usage() -> &'static str {
      Options:\n\
        --profile <PATH>   Use this SQLite profile file\n\
        --no-restore       Do not restore saved session tabs\n\
+       --gpu-selfcheck    Render/read back a GPU test frame, compare with CPU,\n\
+                          and write docs/screenshots/window-gpu.png\n\
        -h, --help         Show this help\n\
      \n\
      Environment:\n\
@@ -98,6 +106,10 @@ where
         }
         if !positional_only && arg == "--no-restore" {
             cli.no_restore = true;
+            continue;
+        }
+        if !positional_only && arg == "--gpu-selfcheck" {
+            cli.gpu_selfcheck = true;
             continue;
         }
         if !positional_only && arg == "--profile" {
@@ -137,6 +149,15 @@ pub fn run_cli() -> ExitCode {
     if cli.help {
         print!("{}", usage());
         return ExitCode::SUCCESS;
+    }
+    if cli.gpu_selfcheck {
+        return match run_gpu_selfcheck() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("vanta: GPU self-check failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -187,9 +208,70 @@ pub fn run(cli: Cli) -> Result<(), String> {
     Ok(())
 }
 
+enum Presenter {
+    Gpu(Box<SurfacePresenter>),
+    Cpu(CpuPresenter),
+}
+
+impl Presenter {
+    fn window_id(&self) -> WindowId {
+        match self {
+            Self::Gpu(presenter) => presenter.window_id(),
+            Self::Cpu(presenter) => presenter.window_id(),
+        }
+    }
+
+    fn request_redraw(&self) {
+        match self {
+            Self::Gpu(presenter) => presenter.request_redraw(),
+            Self::Cpu(presenter) => presenter.request_redraw(),
+        }
+    }
+
+    fn set_title(&self, title: &str) {
+        match self {
+            Self::Gpu(presenter) => presenter.set_title(title),
+            Self::Cpu(presenter) => presenter.set_title(title),
+        }
+    }
+
+    fn inner_size(&self) -> (u32, u32) {
+        match self {
+            Self::Gpu(presenter) => presenter.inner_size(),
+            Self::Cpu(presenter) => presenter.inner_size(),
+        }
+    }
+
+    fn scale_factor(&self) -> f64 {
+        match self {
+            Self::Gpu(presenter) => presenter.scale_factor(),
+            Self::Cpu(presenter) => presenter.scale_factor(),
+        }
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        match self {
+            Self::Gpu(presenter) => presenter.resize(width, height),
+            Self::Cpu(presenter) => presenter.resize(width, height),
+        }
+    }
+
+    fn present_with_fonts(
+        &mut self,
+        display_list: &vanta_renderer::DisplayList,
+        images: &vanta_renderer::ImageStore,
+        fonts: &vanta_renderer::FontStore,
+    ) -> Result<(), WindowError> {
+        match self {
+            Self::Gpu(presenter) => presenter.present_with_fonts(display_list, images, fonts),
+            Self::Cpu(presenter) => presenter.present_with_fonts(display_list, images, fonts),
+        }
+    }
+}
+
 struct BrowserApp {
     session: BrowserSession,
-    presenter: Option<SurfacePresenter>,
+    presenter: Option<Presenter>,
     proxy: EventLoopProxy<UserEvent>,
     cursor: (f32, f32),
     modifiers: KeyModifiers,
@@ -198,7 +280,7 @@ struct BrowserApp {
 }
 
 impl BrowserApp {
-    fn present(&self) -> Option<&SurfacePresenter> {
+    fn present(&self) -> Option<&Presenter> {
         self.presenter.as_ref()
     }
 
@@ -228,12 +310,12 @@ impl BrowserApp {
     fn logical_cursor(&self, x: f64, y: f64) -> (f32, f32) {
         let scale = self
             .present()
-            .map_or(1.0, SurfacePresenter::scale_factor)
+            .map_or(1.0, Presenter::scale_factor)
             .max(f32::EPSILON as f64);
         ((x / scale) as f32, (y / scale) as f32)
     }
 
-    fn resize_to_window(&mut self, presenter: &mut SurfacePresenter) {
+    fn resize_to_window(&mut self, presenter: &mut Presenter) {
         let (width, height) = presenter.inner_size();
         let scale = presenter.scale_factor().max(f64::EPSILON);
         let logical_width = ((f64::from(width) / scale).round() as u32).max(1);
@@ -274,31 +356,43 @@ impl ApplicationHandler<UserEvent> for BrowserApp {
         if self.presenter.is_some() || self.error.is_some() {
             return;
         }
-        match SurfacePresenter::new(
-            event_loop,
-            &WindowConfig {
-                title: "VANTA".to_string(),
-                width: INITIAL_WIDTH,
-                height: INITIAL_HEIGHT,
-            },
-        ) {
-            Ok(mut presenter) => {
-                self.resize_to_window(&mut presenter);
-                self.session.set_waker(Some(Arc::new({
-                    let proxy = self.proxy.clone();
-                    move || {
-                        let _ = proxy.send_event(UserEvent::Wake);
+        let config = WindowConfig {
+            title: "VANTA".to_string(),
+            width: INITIAL_WIDTH,
+            height: INITIAL_HEIGHT,
+        };
+        let presenter = match SurfacePresenter::new(event_loop, &config) {
+            Ok(presenter) => Presenter::Gpu(Box::new(presenter)),
+            Err(error) if matches!(&error, WindowError::Gpu(_) | WindowError::Surface(_)) => {
+                eprintln!(
+                    "vanta: GPU window device unavailable ({error}); falling back to the CPU renderer for the whole window (chrome and page)"
+                );
+                match CpuPresenter::new(event_loop, &config) {
+                    Ok(presenter) => Presenter::Cpu(presenter),
+                    Err(fallback_error) => {
+                        self.error = Some(window_error_message(&fallback_error));
+                        event_loop.exit();
+                        return;
                     }
-                })));
-                self.update_title();
-                presenter.request_redraw();
-                self.presenter = Some(presenter);
+                }
             }
             Err(error) => {
                 self.error = Some(window_error_message(&error));
                 event_loop.exit();
+                return;
             }
-        }
+        };
+        let mut presenter = presenter;
+        self.resize_to_window(&mut presenter);
+        self.session.set_waker(Some(Arc::new({
+            let proxy = self.proxy.clone();
+            move || {
+                let _ = proxy.send_event(UserEvent::Wake);
+            }
+        })));
+        self.update_title();
+        presenter.request_redraw();
+        self.presenter = Some(presenter);
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -319,7 +413,7 @@ impl ApplicationHandler<UserEvent> for BrowserApp {
         window_id: WindowId,
         event: WindowEvent,
     ) {
-        let Some(presenter_id) = self.present().map(SurfacePresenter::window_id) else {
+        let Some(presenter_id) = self.present().map(Presenter::window_id) else {
             return;
         };
         if presenter_id != window_id {
@@ -333,7 +427,7 @@ impl ApplicationHandler<UserEvent> for BrowserApp {
                 }
                 let scale = self
                     .present()
-                    .map_or(1.0, SurfacePresenter::scale_factor)
+                    .map_or(1.0_f64, Presenter::scale_factor)
                     .max(f64::EPSILON);
                 if let Some(presenter) = self.presenter.as_mut() {
                     presenter.resize(size.width, size.height);
@@ -365,7 +459,7 @@ impl ApplicationHandler<UserEvent> for BrowserApp {
                 else {
                     return;
                 };
-                let Some(presenter) = self.presenter.as_ref() else {
+                let Some(presenter) = self.presenter.as_mut() else {
                     return;
                 };
                 let result = presenter.present_with_fonts(list, images, fonts);
@@ -406,7 +500,7 @@ impl ApplicationHandler<UserEvent> for BrowserApp {
                 let (x, y) = self.cursor;
                 let scale = self
                     .present()
-                    .map_or(1.0, SurfacePresenter::scale_factor)
+                    .map_or(1.0_f64, Presenter::scale_factor)
                     .max(f64::EPSILON);
                 let delta_y = match delta {
                     MouseScrollDelta::LineDelta(_, lines) => -lines * 40.0,

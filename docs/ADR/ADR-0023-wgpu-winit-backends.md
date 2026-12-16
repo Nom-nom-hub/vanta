@@ -77,9 +77,17 @@ weight must be recorded.
 
 - **Default features for wgpu/winit.** Rejected: pulls wasm/web and unused
   backends, increasing compile time and binary size.
-- **`softbuffer` or a custom software-only path only.** Rejected by the brief:
-  wgpu is required for GPU drawing. The CPU canvas remains the test reference,
-  not a substitute for wgpu.
+- **`softbuffer` or a custom software-only path only.** Rejected as a
+  replacement: wgpu is required for GPU drawing. **Phase 16 amendment:**
+  `softbuffer = "=0.4.8"` (default features off; `x11`, `x11-dlopen`,
+  `wayland`, `wayland-dlopen`) is added in `vanta-renderer` for **raw
+  framebuffer presentation only** in `CpuPresenter`, the fallback window used
+  only when no wgpu device/surface can be created. It performs no drawing,
+  text, layout, or rasterization; the CPU `Canvas` paints the complete frame
+  and softbuffer only presents the finished pixel buffer. wgpu remains the
+  primary window path and the software path is not a GPU substitute. This
+  avoids unsafe platform blitting in VANTA; `#![forbid(unsafe_code)]` is kept.
+  This added seven lockfile registry entries (281 total packages).
 - **Add an async runtime (`pollster`, `futures-executor`) for requests.**
   Rejected: a 15-line no-op-waker poll loop covers native wgpu requests
   without another dependency.
@@ -109,7 +117,7 @@ weight must be recorded.
 
 | Failure | Detection | Handling |
 | --- | --- | --- |
-| No GPU adapter | `request_adapter` error | Typed `GpuError::NoAdapter`; no fake frame |
+| No GPU adapter | `request_adapter` error | Typed `GpuError::NoAdapter`; no fake frame; window logs and falls back to `CpuPresenter` (Phase 16) |
 | Device request failure | `request_device` error | `GpuError::RequestDevice` with message |
 | Surface lost/outdated | `CurrentSurfaceTexture` status | Reconfigure and request redraw (bounded by events) |
 | Surface validation error | `CurrentSurfaceTexture::Validation` | Typed error, exit event loop |

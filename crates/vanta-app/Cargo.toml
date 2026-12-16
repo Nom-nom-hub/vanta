@@ -10,5 +10,7 @@ repository.workspace = true
 
 [dependencies]
 vanta-browser = { path = "../vanta-browser" }
+vanta-layout = { path = "../vanta-layout" }
 vanta-renderer = { path = "../vanta-renderer" }
+vanta-style = { path = "../vanta-style" }
 winit = { version = "=0.30.13", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }

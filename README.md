@@ -165,15 +165,33 @@ SQLite, and Rust HTTP/TLS crates are allowed only at the edges; Phase 5 uses
   219 diagnostics in Phase 14; remaining gaps are in
   [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md) and
   [docs/VISUAL_FIDELITY.md](docs/VISUAL_FIDELITY.md).
+- **Phase 16 — real window, GPU text, and navigation fixes:** fixed the
+  scrambled-glyph root cause in the GPU atlas (UV coordinates were divided by
+  the atlas size twice and mixed texel/normalized units). Atlas packing, padded
+  upload layout, and UV math are now pure shared functions
+  (`crates/vanta-renderer/src/atlas.rs`), the WGSL geometry snaps real-font
+  glyphs like the CPU rasterizer, and `software_gpu_render` plus
+  `tests/render_phase16.rs` compare the GPU atlas/shader model with the CPU
+  reference (0 mismatches after the fix; 9,064 before). Added `vanta
+  --gpu-selfcheck` to render/read back a GPU frame, compare it with CPU, log
+  mismatches, and write `docs/screenshots/window-gpu.png` when a real adapter
+  exists. Added a whole-window CPU fallback presenter when no GPU device can be
+  created, fixed Windows trust-store loading to skip individual malformed
+  certificates while keeping verification fail-closed, preserved typed worker
+  errors, and showed the real network reason on the error page. Real GPU and
+  window execution still need one Windows run; commands and the observed
+  cloud-VM output are in [docs/WINDOW.md](docs/WINDOW.md).
 
-The workspace has **five direct third-party dependencies**: `wgpu = "=31.0.1"`
-(features `std`, `wgsl`, `vulkan`, `gles`) and `winit = "=0.30.13"` (features
-`x11`, `wayland`, `wayland-dlopen`, `rwh_06`) used by `vanta-renderer` and
-`vanta-app`; `rustls = "=0.23.49"` (features `std`, `tls12`, `ring`; default
-features off) and `rustls-native-certs = "=0.8.5"` confined to `vanta-network`;
-and `rusqlite = "=0.44.0"` (`default-features = false`, feature `bundled`,
+The workspace has **six direct third-party dependencies**: `wgpu = "=31.0.1"`
+(features `std`, `wgsl`, `vulkan`, `gles`), `winit = "=0.30.13"` (features
+`x11`, `wayland`, `wayland-dlopen`, `rwh_06`), and `softbuffer = "=0.4.8"`
+(features `x11`, `x11-dlopen`, `wayland`, `wayland-dlopen`; presentation only
+for the CPU fallback window) used at the renderer window edge;
+`rustls = "=0.23.49"` (features `std`, `tls12`, `ring`; default features off)
+and `rustls-native-certs = "=0.8.5"` confined to `vanta-network`; and
+`rusqlite = "=0.44.0"` (`default-features = false`, feature `bundled`,
 libsqlite3-sys 0.41.0) confined to `vanta-storage`. `Cargo.lock` contains
-**274 package entries**: 16 workspace crates and 258 registry crates.
+**281 package entries**: 16 workspace crates and 265 registry crates.
 Phases 1–4, 6, and `vanta-security`, `vanta-loader`, `vanta-browser`, and
 `vanta-font` use zero third-party crates. Workspace crates: `vanta`,
 `vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`,

@@ -10,18 +10,15 @@
 //! When no adapter is available, headless initialization returns
 //! [`GpuError::NoAdapter`]; callers must not treat that as a rendered frame.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use vanta_font::FontFace;
 use vanta_layout::Rect;
 use vanta_style::Color;
 
-use crate::display_list::{DisplayList, DrawCommand, ImageId};
+use crate::atlas::{AtlasUpload, PackedAtlas, atlas_upload_layout, pack_atlas};
+use crate::display_list::{DisplayList, DrawCommand};
 use crate::font::{BuiltInFont, FontStore};
 use crate::image::ImageStore;
-
-const ATLAS_SIZE: u32 = 2048;
 
 const SHADER: &str = r#"
 struct Globals {
@@ -301,7 +298,43 @@ impl GpuContext {
         width: u32,
         height: u32,
     ) {
-        let atlas = build_atlas(list, images, fonts, scale, &self.device, &self.queue);
+        let atlas = pack_atlas(list, images, fonts, scale);
+        let upload = atlas_upload_layout(&atlas);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("vanta-atlas"),
+            size: wgpu::Extent3d {
+                width: upload.width,
+                height: upload.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &upload.data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(upload.bytes_per_row),
+                rows_per_image: Some(upload.rows_per_image),
+            },
+            wgpu::Extent3d {
+                width: upload.width,
+                height: upload.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let atlas_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let vertices = build_vertices(list, images, fonts, &atlas, scale, width, height);
         let vertex_count = vertices.len() as u32;
         let vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -328,7 +361,7 @@ impl GpuContext {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas.view),
+                    resource: wgpu::BindingResource::TextureView(&atlas_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -563,6 +596,156 @@ impl GpuRenderer {
     }
 }
 
+/// Runs the exact GPU atlas/UV/vertex pipeline on the CPU, sampling the padded
+/// upload exactly like the nearest-filter WGSL shader and blending like the
+/// `ALPHA_BLENDING` `Rgba8Unorm` target. Used by tests and `--gpu-selfcheck`
+/// comparison on machines without a GPU adapter.
+///
+/// # Errors
+/// Returns [`GpuError::InvalidSize`] for zero dimensions or
+/// [`GpuError::Device`] for an invalid scale.
+pub fn software_gpu_render(
+    list: &DisplayList,
+    images: &ImageStore,
+    fonts: &FontStore,
+    scale: f32,
+    width: u32,
+    height: u32,
+) -> Result<GpuReadback, GpuError> {
+    let packed = pack_atlas(list, images, fonts, scale);
+    let upload = atlas_upload_layout(&packed);
+    software_render_with_upload(list, images, fonts, scale, width, height, &packed, &upload)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn software_render_with_upload(
+    list: &DisplayList,
+    images: &ImageStore,
+    fonts: &FontStore,
+    scale: f32,
+    width: u32,
+    height: u32,
+    packed: &PackedAtlas,
+    upload: &AtlasUpload,
+) -> Result<GpuReadback, GpuError> {
+    if width == 0 || height == 0 {
+        return Err(GpuError::InvalidSize);
+    }
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(GpuError::Device("invalid scale".to_string()));
+    }
+    let vertices = build_vertices(list, images, fonts, packed, scale, width, height);
+    let background = color_linear(list.background);
+    let mut target = vec![0.0f32; width as usize * height as usize * 4];
+    for pixel in target.as_chunks_mut::<4>().0 {
+        pixel.copy_from_slice(&background);
+    }
+    for quad in vertices.as_chunks::<6>().0 {
+        let top_left = quad[0];
+        let top_right = quad[1];
+        let bottom_right = quad[2];
+        let bottom_left = quad[4];
+        let x0 = top_left.position[0];
+        let y0 = top_left.position[1];
+        let x1 = top_right.position[0];
+        let y1 = bottom_right.position[1];
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let min_x = x0.floor().max(0.0) as i64;
+        let min_y = y0.floor().max(0.0) as i64;
+        let max_x = x1.ceil().min(width as f32) as i64;
+        let max_y = y1.ceil().min(height as f32) as i64;
+        let clip = top_left.clip;
+        for py_index in min_y..max_y {
+            let py = py_index as f32 + 0.5;
+            if py < y0 || py >= y1 {
+                continue;
+            }
+            let ty = (py - y0) / (y1 - y0);
+            for px_index in min_x..max_x {
+                let px = px_index as f32 + 0.5;
+                if px < x0 || px >= x1 {
+                    continue;
+                }
+                // Same clip test as the WGSL fragment shader.
+                if px < clip[0] || py < clip[1] || px >= clip[2] || py >= clip[3] {
+                    continue;
+                }
+                let tx = (px - x0) / (x1 - x0);
+                let u = top_left.uv[0] + (top_right.uv[0] - top_left.uv[0]) * tx;
+                let v = top_left.uv[1] + (bottom_left.uv[1] - top_left.uv[1]) * ty;
+                let texel = sample_atlas_nearest(upload, u, v);
+                let color = [
+                    texel[0] * top_left.color[0],
+                    texel[1] * top_left.color[1],
+                    texel[2] * top_left.color[2],
+                    texel[3] * top_left.color[3],
+                ];
+                if color[3] <= 0.0 {
+                    continue;
+                }
+                let sa = color[3];
+                let inv = 1.0 - sa;
+                let index = (py_index as usize * width as usize + px_index as usize) * 4;
+                if let Some(dst) = target.get_mut(index..index + 4) {
+                    for channel in 0..3 {
+                        dst[channel] = color[channel] * sa + dst[channel] * inv;
+                    }
+                    dst[3] = sa + dst[3] * inv;
+                }
+            }
+        }
+    }
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    for value in target {
+        pixels.push((value.clamp(0.0, 1.0) * 255.0).round() as u8);
+    }
+    Ok(GpuReadback {
+        width,
+        height,
+        pixels,
+    })
+}
+
+fn sample_atlas_nearest(upload: &AtlasUpload, u: f32, v: f32) -> [f32; 4] {
+    let max_x = upload.width.saturating_sub(1);
+    let max_y = upload.height.saturating_sub(1);
+    let x = ((u * upload.width as f32).floor().max(0.0) as u32).min(max_x);
+    let y = ((v * upload.height as f32).floor().max(0.0) as u32).min(max_y);
+    let index = y as usize * upload.bytes_per_row as usize + x as usize * 4;
+    let texel = upload.data.get(index..index + 4).unwrap_or(&[0, 0, 0, 0]);
+    [
+        f32::from(texel[0]) / 255.0,
+        f32::from(texel[1]) / 255.0,
+        f32::from(texel[2]) / 255.0,
+        f32::from(texel[3]) / 255.0,
+    ]
+}
+
+/// Counts pixels whose channel differs by more than `tolerance`.
+///
+/// Returns [`u64::MAX`] when dimensions differ.
+#[must_use]
+pub fn pixel_mismatch_count(left: &GpuReadback, right: &GpuReadback, tolerance: u8) -> u64 {
+    if left.width != right.width || left.height != right.height {
+        return u64::MAX;
+    }
+    let mut mismatches = 0u64;
+    for (a, b) in left
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(right.pixels.as_chunks::<4>().0.iter())
+    {
+        if (0..4).any(|channel| a[channel].abs_diff(b[channel]) > tolerance) {
+            mismatches += 1;
+        }
+    }
+    mismatches
+}
+
 fn floats_as_bytes(values: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(values.len() * 4);
     for value in values {
@@ -596,277 +779,11 @@ fn color_linear(color: Color) -> [f32; 4] {
     ]
 }
 
-type RealGlyphKey = (usize, u16, u32);
-
-#[derive(Clone, Copy)]
-struct RealGlyph {
-    uv: [f32; 4],
-    width: u32,
-    height: u32,
-    left: i32,
-    top: i32,
-    advance: f32,
-}
-
-struct RealGlyphRequest {
-    key: RealGlyphKey,
-    face: Arc<FontFace>,
-    size_px: f32,
-}
-
-struct Atlas {
-    view: wgpu::TextureView,
-    white_uv: [f32; 4],
-    image_uvs: HashMap<ImageId, [f32; 4]>,
-    glyph_uvs: HashMap<char, [f32; 4]>,
-    real_glyphs: HashMap<RealGlyphKey, RealGlyph>,
-}
-
-fn build_atlas(
-    list: &DisplayList,
-    images: &ImageStore,
-    fonts: &FontStore,
-    scale: f32,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-) -> Atlas {
-    // The atlas is rebuilt per frame from every glyph referenced by the
-    // display list and every image in the store. This is simple and bounded
-    // by ATLAS_SIZE; entries that do not fit are omitted, so the affected
-    // glyph or image is not drawn with garbage coordinates.
-    let mut bytes = vec![0u8; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize];
-    // Reserve texel (0,0) as opaque white for solid-color quads.
-    bytes[0..4].copy_from_slice(&[255, 255, 255, 255]);
-    let mut cursor_x = 1u32;
-    let mut cursor_y = 0u32;
-    let mut row_height = 1u32;
-
-    // Inset UVs by half a texel so nearest sampling never picks a neighbor.
-    let uv_for = |x: u32, y: u32, w: u32, h: u32| -> [f32; 4] {
-        let size = ATLAS_SIZE as f32;
-        [
-            (x as f32 + 0.5) / size,
-            (y as f32 + 0.5) / size,
-            (x + w) as f32 - 0.5,
-            (y + h) as f32 - 0.5,
-        ]
-    };
-    let inset = |x: u32, y: u32, w: u32, h: u32| -> [f32; 4] {
-        let raw = uv_for(x, y, w, h);
-        let size = ATLAS_SIZE as f32;
-        [raw[0] / size, raw[1] / size, raw[2] / size, raw[3] / size]
-    };
-    let white_uv = inset(0, 0, 1, 1);
-
-    let mut glyph_uvs = HashMap::new();
-    let mut chars: Vec<char> = Vec::new();
-    let mut requests: Vec<RealGlyphRequest> = Vec::new();
-    for command in &list.commands {
-        if let DrawCommand::TextRun {
-            text,
-            font_size,
-            font_family,
-            font_weight,
-            font_italic,
-            ..
-        } = command
-        {
-            if let Some(face) = fonts.select(font_family, *font_weight, *font_italic) {
-                let face_key = Arc::as_ptr(&face) as usize;
-                let size_px = (*font_size * scale).max(1.0);
-                let size_key = (size_px * 100.0).round() as u32;
-                for ch in text.chars() {
-                    if let Some(glyph) = face.glyph_index(ch) {
-                        let key = (face_key, glyph, size_key);
-                        if !requests.iter().any(|request| request.key == key) {
-                            requests.push(RealGlyphRequest {
-                                key,
-                                face: Arc::clone(&face),
-                                size_px,
-                            });
-                        }
-                    }
-                }
-            } else {
-                for ch in text.chars() {
-                    if ch != ' ' && BuiltInFont::glyph_rows(ch).is_some() && !chars.contains(&ch) {
-                        chars.push(ch);
-                    }
-                }
-            }
-        }
-    }
-    chars.sort_unstable();
-    for ch in chars {
-        let Some(rows) = BuiltInFont::glyph_rows(ch) else {
-            continue;
-        };
-        if cursor_x + 5 > ATLAS_SIZE {
-            cursor_x = 0;
-            cursor_y += row_height;
-            row_height = 0;
-        }
-        if cursor_y + 7 > ATLAS_SIZE {
-            break;
-        }
-        let (x, y) = (cursor_x, cursor_y);
-        cursor_x += 5;
-        row_height = row_height.max(7);
-        // Glyph cells start transparent; only '#' cells are opaque white.
-        for (row_index, row) in rows.iter().enumerate() {
-            for (col_index, cell) in row.bytes().enumerate() {
-                let index =
-                    ((y as usize + row_index) * ATLAS_SIZE as usize + x as usize + col_index) * 4;
-                if cell == b'#'
-                    && let Some(pixel) = bytes.get_mut(index..index + 4)
-                {
-                    pixel.copy_from_slice(&[255, 255, 255, 255]);
-                }
-            }
-        }
-        glyph_uvs.insert(ch, inset(x, y, 5, 7));
-    }
-
-    let mut real_glyphs = HashMap::new();
-    for request in requests {
-        let Some(glyph) = request.face.rasterize_glyph(request.key.1, request.size_px) else {
-            continue;
-        };
-        let width = glyph.width;
-        let height = glyph.height;
-        let uv = if width > 0 && height > 0 {
-            if cursor_x + width > ATLAS_SIZE {
-                cursor_x = 0;
-                cursor_y += row_height.max(1);
-                row_height = 0;
-            }
-            if cursor_y + height > ATLAS_SIZE {
-                continue;
-            }
-            let (x, y) = (cursor_x, cursor_y);
-            cursor_x += width;
-            row_height = row_height.max(height);
-            for row in 0..height {
-                for col in 0..width {
-                    let coverage = glyph
-                        .coverage
-                        .get((row * width + col) as usize)
-                        .copied()
-                        .unwrap_or(0);
-                    if coverage == 0 {
-                        continue;
-                    }
-                    let index = ((y as usize + row as usize) * ATLAS_SIZE as usize
-                        + x as usize
-                        + col as usize)
-                        * 4;
-                    if let Some(pixel) = bytes.get_mut(index..index + 4) {
-                        pixel.copy_from_slice(&[255, 255, 255, coverage]);
-                    }
-                }
-            }
-            inset(x, y, width, height)
-        } else {
-            [0.0, 0.0, 0.0, 0.0]
-        };
-        real_glyphs.insert(
-            request.key,
-            RealGlyph {
-                uv,
-                width,
-                height,
-                left: glyph.left,
-                top: glyph.top,
-                advance: glyph.advance,
-            },
-        );
-    }
-
-    let mut image_uvs = HashMap::new();
-    for id in 0..images.len() {
-        let image_id = ImageId(id);
-        let Some(image) = images.get(image_id) else {
-            continue;
-        };
-        if image.width() > ATLAS_SIZE || image.height() > ATLAS_SIZE {
-            continue;
-        }
-        if cursor_x + image.width() > ATLAS_SIZE {
-            cursor_x = 0;
-            cursor_y += row_height;
-            row_height = 0;
-        }
-        if cursor_y + image.height() > ATLAS_SIZE {
-            continue;
-        }
-        let (x, y) = (cursor_x, cursor_y);
-        cursor_x += image.width();
-        row_height = row_height.max(image.height());
-        for iy in 0..image.height() {
-            for ix in 0..image.width() {
-                if let Some(pixel) = image.pixel(ix, iy) {
-                    let index = ((y as usize + iy as usize) * ATLAS_SIZE as usize
-                        + x as usize
-                        + ix as usize)
-                        * 4;
-                    if let Some(dst) = bytes.get_mut(index..index + 4) {
-                        dst.copy_from_slice(&pixel);
-                    }
-                }
-            }
-        }
-        image_uvs.insert(image_id, inset(x, y, image.width(), image.height()));
-    }
-
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("vanta-atlas"),
-        size: wgpu::Extent3d {
-            width: ATLAS_SIZE,
-            height: ATLAS_SIZE,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
-    });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        &bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(ATLAS_SIZE * 4),
-            rows_per_image: Some(ATLAS_SIZE),
-        },
-        wgpu::Extent3d {
-            width: ATLAS_SIZE,
-            height: ATLAS_SIZE,
-            depth_or_array_layers: 1,
-        },
-    );
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    Atlas {
-        view,
-        white_uv,
-        image_uvs,
-        glyph_uvs,
-        real_glyphs,
-    }
-}
-
 fn build_vertices(
     list: &DisplayList,
     images: &ImageStore,
     fonts: &FontStore,
-    atlas: &Atlas,
+    atlas: &PackedAtlas,
     scale: f32,
     width: u32,
     height: u32,
@@ -1073,7 +990,7 @@ fn push_text(
     fonts: &FontStore,
     clip: [f32; 4],
     scale: f32,
-    atlas: &Atlas,
+    atlas: &PackedAtlas,
 ) {
     if !font_size.is_finite() || font_size <= 0.0 {
         return;
@@ -1081,9 +998,9 @@ fn push_text(
     let rgba = color_linear(color);
     if let Some(face) = fonts.select(font_family, font_weight, font_italic) {
         let face_key = Arc::as_ptr(&face) as usize;
-        let size_px = (font_size * scale).max(1.0);
+        let size_px = font_size * scale;
         let size_key = (size_px * 100.0).round() as u32;
-        let baseline_px = baseline * scale;
+        let baseline_px = (baseline * scale).round() as i32;
         let mut pen = f64::from(rect.x) * f64::from(scale);
         let mut previous: Option<u16> = None;
         for ch in text.chars() {
@@ -1093,8 +1010,8 @@ fn push_text(
                 }
                 if let Some(real) = atlas.real_glyphs.get(&(face_key, glyph, size_key)) {
                     if real.width > 0 && real.height > 0 {
-                        let x0 = (pen + f64::from(real.left)) as f32;
-                        let y0 = baseline_px - real.top as f32;
+                        let x0 = (pen.round() as i32 + real.left) as f32;
+                        let y0 = (baseline_px - real.top) as f32;
                         push_device_quad(
                             vertices,
                             x0,
@@ -1240,5 +1157,143 @@ pub(crate) fn block_on<F: std::future::Future>(future: F) -> F::Output {
             Poll::Ready(value) => return value,
             Poll::Pending => std::thread::yield_now(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atlas::{atlas_row_pitch, atlas_upload_layout, pack_atlas};
+    use crate::display_list::{DisplayList, DrawCommand};
+    use crate::image::{Image, ImageStore};
+    use crate::raster::Canvas;
+    use vanta_layout::Size;
+    use vanta_style::{Color, FontFamily};
+
+    fn sample_frame(images: &mut ImageStore) -> DisplayList {
+        let image = Image::from_rgba8(1, 1, vec![20, 200, 240, 255]).expect("image");
+        let image_id = images.insert(image);
+        DisplayList {
+            viewport: Size::new(220.0, 96.0),
+            background: Color::rgba(12, 14, 18, 1.0),
+            commands: vec![
+                DrawCommand::TextRun {
+                    rect: Rect::new(8.0, 8.0, 200.0, 30.0),
+                    baseline: 34.0,
+                    text: "VANTA GPU self-check 0123456789".to_string(),
+                    font_size: 22.0,
+                    color: Color::rgba(240, 240, 240, 1.0),
+                    font_family: vec![FontFamily::Named("Space Grotesk".to_string())],
+                    font_weight: 700.0,
+                    font_italic: false,
+                },
+                DrawCommand::TextRun {
+                    rect: Rect::new(8.0, 50.0, 200.0, 20.0),
+                    baseline: 64.0,
+                    text: "TLS error for 'example.com'".to_string(),
+                    font_size: 14.0,
+                    color: Color::rgba(255, 120, 80, 1.0),
+                    font_family: vec![FontFamily::Named("JetBrains Mono".to_string())],
+                    font_weight: 500.0,
+                    font_italic: false,
+                },
+                DrawCommand::Image {
+                    rect: Rect::new(190.0, 70.0, 16.0, 16.0),
+                    image: Some(image_id),
+                },
+            ],
+            diagnostics: Vec::new(),
+        }
+    }
+
+    fn cpu_readback(list: &DisplayList, images: &ImageStore, fonts: &FontStore) -> GpuReadback {
+        let mut canvas = Canvas::new(
+            list.viewport.width as u32,
+            list.viewport.height as u32,
+            list.background,
+        )
+        .expect("canvas");
+        canvas.paint_with_fonts(list, images, fonts);
+        GpuReadback {
+            width: canvas.width(),
+            height: canvas.height(),
+            pixels: canvas.pixels().to_vec(),
+        }
+    }
+
+    fn render_with(
+        list: &DisplayList,
+        images: &ImageStore,
+        fonts: &FontStore,
+        packed: &PackedAtlas,
+        upload: &AtlasUpload,
+    ) -> GpuReadback {
+        software_render_with_upload(list, images, fonts, 1.0, 220, 96, packed, upload)
+            .expect("software render")
+    }
+
+    #[test]
+    fn should_detect_wrong_pitch_swapped_channels_and_offset_glyph_rects() {
+        let fonts = FontStore::with_bundled_defaults();
+        let mut images = ImageStore::new();
+        let list = sample_frame(&mut images);
+        let cpu = cpu_readback(&list, &images, &fonts);
+        let packed = pack_atlas(&list, &images, &fonts, 1.0);
+        let upload = atlas_upload_layout(&packed);
+
+        let good = render_with(&list, &images, &fonts, &packed, &upload);
+        assert_eq!(pixel_mismatch_count(&good, &cpu, 2), 0);
+        assert_eq!(upload.bytes_per_row, atlas_row_pitch(2048));
+
+        // Wrong row pitch shifts every atlas row in the software sampler.
+        let wrong_pitch = AtlasUpload {
+            width: upload.width,
+            height: upload.height,
+            bytes_per_row: upload.bytes_per_row - 4,
+            rows_per_image: upload.rows_per_image,
+            data: upload.data.clone(),
+        };
+        let shifted = render_with(&list, &images, &fonts, &packed, &wrong_pitch);
+        assert!(
+            pixel_mismatch_count(&shifted, &cpu, 2) > 100,
+            "wrong upload pitch must produce mismatches"
+        );
+
+        // Swapped channel: move glyph coverage from alpha into red and make
+        // alpha opaque, as an R8/RGBA or swizzle mismatch would.
+        let mut swapped_data = upload.data.clone();
+        for pixel in swapped_data.as_chunks_mut::<4>().0 {
+            if pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255 && pixel[3] < 255 {
+                let coverage = pixel[3];
+                pixel.copy_from_slice(&[coverage, 255, 255, 255]);
+            }
+        }
+        let swapped_upload = AtlasUpload {
+            width: upload.width,
+            height: upload.height,
+            bytes_per_row: upload.bytes_per_row,
+            rows_per_image: upload.rows_per_image,
+            data: swapped_data,
+        };
+        let swapped = render_with(&list, &images, &fonts, &packed, &swapped_upload);
+        assert!(
+            pixel_mismatch_count(&swapped, &cpu, 2) > 100,
+            "swapped glyph channels must produce mismatches"
+        );
+
+        // Offset glyph UV rectangles by one texel.
+        let mut offset_packed = pack_atlas(&list, &images, &fonts, 1.0);
+        let step = 1.0 / offset_packed.size as f32;
+        for glyph in offset_packed.real_glyphs.values_mut() {
+            glyph.uv[0] += step;
+            glyph.uv[2] += step;
+            glyph.uv[1] += step;
+            glyph.uv[3] += step;
+        }
+        let offset = render_with(&list, &images, &fonts, &offset_packed, &upload);
+        assert!(
+            pixel_mismatch_count(&offset, &cpu, 2) > 100,
+            "offset glyph rects must produce mismatches"
+        );
     }
 }

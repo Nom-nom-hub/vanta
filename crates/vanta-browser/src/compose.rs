@@ -186,8 +186,8 @@ fn draw_error_page(
         commands,
         page.detail,
         &error.to_string(),
-        3,
-        19.0,
+        4,
+        16.0,
         TextStyle::sans(TYPE_COPY, WEIGHT_REGULAR, COLOR_INK_MUTED),
     );
     push_text_left(

@@ -101,40 +101,47 @@ impl TlsConfig {
 /// usable certificates.
 pub fn system_trust_store() -> Result<RootCertStore, NetworkError> {
     let loaded = rustls_native_certs::load_native_certs();
-    if !loaded.errors.is_empty() {
-        let details = loaded
-            .errors
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(NetworkError::TrustStore {
-            message: format!("failed to load platform trust store: {details}"),
-        });
-    }
+    let has_load_errors = !loaded.errors.is_empty();
+    let load_error_details = loaded
+        .errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ");
     if loaded.certs.is_empty() {
+        if has_load_errors {
+            return Err(NetworkError::TrustStore {
+                message: format!("failed to load platform trust store: {load_error_details}"),
+            });
+        }
         return Err(NetworkError::TrustStore {
             message: "platform trust store contains no certificates".to_string(),
         });
     }
-    let mut roots = RootCertStore::empty();
-    let mut rejected = 0usize;
-    for cert in loaded.certs {
-        if roots.add(cert).is_err() {
-            rejected += 1;
-        }
-    }
+    // Platform stores (notably Windows) can contain individual certificates or
+    // store entries that rustls cannot parse or use. Skip those entries instead
+    // of failing the whole store; verification still uses only the usable roots
+    // and fails closed when none remain.
+    let roots = collect_usable_roots(loaded.certs);
     if roots.is_empty() {
-        return Err(NetworkError::TrustStore {
-            message: "platform trust store has no usable certificates".to_string(),
-        });
-    }
-    if rejected > 0 {
-        return Err(NetworkError::TrustStore {
-            message: format!("platform trust store contained {rejected} unusable certificates"),
-        });
+        let message = if has_load_errors {
+            "platform trust store has no usable certificates".to_string()
+        } else {
+            format!(
+                "platform trust store has no usable certificates (load errors: {load_error_details})"
+            )
+        };
+        return Err(NetworkError::TrustStore { message });
     }
     Ok(roots)
+}
+
+fn collect_usable_roots(certs: impl IntoIterator<Item = CertificateDer<'static>>) -> RootCertStore {
+    let mut roots = RootCertStore::empty();
+    for cert in certs {
+        let _ = roots.add(cert);
+    }
+    roots
 }
 
 /// Builds a rustls client config from system roots.
@@ -144,4 +151,51 @@ pub fn system_trust_store() -> Result<RootCertStore, NetworkError> {
 pub fn build_client_config() -> Result<ClientConfig, NetworkError> {
     let config = TlsConfig::system()?;
     Ok((*config.config).clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pem_to_der(pem: &[u8]) -> Vec<u8> {
+        let text = std::str::from_utf8(pem).expect("PEM is UTF-8");
+        let body: String = text
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        let mut out = Vec::new();
+        let mut buffer = 0u32;
+        let mut bits = 0u32;
+        for byte in body.bytes() {
+            let value = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                b'=' => continue,
+                _ => continue,
+            };
+            buffer = (buffer << 6) | u32::from(value);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((buffer >> bits) as u8);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn should_skip_malformed_certificates_but_keep_valid_roots() {
+        let valid = pem_to_der(include_bytes!("../../../tests/fixtures/tls/ca_cert.pem"));
+        let roots = collect_usable_roots([
+            CertificateDer::from(vec![0u8, 1, 2, 3]),
+            CertificateDer::from(valid),
+            CertificateDer::from(b"not a certificate".to_vec()),
+        ]);
+        assert!(!roots.is_empty());
+        let empty = collect_usable_roots([CertificateDer::from(vec![0u8, 1, 2, 3])]);
+        assert!(empty.is_empty());
+    }
 }

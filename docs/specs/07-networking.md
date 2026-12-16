@@ -202,9 +202,13 @@ only when `Cache-Control: no-store` is absent and `Vary` does not contain `*`.
 ## 5. TLS
 
 - `TlsConfig::system()` loads the operating-system trust store through
-  `rustls-native-certs`. Any store loading error, an empty trust store, or
-  unusable certificates returns a typed `TrustStore` error; it never silently
-  proceeds without roots.
+  `rustls-native-certs`. **Phase 16:** individual malformed/unusable platform
+  certificates and partial store load errors are skipped while at least one
+  usable root remains; an empty store or a store with no usable roots returns a
+  typed `TrustStore` error. Verification never proceeds without roots, and no
+  certificate check is weakened. This fixes Windows stores that contain
+  legacy/unparsable entries from disabling all HTTPS. Regression test:
+  `vanta-network::tls::tests::should_skip_malformed_certificates_but_keep_valid_roots`.
 - `TlsConfig::from_root_certificates` and
   `Client::with_root_certificates` install explicit DER trust anchors (used by
   tests with a local test CA, or by callers with a custom reviewed trust
