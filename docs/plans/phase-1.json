@@ -1,0 +1,90 @@
+{
+  "tasks": [
+    {
+      "title": "T1 Workspace foundation and shared core types",
+      "acceptanceCriteria": [
+        "Cargo workspace builds with crates vanta-core, vanta-dom, vanta-html and root facade, with zero external dependencies in Cargo.lock.",
+        "ByteSpan and source-location helpers handle empty spans, multi-byte UTF-8 offsets, and invalid spans without panicking.",
+        "Dependency direction is acyclic: vanta-core has no crate dependencies, vanta-dom uses vanta-core, vanta-html uses both."
+      ],
+      "dependencies": [],
+      "verification": "cargo test -p vanta-core && cargo build --workspace"
+    },
+    {
+      "title": "T2 Arena-backed DOM foundation",
+      "acceptanceCriteria": [
+        "Document owns a compact node arena with parent, child, and sibling links and create/append/insert/remove/move/clone operations, including processing-instruction nodes, namespaced attributes, and template contents.",
+        "Invalid operations (cycles, unknown/out-of-range IDs, bad references, overflow) return typed errors and never panic. NodeId carries no owner tag, so in-range IDs from another document are a documented caller-contract limitation.",
+        "Unit and integration tests cover tree mutations, link consistency, detached nodes, node ID size, and a deep 4,000-node chain build/drop without stack overflow."
+      ],
+      "dependencies": [
+        "T1 Workspace foundation and shared core types"
+      ],
+      "verification": "cargo test -p vanta-dom && cargo test --test dom"
+    },
+    {
+      "title": "T3 Input preprocessing and character references",
+      "acceptanceCriteria": [
+        "BOM removal and CRLF/CR to LF normalization are tested, including non-leading BOM preservation.",
+        "Named references use a generated WHATWG table with longest-match, legacy semicolonless names, and the attribute-value lookahead exception.",
+        "Numeric references handle decimal/hex, optional semicolon errors, overflow, surrogates, null, C1 remapping, and noncharacters without panics."
+      ],
+      "dependencies": [
+        "T1 Workspace foundation and shared core types"
+      ],
+      "verification": "cargo test -p vanta-html input && cargo test -p vanta-html char_ref"
+    },
+    {
+      "title": "T4 HTML tokenizer state machine",
+      "acceptanceCriteria": [
+        "Tokenizer covers data, tag/attribute, comment/bogus comment, DOCTYPE, processing instruction, RCDATA, RAWTEXT, script data with escaped/double-escaped states, PLAINTEXT, and gated CDATA states.",
+        "Duplicate attributes are dropped with an error; tokenizer errors carry typed codes and byte spans.",
+        "Tests cover NUL replacement, case folding, attribute quoting, script-data escapes, DOCTYPE identifiers, processing-instruction targets and fallbacks, self-closing tags, and EOF termination without infinite loops."
+      ],
+      "dependencies": [
+        "T2 Arena-backed DOM foundation",
+        "T3 Input preprocessing and character references"
+      ],
+      "verification": "cargo test -p vanta-html char_ref && cargo test --test tokenizer"
+    },
+    {
+      "title": "T5 Tree construction and error recovery",
+      "acceptanceCriteria": [
+        "Tree builder implements WHATWG insertion modes for HTML documents (reviewed 2026-12-16), implied html/head/body creation, text-element tokenizer switching, formatting reconstruction and adoption agency, table modes with foster parenting, current in-body select rules without separate in-select modes, template modes, frameset modes, processing-instruction insertion, and foreign-content cases with attribute namespaces.",
+        "Malformed inputs recover per tests and report typed errors with spans; node-limit and error-cap truncation are visible and never panic.",
+        "Deeply nested input parses without stack overflow and parse_document returns a complete Document plus diagnostics; the external WPT tree-construction probe result and known failures are recorded in KNOWN_GAPS.md."
+      ],
+      "dependencies": [
+        "T2 Arena-backed DOM foundation",
+        "T4 HTML tokenizer state machine"
+      ],
+      "verification": "cargo test --test tree_construction && cargo test --test error_recovery"
+    },
+    {
+      "title": "T6 HTML serializer",
+      "acceptanceCriteria": [
+        "serialize_document and serialize_node implement element, void-element, raw-text, qualified attribute, text, comment, processing-instruction, name-only doctype, and template-contents serialization; unknown NodeIds return an empty string.",
+        "Serialization uses an explicit work stack and handles deep trees without recursive traversal.",
+        "Tests cover escaping, raw-text handling, structural round-trip fixtures, templates, deep nesting (4,000 elements), empty documents, and detached/non-element roots without panics."
+      ],
+      "dependencies": [
+        "T2 Arena-backed DOM foundation",
+        "T5 Tree construction and error recovery"
+      ],
+      "verification": "cargo test --test serializer"
+    },
+    {
+      "title": "T7 Integration tests, benchmark, and phase documentation",
+      "acceptanceCriteria": [
+        "Workspace integration tests use only public APIs to parse, recover, serialize, and round-trip fixtures.",
+        "cargo bench --bench phase1 runs a reproducible dependency-free benchmark and docs/PERFORMANCE.md records measured baseline numbers for the run environment without invented figures.",
+        "cargo test --workspace, cargo fmt --all -- --check (when installed), and cargo build --release --workspace succeed; clippy with -D warnings passes when clippy is installed; README, KNOWN_GAPS, roadmap, and conformance notes state scope and deferred items honestly."
+      ],
+      "dependencies": [
+        "T5 Tree construction and error recovery",
+        "T6 HTML serializer"
+      ],
+      "verification": "cargo test --workspace && cargo build --release --workspace && cargo bench --bench phase1"
+    }
+  ]
+}
