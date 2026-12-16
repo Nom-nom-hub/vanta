@@ -118,6 +118,11 @@ Run from the workspace root with a Rust toolchain installed.
 | Phase 4 benchmark | `cargo bench --bench phase4` |
 | Phase 5 benchmark | `cargo bench --bench phase5` |
 | Phase 6 benchmark | `cargo bench --bench phase6` |
+| Phase 7 benchmark | `cargo bench --bench phase7` |
+| Top-level network tests | `cargo test --test network_phase7` |
+| Top-level loader tests | `cargo test --test loader_phase7` |
+| TLS tests (local CA fixture) | `cargo test -p vanta-network --test tls_phase7` |
+| Fetch one URL example | `cargo run --example fetch_url -- [--page] <url>` |
 | Top-level CSS tests | `cargo test --test css_tokenizer --test css_parser --test css_selectors --test css_style` |
 | Top-level layout tests | `cargo test --test layout_phase4` |
 | Top-level renderer tests | `cargo test --test render_phase5` |
@@ -437,6 +442,49 @@ regression test.
   if `node` is absent it prints a skip message and returns without failing.
   Node is only a test expectation oracle, never a dependency.
 
+### 7.12 Phase 7 networking and loader
+
+- **Local HTTP test server:** `tests/support/mod.rs` provides a loopback
+  HTTP/1.1 keep-alive `TestServer` that records requests, supports route
+  handlers and custom raw replies, and binds an ephemeral port. No test uses
+  the public internet.
+- **`tests/network_phase7.rs` (17 tests):** URL parse/join/unsupported schemes/
+  invalid host/port/credentials; GET status/headers/body/timing; keep-alive
+  reuse proof (server sees one connection for two requests); chunked bodies
+  with extensions and trailers; HEAD/204 body suppression; 303/307/302 method
+  and body rules, redirect limit, loop detection, cross-origin `Authorization`
+  stripping; cookie domain/path/Secure/HttpOnly/SameSite/expiry/deletion;
+  cache fresh hit, `no-store`, conditional 304 revalidation, `no-cache`,
+  `Vary`, disabled cache; gzip, zlib, and raw deflate response decoding and
+  corrupt CRC/length/oversize errors; malformed status/headers/Content-Length/
+  chunk framing; head/header/line/body limits; read timeout; close-delimited
+  HTTP/1.0/Connection: close bodies; charset and invalid UTF-8 errors; header
+  injection rejection; direct decompressor CRC/length/output-cap tests.
+- **`crates/vanta-network/tests/tls_phase7.rs` (7 tests):** spawns a local
+  rustls server using public test-only fixtures in `tests/fixtures/tls/`
+  (test CA, `localhost` cert with DNS+IP SAN, wrong-host cert, expired cert,
+  self-signed cert). Tests assert valid CA succeeds over DNS and IP SAN;
+  untrusted issuer, hostname mismatch, expired certificate, and self-signed
+  certificate each fail with a typed TLS error; a source scan asserts no
+  insecure verification API/option is present. Verification stays enabled for
+  every test via `Client::with_root_certificates`.
+- **`tests/loader_phase7.rs` (7 tests):** document -> stylesheet -> external
+  script -> inline script request order; parsed CSS applied through
+  `compute_styles`; final URL after redirect used for relative resources;
+  page event-loop microtask/timer ordering and console output; script syntax/
+  runtime errors record `PageError::Script` with stack frames while later
+  scripts still execute; unsupported script types skipped with reasons;
+  missing subresource/failed HTTP status errors and subresource limit;
+  HTML diagnostics preserved; malformed charset/UTF-8 returns typed errors.
+- **Fixtures:** `tests/fixtures/network/` (gzip/zlib/raw/fixed/stored/zeros
+  binaries and expected text) and `tests/fixtures/tls/` (test certificates and
+  keys with README; public fixtures only, never production trust).
+- **Example (manual):** `cargo run --example fetch_url -- <url>` prints
+  status, final URL, bytes, redirects, cache status, and total/DNS/connect/
+  TLS/read/write timings; `--page` prints loader status, document bytes,
+  timing, title, stylesheet/script counts, diagnostics, page errors, and
+  console lines. The example has no verification-disabling flag.
+
 ## 8. Fuzzing and property testing (planned)
 
 - **Fuzzing:** `cargo-fuzz` targets for `parse_document`, `Tokenizer`, and
@@ -481,42 +529,59 @@ regression test.
 - Weaken an assertion, delete a test, or widen a tolerance to hide a regression.
 - Claim standards compliance from a small fixture set.
 
-## 12. Current Phase 6 results
+## 12. Current Phase 7 results
 
-Last run: 2026-12-16, Rust 1.100.1, Node v24.22.1 present for the differential
-check.
+Last run: 2026-12-16, Rust 1.100.1 (cargo 1.100.1), Node v24.22.1 present for
+the differential check.
 
-- `cargo test --workspace`: **193 tests passed, 0 failed, 0 ignored**.
+- `cargo test --workspace`: **225 tests passed, 0 failed, 0 ignored**.
   Breakdown: `vanta-core` 6 unit tests, `vanta-dom` 2 unit tests,
-  `vanta-html` 32 unit tests, `vanta-renderer` 11 unit tests,
-  `tests/dom.rs` 9, `tests/dom_interfaces.rs` 10, `tests/events.rs` 7,
+  `vanta-html` 32 unit tests, `vanta-network` 1 unit test,
+  `vanta-renderer` 11 unit tests, `tests/dom.rs` 9,
+  `tests/dom_interfaces.rs` 10, `tests/events.rs` 7,
   `tests/error_recovery.rs` 8, `tests/fixtures.rs` 2, `tests/fragments.rs` 8,
   `tests/serializer.rs` 9, `tests/tokenizer.rs` 9,
   `tests/tree_construction.rs` 16, `tests/css_tokenizer.rs` 8,
   `tests/css_parser.rs` 6, `tests/css_selectors.rs` 7,
-  `tests/css_style.rs` 13, `tests/layout_phase4.rs` 9, and
-  `tests/render_phase5.rs` 8. The headless GPU test reports `ok` by skipping
-  with a printed message because this VM has no wgpu adapter; it did not
-  execute a GPU render (ADR-0027).
-- `cargo fmt --all -- --check` and
-  `cargo clippy --workspace --all-targets -- -D warnings` pass (rustfmt 1.11.0,
-  clippy 0.1.100).
+  `tests/css_style.rs` 13, `tests/layout_phase4.rs` 9,
+  `tests/render_phase5.rs` 8, `tests/js_phase6.rs` 12,
+  `tests/js_node_diff.rs` 1, `tests/network_phase7.rs` 17,
+  `tests/loader_phase7.rs` 7, and
+  `crates/vanta-network/tests/tls_phase7.rs` 7. The headless GPU test reports
+  `ok` by skipping with a printed message because this VM has no wgpu adapter;
+  it did not execute a GPU render (ADR-0027).
+- `cargo fmt --all -- --check`: pass (rustfmt 1.11.0).
+- `cargo clippy --workspace --all-targets -- -D warnings`: pass
+  (clippy 0.1.100).
+- Focused Phase 7 runs during development:
+  `cargo test -p vanta --test network_phase7 -- --test-threads=1` 17 passed;
+  `cargo test -p vanta --test loader_phase7 -- --test-threads=1` 7 passed;
+  `cargo test -p vanta-network --test tls_phase7 -- --test-threads=1`
+  7 passed.
+- Phase 7 benchmarks: `cargo bench --bench phase7`: request build median
+  54.3 ns/request; Content-Length response parse 1.93 µs; chunked parse
+  1.47 µs; gzip decode 9.49 µs (76 → 2564 bytes, 270.1 MB/s); deflate decode
+  10.69 µs (64 → 2564 bytes, 239.8 MB/s); loopback keep-alive HTTP GET
+  22.32 µs/request. Details in `docs/PERFORMANCE.md`.
+- Manual example checks (not automated tests): local `fetch_url` returned
+  status 200, 247 bytes, 3.951 ms; local `--page` loaded 1 stylesheet and 2
+  scripts with console `app` and `inline updated`, 0 page errors;
+  `fetch_url https://example.com/` over the real network with the system trust
+  store returned status 200, 577 bytes, 27.494 ms total (TLS 12.752 ms).
 - External WPT tree-construction probe (`tools/tree_construction_probe.py
   /tmp/tree-construction`): 1973 total, 1963 passed, 10 failed, 0 fragment
-  tests skipped. Full-document cases: 1757/1767 passed. Fragment cases:
-  206/206 passed. Failures: six scripted tests need JavaScript execution and
-  four `webkit02.dat` tests expect `<selectedcontent>` behavior not present in
-  the reviewed live specification.
-- External CSS parsing probe (`tools/css_parsing_probe.py /tmp/css-parsing-tests`):
-  277 total, 277 passed, 0 failed across 9 files; 14 files skipped with
-  printed reasons (byte-encoding stylesheets and CSS Color 3/4/5 fixtures).
-- Phase 6 JS differential check: `tests/js_node_diff.rs` compared the
-  engine output with Node v24.22.1 for `tests/fixtures/phase6_differential.js`
-  and matched byte-for-byte.
-- Benchmark numbers for Phases 2, 3, 4 layout, Phase 5 renderer
-  (`benches/phase5.rs`), and Phase 6 JavaScript (`benches/phase6.rs`: parse
-  53.5 µs/parse / 16.3 MB/s, run 213.8 µs, event-loop tick 0.8 µs) are
-  recorded in `docs/PERFORMANCE.md`. Phase 5 benchmarks ran on the CPU
-  reference rasterizer only; no GPU/window benchmark was possible on this VM.
-- The winit window path (`window::run_window`, `examples/render_window`) was
-  compiled and clippy-checked, not run (no display server).
+  tests skipped (full documents 1757/1767; fragments 206/206). Failures:
+  six scripted tests need JavaScript execution in the parser and four
+  `webkit02.dat` tests expect `<selectedcontent>` behavior not present in the
+  reviewed live specification. These probes were not rerun during Phase 7;
+  Phase 7 did not change the HTML/CSS parsers.
+- External CSS parsing probe (`tools/css_parsing_probe.py
+  /tmp/css-parsing-tests`): 277 total, 277 passed, 0 failed across 9 files;
+  14 files skipped with printed reasons. Not rerun during Phase 7.
+- Phase 6 JS differential check: `tests/js_node_diff.rs` matched Node
+  v24.22.1 output byte-for-byte for `tests/fixtures/phase6_differential.js`.
+- Not verified: TLS interop against public sites is not in the automated
+  suite (only the manual example check above); HTTP parser/inflater fuzzing,
+  `cargo deny`/`cargo audit`, memory-per-connection, startup, and binary-size
+  measurements are absent. The winit window path was compiled and
+  clippy-checked, not run (no display server).

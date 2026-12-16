@@ -266,7 +266,7 @@ not leak secrets.
 This policy applies to every subsystem specification:
 [HTML](01-html.md), [DOM](02-dom.md), [CSS/style](03-css-style.md),
 [layout](04-layout.md), [renderer](05-renderer.md),
-[JavaScript](06-javascript.md), [network](07-network.md),
+[JavaScript](06-javascript.md), [networking](07-networking.md),
 [storage](08-storage.md), and [browser shell](09-browser.md).
 
 ## 9. Test strategy

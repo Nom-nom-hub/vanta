@@ -10,5 +10,7 @@ pub use vanta_dom as dom;
 pub use vanta_html as html;
 pub use vanta_js as js;
 pub use vanta_layout as layout;
+pub use vanta_loader as loader;
+pub use vanta_network as network;
 pub use vanta_renderer as renderer;
 pub use vanta_style as style;

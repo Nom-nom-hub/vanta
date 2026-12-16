@@ -274,6 +274,8 @@ cargo bench --bench phase1
 cargo bench --bench phase3
 cargo bench --bench phase4
 cargo bench --bench phase5
+cargo bench --bench phase6
+cargo bench --bench phase7
 ```
 
 The benchmark prints the CPU model, Rust version, logical CPU count, method,
@@ -316,3 +318,48 @@ measurement policy.
   object allocation, GC (none), startup, memory per object, or comparison
   against other engines. Numbers are a baseline on a shared 2-CPU VM, not a
   cross-machine guarantee.
+
+
+## Phase 7 networking measured run
+
+- **Git revision:** Phase 7 worktree on local `main` after the pushed Phase 6
+  commit `3ad1a01`; numbers from the Phase 7 benchmark run before the Phase 7
+  commit.
+- **Date:** 2026-12-16
+- **Compiler:** `rustc 1.100.1 (20ddd0171 2026-11-25)` (cargo 1.100.1)
+- **Build profile:** `cargo bench` (`bench` profile, optimized, derived from
+  release); workspace bench build completed in 2m04s (debug dependencies
+  cached; includes the facade/renderer compile). Harness-only build time is
+  not isolated.
+- **Machine:** AMD Ryzen 7 3800X 8-Core Processor, 2 logical CPUs exposed to
+  the VM; x86_64; Linux (shared cloud VM).
+- **Command:** `cargo bench --bench phase7`
+- **Method:** single-threaded `std::time::Instant` harness in
+  `benches/phase7.rs` using only public APIs and `std::hint::black_box`.
+  Each measurement runs warm-up iterations, then 31 samples/batches and prints
+  the median. Request build: `encode_request` with GET, headers and a fixed
+  URL. Response parse: `read_response_head` + `read_response_body` over an
+  in-memory reader for a Content-Length response and a chunked response.
+  Decode: `gunzip` / `zlib_decompress` on a 2564-byte synthetic repetitive
+  text payload (76-byte gzip stream, 64-byte zlib stream). Loopback GET: a
+  local HTTP/1.1 keep-alive server and one reused connection, sequential
+  requests, measured end-to-end through `Client::get` (excluding server
+  startup and the first connection).
+- **Workloads and results (this run):**
+  - Request build: **median 54.3 ns/request**.
+  - Response parse (Content-Length): **median 1.93 µs/response**.
+  - Response parse (chunked): **median 1.47 µs/response**.
+  - gzip decode: **median 9.49 µs/decode** for 76 → 2564 bytes
+    (**270.1 MB/s** output).
+  - deflate (zlib) decode: **median 10.69 µs/decode** for 64 → 2564 bytes
+    (**239.8 MB/s** output).
+  - Loopback HTTP GET (keep-alive, reused connection):
+    **median 22.32 µs/request**.
+- **Noise and scope:** one run is reported; run-to-run variance was not
+  quantified for this phase. The loopback benchmark includes the local test
+  server thread and OS socket round-trip on a shared 2-CPU VM, not a kernel
+  bypass; its absolute number is a local baseline, not a network guarantee.
+  Not benchmarked: TLS handshake/session cost, DNS latency, gzip decompression
+  of large/random payloads, cache lookup/eviction, cookie matching at scale,
+  page-loader end-to-end time, per-connection memory, startup cost, or binary
+  size.

@@ -22,7 +22,7 @@ VANTA is an independent browser engine written from scratch in Rust. It does not
 | 4 | Layout | Complete for the documented scope | `vanta-layout`: box model/box tree, block flow and margin collapsing, inline formatting/line breaking/white-space with pluggable `FontMetrics`, relative/absolute/fixed positioning and basic z-order, flexbox for the supported flex property set, overflow/scrolling/clipping, diagnostics, tests, snapshot, and benchmarks. Grid layout and sticky positioning are explicit known gaps. |
 | 5 | Rendering | Complete for the documented scope; GPU/window runtime unverified on the build VM | `vanta-renderer`: display list from layout, CPU reference rasterizer, first-party 5×7 ASCII bitmap text, first-party PNG/DEFLATE decoder, axis-aligned clipping, source-over alpha, basic z-order paint, dirty-region repaint, wgpu headless + winit window paths (compile/lint verified; no adapter/display existed to execute them), tests, fixtures, benchmarks, ADRs. Gaps in `docs/KNOWN_GAPS.md`. |
 | 6 | JavaScript | Complete for the documented subset | `vanta-js`: custom tokenizer, spanned parser/AST with early errors, tree-walking interpreter, objects/prototypes/closures, exceptions with stack traces, selected built-ins, DOM bindings over Phase 2 DOM, deterministic microtask/timer event loop. Explicit gaps (classes, generators, async/await, templates, regex, destructuring, `for...in`, BigInt, GC, test262, page-load wiring) are in `docs/KNOWN_GAPS.md`. |
-| 7 | Networking | Planned | URL, DNS, HTTP/1.1, HTTP/2, TLS verification, HTTP/3 feasibility, caching, cookies, same-origin. |
+| 7 | Networking | Complete for the documented scope | `vanta-network`: first-party URL subset, HTTP/1.1 client, redirects, in-memory cookies/cache, gzip/deflate, keep-alive, limits/timeouts, typed errors; rustls TLS 1.2/1.3 with mandatory verification and OS/explicit trust roots; `vanta-loader` for document/stylesheet/script loading and page-load script execution. HTTP/2/3, streaming, same-origin/CORS/CSP, persistence, and conformance/fuzzing are explicit gaps in `docs/KNOWN_GAPS.md`. |
 | 8 | Browser | Planned | Address bar, navigation, tabs, history, bookmarks, downloads, private profiles, settings, diagnostics. |
 | 9 | Security and compatibility | Planned | Origin isolation, process/task isolation, CSP, secure cookies, permissions, sandboxing, conformance and malicious-content testing. Security work also runs continuously from Phase 1. |
 
@@ -281,7 +281,8 @@ model), ADR-0029 (parser/interpreter), ADR-0030 (DOM bindings/event loop).
 Delivered in `crates/vanta-js` with spec `docs/specs/06-javascript.md`,
 12 integration tests plus a Node differential check, and `benches/phase6.rs`.
 Not delivered: GC (Rc cycles leak until runtime drop), test262 runner,
-page-load/HTML script execution wiring, classes/generators/async/await,
+parser-integrated HTML script scheduling (Phase 7 adds `PageLoader` wiring
+after parsing), classes/generators/async/await,
 templates, regex literals, destructuring/spread/rest, `for...in`, BigInt,
 Date/RegExp/Map/Set, unhandled-rejection reporting, and Web IDL/live
 collections; see `docs/KNOWN_GAPS.md`.
@@ -311,29 +312,42 @@ collections; see `docs/KNOWN_GAPS.md`.
 
 ## Phase 7 — Networking
 
-**Status:** Planned.
+**Status:** Complete for the documented scope (2026-12-16). ADR-0031 (rustls
+with ring + native trust store), ADR-0032 (first-party HTTP/1.1/codecs and
+separate loader crate). Spec: [specs/07-networking.md](specs/07-networking.md).
+Delivered in `crates/vanta-network` and `crates/vanta-loader`, with 31 new
+integration/TLS tests plus one cache unit test and `benches/phase7.rs`.
 
 **Goal:** Fetch web resources securely and correctly over HTTP/TLS.
 
 **Prerequisites:** Phase 0 for URL/HTTP design. URL/DNS/HTTP/TLS core can start in parallel with Phases 2–5. Engine resource loading integrates after DOM, renderer, and JS exist.
 
-**Deliverables**
+**Delivered**
 
-- `vanta-network`: URL parsing (custom or evaluated `url` crate), DNS resolution, connection management, HTTP/1.1, HTTP/2, redirects, response body limits, content-type and charset handling, caching, cookies, and same-origin foundations.
-- TLS through rustls with certificate verification always enabled. System trust store or pinned reviewed root set as decided by ADR. Never disable verification; tests may use a test-only trusted root injected explicitly, never a production bypass.
-- Cookie jar with secure, HttpOnly, SameSite, domain/path rules; HSTS and mixed-content rules scoped to security phase.
-- Tests: parser tests for URL/HTTP, local test servers, TLS verification positive/negative tests (untrusted, expired, hostname mismatch), redirect and cache tests, request limits and timeouts.
-- Benchmarks: request latency overhead, memory per connection, startup without network activity.
+- `vanta-network` first-party URL subset (http/https, IPv4/IPv6 host, ports, dot-segment removal, relative join, origin) and HTTP/1.1 client over `std::net`: request encoding/validation, Content-Length/chunked/close-delimited bodies, trailer consumption, HEAD/204/304 handling, keep-alive connection pool, redirects (301/302/303/307/308, loop detection, cross-origin Authorization stripping), cookie jar (domain/path/Secure/HttpOnly/SameSite/expiry with bounds), HTTP cache (200/203/300/301/404/410 + explicit freshness, max-age/Expires/Age, no-store/no-cache/must-revalidate, ETag/Last-Modified 304 revalidation, Vary, bounds), bounded first-party gzip/zlib/raw DEFLATE decoding with CRC-32/Adler-32 verification, typed `NetworkError`/`ErrorClass`, header/body/count limits, and connect/read/request timeouts with idempotent retry on stale reused connections.
+- TLS through `rustls = "=0.23.49"` (features `std`, `tls12`, `ring`) and `rustls-native-certs = "=0.8.5"` system roots with optional explicit trust anchors. Certificate, date, chain, and hostname/IP verification are always enabled; no insecure API, flag, custom verifier, or plaintext fallback exists. ALPN advertises only `http/1.1`.
+- `vanta-loader`: `PageLoader` fetches a document, checks UTF-8 charset subset, parses with `vanta-html`, fetches/parses linked stylesheets with `vanta-style`, fetches and executes inline/external scripts in document order through `vanta-js::Runtime::run_script`, runs the event loop, and returns typed page errors, script records, console output, stylesheets, diagnostics, and timing.
+- Tests: `tests/network_phase7.rs` (17), `tests/loader_phase7.rs` (7), `crates/vanta-network/tests/tls_phase7.rs` (7, local rustls server + test CA fixture: valid DNS/IP SAN, untrusted issuer, hostname mismatch, expired certificate, self-signed, insecure-API source guard), and one cache unit test. No test uses the public internet.
+- Example `examples/fetch_url.rs` (status/bytes/timing, or `--page` for loader output); benchmarks `benches/phase7.rs` with measured numbers in [PERFORMANCE.md](PERFORMANCE.md): request build 54.3 ns, Content-Length parse 1.93 µs, chunked parse 1.47 µs, gzip decode 9.49 µs (270.1 MB/s), deflate decode 10.69 µs (239.8 MB/s), loopback keep-alive GET 22.32 µs/request.
 
-**Exit criteria:** HTTPS fetch verifies certificates by default and fails closed. Malformed responses and slowloris-style inputs are bounded. No plaintext fallback for TLS. Cookie and same-origin tests pass. Exact dependency decisions (HTTP/TLS/URL crates) are recorded in ADRs before adoption.
+**Not delivered / explicit gaps**
 
-**Standards:** WHATWG URL, WHATWG Encoding, WHATWG Fetch where applicable, RFC 9110 (HTTP semantics), RFC 9111 (caching), RFC 9112 (HTTP/1.1), RFC 9113 (HTTP/2), RFC 9114 (HTTP/3 when feasible), RFC 8446 (TLS 1.3), RFC 5280/X.509, RFC 6265bis (cookies), DNS RFCs.
+- No HTTP/2 or HTTP/3, no streaming request/response API, cancellation, proxy, HTTP authentication, Brotli/Zstandard, or DNS timeout/cache.
+- No WHATWG URL/IDNA conformance, no WHATWG Encoding sniffing (UTF-8/us-ascii only), no public suffix list, no SameSite cross-site enforcement, no persistent cookies/cache, and no cache invalidation on unsafe methods.
+- No TLS revocation/CT/ECH/post-quantum/client certificates; `ring` provider deprecation recorded.
+- Loader is sequential/synchronous: no parser-blocking scripts, defer/async, modules, `document.write`, `@import`, images/fonts/iframes, Fetch/XHR, CORS/CSP/same-origin/mixed-content enforcement, or rendering integration.
+- No Fetch/WPT conformance suite or fuzzing of HTTP/inflate; no memory-per-connection/startup measurements; `cargo deny`/`cargo audit` still open. See [KNOWN_GAPS.md](KNOWN_GAPS.md) section 12.
+
+**Exit criteria met (documented scope):** HTTPS fetch verifies certificates by default and fails closed in local positive/negative tests; malformed and oversized responses, chunk counts, redirects, decompression output, and slow/socket timeouts are bounded and return typed errors; no plaintext fallback exists for TLS. Same-origin/CSP policy and cookie cross-site enforcement are explicitly deferred to Phase 9, so no conformance claim is made for them.
+
+**Standards:** Implemented subset only: RFC 9110/9111/9112 concepts, RFC 9112 HTTP/1.1 framing, RFC 1952/1950/1951 gzip/zlib/DEFLATE, RFC 6265bis cookie syntax/subset, RFC 8446/5280 via rustls and rustls-webpki. WHATWG URL/Fetch/Encoding, HTTP/2 (RFC 9113), HTTP/3 (RFC 9114), HSTS, CORS/CSP, and mixed-content rules are not implemented or claimed.
 
 **Risks and mitigations**
 
-- TLS and certificate validation mistakes: use a reviewed TLS library, never add an insecure switch, test failure paths, isolate certificate code.
-- SSRF and internal-network access: browser networking must enforce URL scheme allow-lists and later private-network rules; never expose raw fetch to untrusted pages without origin policy.
-- Dependency risk: evaluate each HTTP/TLS/URL crate with [DEPENDENCIES.md](DEPENDENCIES.md); track CVEs and update promptly.
+- TLS and validation mistakes: reviewed rustls verifier only; no insecure switch; positive/negative local tests; source guard test; trust-store errors fail closed.
+- SSRF/internal-network access: only http/https schemes accepted; no raw fetch API is exposed to pages yet (no JS network API); browser-level private-network policy remains Phase 9.
+- Dependency/CVE risk: exact-pinned rustls/native-certs with recorded licences and tree; RustSec/cargo-deny audit and HTTP/inflate fuzzing remain open CI/Phase 9 work.
+- API/script integration limits: synchronous loader keeps phase scope small and testable; streaming, defer/async, parallel fetch, and browser event-loop integration are future work.
 
 ## Phase 8 — Browser
 

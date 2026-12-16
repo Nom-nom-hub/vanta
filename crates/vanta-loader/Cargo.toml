@@ -1,0 +1,16 @@
+[package]
+name = "vanta-loader"
+description = "VANTA page resource loader wiring network bytes into HTML, CSS, and JS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+vanta-dom = { path = "../vanta-dom" }
+vanta-html = { path = "../vanta-html" }
+vanta-js = { path = "../vanta-js" }
+vanta-network = { path = "../vanta-network" }
+vanta-style = { path = "../vanta-style" }

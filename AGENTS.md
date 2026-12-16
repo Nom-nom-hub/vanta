@@ -65,7 +65,7 @@ not merge.
 
 ## 3. Workspace map
 
-Active crates (Phases 1–5):
+Active crates (Phases 1–7):
 
 | Path | Responsibility |
 | --- | --- |
@@ -78,23 +78,25 @@ Active crates (Phases 1–5):
 | `crates/vanta-style/` | `@media` subset, stylesheet/inline parsing, cascade, inheritance, CSS-wide keywords, computed values for 53 supported longhands including Phase 4 layout properties |
 | `crates/vanta-layout/` | Box tree and box model, block flow/margin collapsing, inline formatting/line breaking/white-space, `FontMetrics`/`SimpleFontMetrics`, relative/absolute/fixed positioning, flexbox, overflow/scroll/clip metrics and offsets, basic paint order, layout diagnostics, snapshot |
 | `crates/vanta-js/` | First-party JavaScript subset engine (tokenizer, parser/AST, early errors, tree-walking interpreter, built-ins, Phase 2 DOM bindings, deterministic event loop); no third-party dependencies, `#![forbid(unsafe_code)]`; gaps in `docs/specs/06-javascript.md` and `docs/KNOWN_GAPS.md` |
-| `crates/vanta-renderer/` | Display list from layout paint order, CPU reference rasterizer, dirty regions, built-in 5×7 ASCII bitmap font, in-house PNG/DEFLATE decoder with limits, wgpu headless + winit window paths (`#![forbid(unsafe_code)]`; the only crate with third-party deps `wgpu =31.0.1`, `winit =0.30.13`) |
-| `tests/` | Top-level integration tests and fixtures that use the public facade/APIs (`render_phase5.rs` and `tests/fixtures/png_*.png` for the renderer) |
-| `benches/` | Reproducible benchmark harnesses (`phase1`, `phase3`, `phase4`, and `phase5` benchmarks) |
-| `examples/` | `parse_html`, `dump_tree`, `dump_css`, and `render_window` runnable diagnostics/probe tools |
+| `crates/vanta-renderer/` | Display list from layout paint order, CPU reference rasterizer, dirty regions, built-in 5×7 ASCII bitmap font, in-house PNG/DEFLATE decoder with limits, wgpu headless + winit window paths (`#![forbid(unsafe_code)]`; GPU/window third-party deps `wgpu =31.0.1`, `winit =0.30.13` confined here) |
+| `crates/vanta-network/` | First-party URL subset, HTTP/1.1 client, keep-alive pool, redirects, in-memory cookies/cache, bounded gzip/zlib/DEFLATE decoder, mandatory rustls TLS verification with OS/explicit trust roots (`#![forbid(unsafe_code)]`; third-party deps `rustls =0.23.49`, `rustls-native-certs =0.8.5` confined here) |
+| `crates/vanta-loader/` | Page loader and script execution wiring: document fetch/parse, linked stylesheets, inline/external scripts in document order through `vanta-js::Runtime::run_script`, event loop drain, typed page errors (`#![forbid(unsafe_code)]`; no third-party deps) |
+| `tests/` | Top-level integration tests and fixtures that use the public facade/APIs (`render_phase5.rs`, PNG fixtures; `network_phase7.rs`/`loader_phase7.rs` with local HTTP server support in `tests/support/mod.rs`; TLS fixtures under `tests/fixtures/tls/`, network fixtures under `tests/fixtures/network/`) |
+| `benches/` | Reproducible benchmark harnesses (`phase1`, `phase3`, `phase4`, `phase5`, `phase6`, and `phase7` benchmarks) |
+| `examples/` | `parse_html`, `dump_tree`, `dump_css`, `render_window`, `run_js`, and `fetch_url` runnable diagnostics/probe tools |
 | `tools/` | Development-only scripts (`generate_entities.py`, external WPT `tree_construction_probe.py`, external `css-parsing-tests` `css_parsing_probe.py`) |
 | `docs/` | Architecture, ADRs, subsystem specs, security, testing, performance, roadmap |
 | `docs/ADR/` | Architecture decision records |
 | `docs/specs/` | Detailed subsystem specifications |
 
-Phase 6 added `crates/vanta-js`. Planned crates from the long-term
-architecture (`vanta-network`, `vanta-storage`, `vanta-browser`, `vanta-app`,
-`vanta-testing`) are documented in `docs/ARCHITECTURE.md` and
-`docs/ROADMAP.md`. Do **not** create empty crates or placeholder modules for
-them. Create a crate only when it contains real, tested code and its
-interfaces are specified.
+Phase 6 added `crates/vanta-js`; Phase 7 added `crates/vanta-network` and
+`crates/vanta-loader`. Planned crates from the long-term architecture
+(`vanta-storage`, `vanta-browser`, `vanta-app`, `vanta-testing`) are
+documented in `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`. Do **not** create
+empty crates or placeholder modules for them. Create a crate only when it
+contains real, tested code and its interfaces are specified.
 
-Current scope reminder: Phases 1–6 are the HTML subsystem, the Rust-level DOM
+Current scope reminder: Phases 1–7 are the HTML subsystem, the Rust-level DOM
 layer (interfaces, mutations, traversal, events foundation, fragment
 parsing/`innerHTML`/`outerHTML`), the CSS/style subsystem (CSS Syntax
 tokenizer/parser, selector subset and matching, `@media` subset, cascade,
@@ -103,10 +105,13 @@ including layout properties), the layout subsystem (`vanta-layout`: box
 model, block/inline/flex formatting, positioning, overflow/scroll, snapshot),
 the renderer subsystem (`vanta-renderer`: display list, CPU reference
 rasterizer, 5×7 ASCII bitmap text, PNG subset decoder, dirty repaint, wgpu
-headless + winit window paths), and the JavaScript subsystem (`vanta-js`:
+headless + winit window paths), the JavaScript subsystem (`vanta-js`:
 first-party ES-subset tokenizer/parser/AST/early errors/interpreter,
 built-ins, Phase 2 DOM bindings, deterministic microtask/timer event loop),
-implemented for the documented scope with
+and the networking/loading subsystem (`vanta-network`: first-party URL subset,
+HTTP/1.1, cookies, cache, gzip/deflate, limits/timeouts, mandatory rustls TLS
+verification; `vanta-loader`: document -> stylesheets -> scripts in dependency
+order with `vanta-js` execution), implemented for the documented scope with
 known gaps listed in `docs/KNOWN_GAPS.md`. Grid layout and sticky positioning
 are explicit known gaps. Non-ASCII glyphs are not drawn (counted as missing);
 image formats beyond the PNG subset, real font shaping, and full CSS
@@ -114,8 +119,15 @@ compositing are not present. The wgpu and winit paths were compiled/linted
 but not executed on the GPU-less, display-less build VM. `vanta-js` provides
 the documented Phase 6 subset only (see its spec and KNOWN_GAPS: no classes,
 generators, async/await, templates, regex literals, destructuring, GC,
-test262 runner, Web IDL layer, or live collections). Networking, storage, and
-browser UI are planned work, not present functionality.
+test262 runner, Web IDL layer, or live collections). Networking is limited to
+the documented Phase 7 subset (no HTTP/2/3, no WHATWG URL/Fetch/Encoding
+conformance, no persistent cookies/cache, no CORS/CSP/same-origin enforcement,
+and sequential loader with no parser-integrated/defer/async/module scripts or
+image/font/iframe fetching); storage, browser UI, CSP, permissions, sandboxing,
+and site isolation are planned work, not present functionality. Only
+`vanta-renderer` (`wgpu`/`winit`) and `vanta-network` (`rustls`/
+`rustls-native-certs`) have third-party dependencies (`Cargo.lock`: 264
+entries = 11 workspace + 253 registry).
 
 ## 4. Ownership and coordination
 
@@ -136,8 +148,13 @@ Multiple agents may work at the same time. To prevent conflicts:
 - **Respect layer directions.** Dependency edges follow the architecture:
   `vanta-html -> vanta-dom -> vanta-core`, `vanta-css -> vanta-dom` and
   `vanta-css -> vanta-core`, `vanta-style -> vanta-css`, `vanta-layout ->
-  vanta-style, vanta-dom`, `vanta-core`, `vanta-dom`, and facade -> public
-  crates. Never add an upward dependency or a cycle.
+  vanta-style, vanta-dom`, `vanta-core`, `vanta-dom`, `vanta-network` ->
+  external TLS crates only, `vanta-loader` -> `vanta-network`, `vanta-html`,
+  `vanta-dom`, `vanta-style`, `vanta-js`, and facade -> public crates. Never
+  add an upward dependency or a cycle. `vanta-network` must not depend on
+  HTML/CSS/DOM/JS; only `vanta-loader` composes fetched bytes with engine
+  subsystems. TLS verification must stay enabled in every code path, test, and
+  example; never add an insecure option.
 - **Shared files** (`Cargo.toml`, `Cargo.lock`, this file, ADR indexes) need
   extra care: keep edits small and mention them in the report.
 - **Hand-off report.** Every agent reports: files changed, behavior changed,

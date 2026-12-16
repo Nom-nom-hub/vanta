@@ -3,9 +3,11 @@
 VANTA is an independent, lightweight web browser and rendering engine written
 from scratch in Rust. It uses no Chromium, CEF, WebKit, Blink, Gecko, Servo,
 Electron, Tauri, or other existing engine. The HTML parser, DOM, CSS, layout,
-renderer, and JavaScript runtime are custom subsystems; general-purpose
-libraries such as `wgpu`, `winit`, SQLite, and Rust HTTP/TLS crates are allowed
-only at the edges; Phase 5 uses `wgpu` and `winit` inside `vanta-renderer`.
+renderer, JavaScript runtime, URL, HTTP/1.1, cookies, cache, and compression
+code are custom subsystems. General-purpose libraries such as `wgpu`, `winit`,
+SQLite, and Rust HTTP/TLS crates are allowed only at the edges; Phase 5 uses
+`wgpu` and `winit` inside `vanta-renderer`, and Phase 7 uses `rustls` and
+`rustls-native-certs` inside `vanta-network` for TLS only.
 
 **Repository:** <https://github.com/Nom-nom-hub/vanta> · **Licence:** MIT
 
@@ -54,20 +56,42 @@ only at the edges; Phase 5 uses `wgpu` and `winit` inside `vanta-renderer`.
   promises, microtasks, and timers. Classes, generators, async/await,
   templates, regex literals, destructuring, `for...in`, BigInt, Date/RegExp/
   Map/Set, and many other ECMAScript features are explicit known gaps; there
-  is no test262 pass claim and no page-load script wiring yet. See
+  there is no test262 pass claim. Page-load script execution wiring now exists
+  in `vanta-loader` (Phase 7); parser-integrated synchronous scripts and defer/
+  async/module semantics do not. See
   [docs/specs/06-javascript.md](docs/specs/06-javascript.md) and
   [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
-- **Phases 7–9 — networking, storage/browser, security/compatibility:**
-  planned and not started. No empty placeholder crates exist.
+- **Phase 7 — networking and resource loading:** implemented for the documented
+  scope in the new `vanta-network` and `vanta-loader` crates. First-party URL
+  subset, HTTP/1.1 request/response framing (Content-Length, chunked, close
+  delimited), redirects, in-memory cookie jar, in-memory HTTP cache with
+  freshness and ETag/Last-Modified revalidation, gzip/deflate decoding,
+  keep-alive connection reuse, timeouts, typed errors and size/header limits.
+  HTTPS uses `rustls = "=0.23.49"` (ring provider, TLS 1.2/1.3) with
+  `rustls-native-certs = "=0.8.5"` system roots; certificate and hostname
+  verification are always enabled and there is no insecure API, flag, or
+  example option. `vanta-loader` fetches a document, parses it with
+  `vanta-html`, loads and parses linked stylesheets with `vanta-style`, then
+  fetches and executes inline/external scripts in document order through
+  `vanta-js`, and runs the event loop. **HTTP/2 and HTTP/3 are not
+  implemented; no WHATWG URL/Fetch, cookie, cache, or TLS conformance claim is
+  made.** Limits and gaps are in
+  [docs/specs/07-networking.md](docs/specs/07-networking.md) and
+  [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
+- **Phases 8–9 — storage/browser, security/compatibility:** planned and not
+  started. No empty placeholder crates exist.
 
-The workspace has **two direct third-party dependencies**, both confined to
-`vanta-renderer`: `wgpu = "=31.0.1"` (features `std`, `wgsl`, `vulkan`, `gles`)
-and `winit = "=0.30.13"` (features `x11`, `wayland`, `wayland-dlopen`,
-`rwh_06`). `Cargo.lock` contains 238 transitive registry packages from those
-feature sets. Phases 1–4 and 6 use zero third-party crates (`vanta-js` uses
-only `std`, `vanta-dom`, and `vanta-css`). Workspace crates: `vanta`,
-`vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`,
-`vanta-layout`, `vanta-renderer`, `vanta-js`.
+The workspace has **four direct third-party dependencies**: `wgpu = "=31.0.1"`
+(features `std`, `wgsl`, `vulkan`, `gles`) and `winit = "=0.30.13"` (features
+`x11`, `wayland`, `wayland-dlopen`, `rwh_06`) confined to `vanta-renderer`;
+`rustls = "=0.23.49"` (features `std`, `tls12`, `ring`; default features off)
+and `rustls-native-certs = "=0.8.5"` confined to `vanta-network`. `Cargo.lock`
+contains **264 package entries**: 11 workspace crates and 253 registry crates
+(15 more registry crates than Phase 6). Phases 1–4, 6, and the loader use zero
+third-party crates (`vanta-network` is the only other crate with third-party
+deps). Workspace crates: `vanta`, `vanta-core`, `vanta-dom`, `vanta-html`,
+`vanta-css`, `vanta-style`, `vanta-layout`, `vanta-renderer`, `vanta-js`,
+`vanta-network`, `vanta-loader`.
 
 ## What works now
 
@@ -137,13 +161,30 @@ only `std`, `vanta-dom`, and `vanta-css`). Workspace crates: `vanta`,
   input), `ImageStore`/`ImageId`; `GpuRenderer::new_headless` and
   `render_to_texture` on wgpu 31.0.1; `window::run_window` on winit 0.30.13;
   typed `CanvasError`, `ImageError`, `GpuError`, `WindowError`.
+- `vanta-network` (`#![forbid(unsafe_code)]`): strict `http`/`https` URL parse
+  and relative resolution; HTTP/1.1 over `std::net` with keep-alive pool,
+  timeout/deadline checks, header/body/line limits, redirect handling
+  (301/302/303/307/308, loop and cross-origin header stripping), in-memory
+  `CookieJar` (domain/path/Secure/HttpOnly/SameSite/expiry rules), in-memory
+  `HttpCache` (freshness, validators/304, `Vary`, `no-store`/`no-cache`),
+  bounded first-party gzip/zlib/raw DEFLATE decoder with CRC-32/Adler-32
+  checks, typed `NetworkError`/`ErrorClass`, and mandatory rustls
+  verification with OS trust store or explicit trust anchors. No third-party
+  HTTP, URL, cookie, cache, or compression crate.
+- `vanta-loader` (`#![forbid(unsafe_code)]`): `PageLoader` fetches a document
+  and its linked stylesheets and scripts through `vanta-network`, parses HTML
+  with `vanta-html`, CSS with `vanta-style`, runs scripts with
+  `vanta-js::Runtime::run_script` in document order, then runs the event
+  loop. Returns the `Document`, `Runtime`, stylesheets, script records,
+  console output, HTML diagnostics, typed `PageError`s, and timing.
 - `examples/parse_html.rs`, `examples/dump_tree.rs`, `examples/dump_css.rs`,
-  and `examples/render_window.rs`: parser diagnostics, html5lib-style tree
-  dump, CSS parsing probe JSON output, and an HTML-file window viewer.
+  `examples/render_window.rs`, and `examples/fetch_url.rs` (fetch one URL and
+  print status/bytes/timing, or `--page` to print the loader result).
 - `benches/phase1.rs`, `benches/phase3.rs`, `benches/phase4.rs`,
-  `benches/phase5.rs`, and `benches/phase6.rs`: standard-library-only
-  benchmark harnesses for HTML/DOM, CSS/style, layout, renderer display-list/
-  paint/dirty repaint, and JS parse/run/event-loop tick.
+  `benches/phase5.rs`, `benches/phase6.rs`, and `benches/phase7.rs`:
+  standard-library-only benchmark harnesses for HTML/DOM, CSS/style, layout,
+  renderer display-list/paint/dirty repaint, JS parse/run/event-loop tick, and
+  network request build/parse/gzip/deflate/loopback keep-alive GET.
 
 The parser follows the WHATWG HTML Living Standard as reviewed on 2026-12-16,
 including processing-instruction tokens/nodes and the folded select parsing
@@ -155,10 +196,19 @@ sanitizer.
 
 - JavaScript beyond the documented Phase 6 subset (no classes, generators,
   async/await, templates, regex literals, destructuring, spread/rest,
-  `for...in`, BigInt, Date/RegExp/Map/Set, `eval`, GC, test262 run, or
-  page-load script execution wiring); no Web IDL layer or live collections;
-  shadow DOM, custom elements, mutation observers, ranges, and
-  `insertAdjacentHTML`/`document.write`.
+  `for...in`, BigInt, Date/RegExp/Map/Set, `eval`, GC, or test262 run); no Web
+  IDL layer or live collections; shadow DOM, custom elements, mutation
+  observers, ranges, and `insertAdjacentHTML`/`document.write`.
+- Networking beyond the documented Phase 7 subset: no HTTP/2 or HTTP/3, no
+  streaming request/response API or cancellation, no proxy/HTTP auth, no
+  Brotli/Zstandard, no WHATWG URL/IDNA conformance, no DNS timeout/cache, no
+  public-suffix list or SameSite cross-site enforcement, no persistent
+  cookies/cache, no HTTP cache invalidation on unsafe methods, no TLS
+  revocation/CT/ECH/PQ/client certificates, and no fuzzing of the HTTP parser
+  or inflater. The loader is sequential and synchronous: no parallel fetch or
+  priority, no parser-integrated/defer/async/module scripts, no `@import`,
+  images, fonts, iframes, or Fetch/XHR APIs in JS, no CSP/CORS/same-origin/
+  mixed-content enforcement, and no rendering/window integration.
 - Unified event loop with rendering/browser shell, predefined UI event
   classes, default actions, inline event handler attributes, window event
   targets, and shadow-DOM retargeting; Phase 6 JS listeners live in
@@ -189,7 +239,7 @@ sanitizer.
   images/gradients, or full CSS stacking; no layout-driven damage tracking or
   GPU partial redraw; and the wgpu/winit runtime paths are unverified on
   hardware without a GPU adapter/display server (see docs/KNOWN_GAPS.md).
-- Networking, storage, browser UI, CSP, sandboxing, and site isolation.
+- Storage, browser UI, CSP, sandboxing, and site isolation.
 - HTML sanitizer, fuzzing harness, and full conformance runners.
 - Legacy `serialize_node` returns an empty string for an unknown handle;
   checked serializers and HTML mutation APIs report typed errors instead.
@@ -209,7 +259,10 @@ cargo bench --bench phase1
 cargo bench --bench phase3
 cargo bench --bench phase4
 cargo bench --bench phase5
+cargo bench --bench phase6
+cargo bench --bench phase7
 cargo run --example render_window -- tests/fixtures/simple.html
+cargo run --example fetch_url -- https://example.com/   # live network example
 ```
 
 External WPT tree-construction probe (development-only; fixtures are not
@@ -225,62 +278,52 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
 
 ## Verification snapshot (2026-12-16)
 
-- `cargo test --workspace`: **180 passed, 0 failed, 0 ignored**
-  - `vanta-core`: 6 unit tests
-  - `vanta-dom`: 2 unit tests
-  - `vanta-html`: 32 unit tests
-  - `vanta-renderer`: 11 unit tests (font/advance parity, dirty regions,
-    inflate stored block/limit/Adler, alpha blend, canvas validation)
-  - `tests/render_phase5.rs`: 8 integration tests (pixel checks on
-    `simple.html`/`malformed.html` and a layout fixture, clip/alpha/z-order,
-    PNG variants and corruption/limits, dirty repaint, decoded image +
-    placeholder, headless wgpu smoke test that skips with a message when no
-    adapter exists)
-  - `tests/dom.rs`: 9
-  - `tests/dom_interfaces.rs`: 10
-  - `tests/events.rs`: 7
-  - `tests/error_recovery.rs`: 8
-  - `tests/fixtures.rs`: 2
-  - `tests/fragments.rs`: 8
-  - `tests/serializer.rs`: 9
-  - `tests/tokenizer.rs`: 9
-  - `tests/tree_construction.rs`: 16
-  - `tests/css_tokenizer.rs`: 8
-  - `tests/css_parser.rs`: 6
-  - `tests/css_selectors.rs`: 7
-  - `tests/css_style.rs`: 13
-  - `tests/layout_phase4.rs`: 9
-- `cargo fmt --all -- --check`: pass (rustfmt 1.11.0-stable)
+- `cargo test --workspace`: **225 tests passed, 0 failed, 0 ignored**
+  (previous 193 plus Phase 7: `tests/network_phase7.rs` 17,
+  `tests/loader_phase7.rs` 7, `crates/vanta-network/tests/tls_phase7.rs` 7,
+  and one `vanta-network` cache unit test).
+  - Unit tests: `vanta-core` 6, `vanta-dom` 2, `vanta-html` 32,
+    `vanta-network` 1, `vanta-renderer` 11.
+  - Integration tests: `dom` 9, `dom_interfaces` 10, `events` 7,
+    `error_recovery` 8, `fixtures` 2, `fragments` 8, `serializer` 9,
+    `tokenizer` 9, `tree_construction` 16, `css_tokenizer` 8, `css_parser` 6,
+    `css_selectors` 7, `css_style` 13, `layout_phase4` 9, `render_phase5` 8,
+    `js_phase6` 12, `js_node_diff` 1, `network_phase7` 17,
+    `loader_phase7` 7, `tls_phase7` 7.
+- `cargo fmt --all -- --check`: pass (rustfmt 1.11.0).
 - `cargo clippy --workspace --all-targets -- -D warnings`: pass
-  (clippy 0.1.100)
-- `cargo build --release --workspace`: pass
+  (clippy 0.1.100).
+- `cargo build --release --workspace`: release/bench build passed during
+  `cargo bench --bench phase7` (2m04s from the cached debug workspace).
+- Phase 7 tests use only local servers (HTTP on loopback; local rustls server
+  with test-only CA fixture in `tests/fixtures/tls/`). They cover URL parsing,
+  HTTP framing/limits/redirects/cookies/cache/compression/timeouts,
+  connection reuse, TLS success and failure (untrusted, mismatch, expired,
+  self-signed), no-insecure-API source guard, and loader dependency order/
+  script execution/errors. No test uses the public internet.
+- Manual example checks (not part of the test suite): `fetch_url` against a
+  local page returned status 200, 247 bytes, 3.951 ms, and `--page` loaded
+  1 stylesheet and 2 scripts (console: `app`, `inline updated`), 0 page errors.
+  `fetch_url https://example.com/` over the real network with the system trust
+  store returned status 200, 577 bytes, 27.494 ms total (TLS 12.752 ms).
+- Phase 7 benchmark medians (`cargo bench --bench phase7`, AMD Ryzen 7 3800X,
+  2 logical CPUs, rustc 1.100.1): request build **54.3 ns/request**;
+  Content-Length parse **1.93 µs**, chunked parse **1.47 µs**; gzip decode
+  **9.49 µs** (76 → 2564 bytes, 270.1 MB/s), deflate decode **10.69 µs**
+  (64 → 2564 bytes, 239.8 MB/s); loopback keep-alive HTTP GET **22.32 µs/
+  request**. Full details are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+- Phase 6 JS differential check: `tests/js_node_diff.rs` matched Node
+  v24.22.1 output byte-for-byte for `tests/fixtures/phase6_differential.js`.
 - External WPT tree-construction probe: **1973 total, 1963 passed, 10 failed,
-  0 skipped fragment tests**. Full-document cases: **1757/1767 passed**.
-  Fragment cases: **206/206 passed**. Failures: six `scripted_*` cases need
-  JavaScript execution; four `webkit02.dat` cases expect upstream
+  0 skipped fragment tests**. Full documents: **1757/1767**; fragments:
+  **206/206**. Six failures need JavaScript execution and four expect
   `<selectedcontent>` behavior absent from the reviewed live specification.
-- External CSS parsing probe (`tools/css_parsing_probe.py`): **277 total,
-  277 passed, 0 failed across 9 files**; 14 files skipped with printed reasons
-  (byte-encoding stylesheets and CSS Color 3/4/5 fixtures).
-- Benchmark baselines for Phase 1–2 HTML/DOM, Phase 3 CSS/style, Phase 4
-  layout, and Phase 5 renderer (AMD Ryzen 7 3800X, 2 logical CPUs, rustc
-  1.100.1, release/bench profile): see
-  [docs/PERFORMANCE.md](docs/PERFORMANCE.md). Phase 5 CPU reference median:
-  display list 1,081.0 ns (tiny) / 37,823.2 ns (medium); full paint
-  590,039.6 ns / 1,250,238.6 ns; frame-medium 1,647,346.5 ns; dirty-only
-  64×32 on a seeded medium canvas 83,698.4 ns (~14.9× lower than full CPU
-  paint on the same VM). No GPU/window benchmark exists (no adapter/display).
-- Phase 4 layout tests cover box model, margin collapsing, line breaking/
-  white-space/alignment, relative/absolute/fixed positioning and z-order,
-  flexbox row/column/wrap/grow/shrink/order/gaps/reverse/auto margins,
-  overflow/clipping/scroll offsets, grid/sticky diagnostics, and a golden
-  box-tree snapshot. Grid and sticky are not implemented.
-- Phase 5 renderer tests prove the CPU pipeline end to end (HTML -> DOM ->
-  CSS -> layout -> display list -> pixels): fixture background/border/text-band
-  pixels, clipping, z-order, alpha blending, dirty repaint, PNG decode
-  variants with exact pixels, malformed/limit rejection, and placeholders.
-  The headless wgpu test skips with `NoAdapter` on this VM and does not claim
-  a rendered frame; the winit window path was not executed (no display).
+- External CSS parsing probe: **277/277 passed across 9 files**; 14 files
+  skipped with printed reasons (byte-encoding stylesheets and CSS Color 3/4/5).
+- Known limits remain documented in [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md):
+  no HTTP/2/3, no WHATWG URL/Fetch conformance, no persistent cache/cookies,
+  no parser-integrated/defer/async/module scripts, and no browser/renderer
+  integration with loaded pages.
 
 ## Documentation
 
