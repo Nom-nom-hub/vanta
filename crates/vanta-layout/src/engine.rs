@@ -417,6 +417,17 @@ impl Engine<'_> {
                     self.layout_inline_context(id, content_x, content_y, content_width, child_cb)?;
                 (height, edges.margin_top, edges.margin_bottom, false)
             }
+            BoxKind::Grid => {
+                let height = self.layout_grid_contents(
+                    id,
+                    content_x,
+                    content_y,
+                    content_width,
+                    explicit_content_height,
+                    child_cb,
+                )?;
+                (height, edges.margin_top, edges.margin_bottom, false)
+            }
             BoxKind::Block | BoxKind::InlineBlock | BoxKind::GridFallback => self
                 .layout_block_contents(
                     id,
@@ -777,7 +788,7 @@ impl Engine<'_> {
         let style = &layout_box.style;
         matches!(
             layout_box.kind,
-            BoxKind::InlineBlock | BoxKind::Flex | BoxKind::GridFallback
+            BoxKind::InlineBlock | BoxKind::Flex | BoxKind::Grid | BoxKind::GridFallback
         ) || style.overflow_x != Overflow::Visible
             || style.overflow_y != Overflow::Visible
             || matches!(style.position, Position::Absolute | Position::Fixed)
@@ -1148,6 +1159,7 @@ impl Engine<'_> {
             | BoxKind::Block
             | BoxKind::AnonymousBlock
             | BoxKind::Flex
+            | BoxKind::Grid
             | BoxKind::GridFallback => {
                 let style = &layout_box.style;
                 if self.is_replaced_tag(id) {
@@ -1691,7 +1703,11 @@ impl Engine<'_> {
                     });
                 }
             }
-            BoxKind::InlineBlock | BoxKind::Block | BoxKind::Flex | BoxKind::GridFallback => {
+            BoxKind::InlineBlock
+            | BoxKind::Block
+            | BoxKind::Flex
+            | BoxKind::Grid
+            | BoxKind::GridFallback => {
                 let forced_content_width = table_cell_widths.get(&id).map(|target_border| {
                     let edges = self.resolve_edges(id, available_width);
                     let chrome = edges.border.horizontal() + edges.padding.horizontal();
@@ -1746,7 +1762,11 @@ impl Engine<'_> {
         let kind = self.boxes[id.0].kind;
         if matches!(
             kind,
-            BoxKind::InlineBlock | BoxKind::Block | BoxKind::Flex | BoxKind::GridFallback
+            BoxKind::InlineBlock
+                | BoxKind::Block
+                | BoxKind::Flex
+                | BoxKind::Grid
+                | BoxKind::GridFallback
         ) {
             return;
         }
@@ -1854,7 +1874,10 @@ impl Engine<'_> {
                     BoxKind::Text | BoxKind::AnonymousBlock
                 )
                 || self.boxes[id.0].node.is_none()
-                || self.boxes[id.0].style.position != Position::Relative
+                || !matches!(
+                    self.boxes[id.0].style.position,
+                    Position::Relative | Position::Sticky
+                )
             {
                 continue;
             }
@@ -2170,6 +2193,26 @@ impl Engine<'_> {
         cb: ContainingBlock,
     ) -> Result<f32, LayoutError> {
         crate::flex::layout_flex_contents(
+            self,
+            id,
+            content_x,
+            content_y,
+            content_width,
+            explicit_content_height,
+            cb,
+        )
+    }
+
+    pub(crate) fn layout_grid_contents(
+        &mut self,
+        id: BoxId,
+        content_x: f32,
+        content_y: f32,
+        content_width: f32,
+        explicit_content_height: Option<f32>,
+        cb: ContainingBlock,
+    ) -> Result<f32, LayoutError> {
+        crate::grid::layout_grid_contents(
             self,
             id,
             content_x,

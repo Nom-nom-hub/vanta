@@ -88,7 +88,6 @@ fn syntax_errors_are_negative_tested() {
     let cases: &[(&str, &str)] = &[
         ("var x = ;", "unexpected"),
         ("function (", ""),
-        ("function* g() { yield 1; }", "generator"),
         ("var s = \"unterminated;", "unterminated"),
         ("/* unterminated comment", "comment"),
         ("var x = 0b102;", ""),

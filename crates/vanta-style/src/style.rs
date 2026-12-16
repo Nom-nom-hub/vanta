@@ -13,12 +13,13 @@ use crate::values::{
     AlignContent, AlignItems, AlignSelf, BackgroundLayer, BackgroundPosition, BackgroundRepeat,
     BackgroundSize, BorderStyle, BoxSizing, Clear, Color, ComputedBackgroundImage,
     ComputedLengthPercentage, ComputedLengthPercentageAuto, CssWideKeyword, Display, FlexDirection,
-    FlexWrap, Float, FontFamily, FontStyle, GenericFamily, GradientStop, INITIAL_FONT_SIZE,
-    JustifyContent, LineHeight, LinearGradient, LonghandProperty, ObjectFit, Overflow, Position,
-    RadialGradient, Sides, SpecifiedBackgroundImage, SpecifiedBackgroundSize, SpecifiedBorderWidth,
-    SpecifiedColor, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLengthPercentage,
-    SpecifiedLengthPercentageAuto, SpecifiedValue, SpecifiedVerticalAlign, TextAlign,
-    VerticalAlign, Visibility, WhiteSpace, parse_legacy_color,
+    FlexWrap, Float, FontFamily, FontStyle, GenericFamily, GradientStop, GridAutoFlow, GridBreadth,
+    GridLineValue, GridTrack, INITIAL_FONT_SIZE, JustifyContent, JustifyItems, LineHeight,
+    LinearGradient, LonghandProperty, ObjectFit, Overflow, Position, RadialGradient, Sides,
+    SpecifiedBackgroundImage, SpecifiedBackgroundSize, SpecifiedBorderWidth, SpecifiedColor,
+    SpecifiedFontSize, SpecifiedFontWeight, SpecifiedGridBreadth, SpecifiedGridTrack,
+    SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto, SpecifiedValue,
+    SpecifiedVerticalAlign, TextAlign, VerticalAlign, Visibility, WhiteSpace, parse_legacy_color,
 };
 
 /// Computed border side.
@@ -129,6 +130,26 @@ pub struct ComputedStyle {
     pub white_space: WhiteSpace,
     /// Computed `line-height`.
     pub line_height: LineHeight,
+    /// Computed `grid-template-columns`.
+    pub grid_template_columns: Vec<GridTrack>,
+    /// Computed `grid-template-rows`.
+    pub grid_template_rows: Vec<GridTrack>,
+    /// Computed `grid-template-areas` rows of area names.
+    pub grid_template_areas: Vec<Vec<Option<String>>>,
+    /// Computed `grid-auto-flow`.
+    pub grid_auto_flow: GridAutoFlow,
+    /// Computed `grid-column-start`.
+    pub grid_column_start: GridLineValue,
+    /// Computed `grid-column-end`.
+    pub grid_column_end: GridLineValue,
+    /// Computed `grid-row-start`.
+    pub grid_row_start: GridLineValue,
+    /// Computed `grid-row-end`.
+    pub grid_row_end: GridLineValue,
+    /// Named `grid-area`, when a grid-area name was specified.
+    pub grid_area_name: Option<String>,
+    /// Computed `justify-items`.
+    pub justify_items: JustifyItems,
     /// True when this element or an ancestor has `display: none`.
     pub layout_excluded: bool,
 }
@@ -190,6 +211,16 @@ impl ComputedStyle {
             z_index: None,
             white_space: WhiteSpace::Normal,
             line_height: LineHeight::Normal,
+            grid_template_columns: Vec::new(),
+            grid_template_rows: Vec::new(),
+            grid_template_areas: Vec::new(),
+            grid_auto_flow: GridAutoFlow::Row,
+            grid_column_start: GridLineValue::Auto,
+            grid_column_end: GridLineValue::Auto,
+            grid_row_start: GridLineValue::Auto,
+            grid_row_end: GridLineValue::Auto,
+            grid_area_name: None,
+            justify_items: JustifyItems::Stretch,
             layout_excluded: false,
         }
     }
@@ -432,7 +463,7 @@ pub fn compute_styles(
 }
 
 fn consider(
-    winners: &mut [Option<CascadeWinner>; 66],
+    winners: &mut [Option<CascadeWinner>; LonghandProperty::ALL.len()],
     property: LonghandProperty,
     value: &SpecifiedValue,
     key: CascadeKey,
@@ -447,7 +478,7 @@ fn consider(
 }
 
 fn win(
-    winners: &[Option<CascadeWinner>; 66],
+    winners: &[Option<CascadeWinner>; LonghandProperty::ALL.len()],
     property: LonghandProperty,
 ) -> Option<&SpecifiedValue> {
     winners[property.index()]
@@ -466,7 +497,8 @@ fn compute_element_style(
     context: &MatchContext,
     root_font_size: f32,
 ) -> Result<ComputedStyle, StyleError> {
-    let mut winners: [Option<CascadeWinner>; 66] = std::array::from_fn(|_| None);
+    let mut winners: [Option<CascadeWinner>; LonghandProperty::ALL.len()] =
+        std::array::from_fn(|_| None);
     let mut order = 0u64;
     for stylesheet in stylesheets {
         for rule in &stylesheet.rules {
@@ -1077,6 +1109,71 @@ fn compute_element_style(
         },
     );
 
+    let grid_template_columns = resolve_grid_template(
+        LonghandProperty::GridTemplateColumns,
+        win(&winners, LonghandProperty::GridTemplateColumns),
+        parent,
+        own_font_size,
+        root_font_size,
+        media,
+    );
+    let grid_template_rows = resolve_grid_template(
+        LonghandProperty::GridTemplateRows,
+        win(&winners, LonghandProperty::GridTemplateRows),
+        parent,
+        own_font_size,
+        root_font_size,
+        media,
+    );
+    let grid_template_areas = resolve_grid_template_areas(
+        LonghandProperty::GridTemplateAreas,
+        win(&winners, LonghandProperty::GridTemplateAreas),
+        parent,
+    );
+    let grid_auto_flow = resolve_discrete(
+        LonghandProperty::GridAutoFlow,
+        win(&winners, LonghandProperty::GridAutoFlow),
+        parent,
+        GridAutoFlow::Row,
+        |style| style.grid_auto_flow,
+        |value| match value {
+            SpecifiedValue::GridAutoFlow(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let grid_column_start = resolve_grid_line(
+        LonghandProperty::GridColumnStart,
+        win(&winners, LonghandProperty::GridColumnStart),
+        parent,
+    );
+    let grid_column_end = resolve_grid_line(
+        LonghandProperty::GridColumnEnd,
+        win(&winners, LonghandProperty::GridColumnEnd),
+        parent,
+    );
+    let grid_row_start = resolve_grid_line(
+        LonghandProperty::GridRowStart,
+        win(&winners, LonghandProperty::GridRowStart),
+        parent,
+    );
+    let grid_row_end = resolve_grid_line(
+        LonghandProperty::GridRowEnd,
+        win(&winners, LonghandProperty::GridRowEnd),
+        parent,
+    );
+    let grid_area_name =
+        resolve_grid_area_name(win(&winners, LonghandProperty::GridAreaName), parent);
+    let justify_items = resolve_discrete(
+        LonghandProperty::JustifyItems,
+        win(&winners, LonghandProperty::JustifyItems),
+        parent,
+        JustifyItems::Stretch,
+        |style| style.justify_items,
+        |value| match value {
+            SpecifiedValue::JustifyItems(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
     let layout_excluded =
         display == Display::None || parent.is_some_and(|style| style.layout_excluded);
 
@@ -1128,6 +1225,16 @@ fn compute_element_style(
         z_index,
         white_space,
         line_height,
+        grid_template_columns,
+        grid_template_rows,
+        grid_template_areas,
+        grid_auto_flow,
+        grid_column_start,
+        grid_column_end,
+        grid_row_start,
+        grid_row_end,
+        grid_area_name,
+        justify_items,
         layout_excluded,
     })
 }
@@ -1639,7 +1746,7 @@ fn resolve_background_size_value(
 
 #[allow(clippy::too_many_arguments)]
 fn resolve_background_layers(
-    winners: &[Option<CascadeWinner>; 66],
+    winners: &[Option<CascadeWinner>; LonghandProperty::ALL.len()],
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,
@@ -1846,6 +1953,131 @@ fn resolve_gap(
             length.resolve_px_with_viewport(font_size, root_font_size, media.width, media.height)
         }
         _ => 0.0,
+    }
+}
+
+fn resolve_grid_breadth(
+    breadth: &SpecifiedGridBreadth,
+    font_size: f32,
+    root_font_size: f32,
+    media: &MediaContext,
+) -> GridBreadth {
+    match breadth {
+        SpecifiedGridBreadth::Length(value) => GridBreadth::Length(resolve_length_percentage(
+            *value,
+            font_size,
+            root_font_size,
+            media,
+        )),
+        SpecifiedGridBreadth::Fr(value) => GridBreadth::Fr(*value),
+        SpecifiedGridBreadth::Auto => GridBreadth::Auto,
+        SpecifiedGridBreadth::MinMax(min, max) => GridBreadth::MinMax(
+            Box::new(resolve_grid_breadth(min, font_size, root_font_size, media)),
+            Box::new(resolve_grid_breadth(max, font_size, root_font_size, media)),
+        ),
+    }
+}
+
+fn resolve_grid_template(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+    media: &MediaContext,
+) -> Vec<GridTrack> {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or_else(Vec::new, |style| match property {
+                LonghandProperty::GridTemplateColumns => style.grid_template_columns.clone(),
+                LonghandProperty::GridTemplateRows => style.grid_template_rows.clone(),
+                _ => Vec::new(),
+            }),
+            KeywordResolution::Initial => Vec::new(),
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::GridTemplate(tracks)) => {
+            tracks
+                .iter()
+                .map(|track| match track {
+                    SpecifiedGridTrack::Breadth(breadth) => GridTrack::Breadth(
+                        resolve_grid_breadth(breadth, font_size, root_font_size, media),
+                    ),
+                    SpecifiedGridTrack::Repeat { kind, tracks } => GridTrack::Repeat {
+                        kind: *kind,
+                        tracks: tracks
+                            .iter()
+                            .map(|breadth| {
+                                resolve_grid_breadth(breadth, font_size, root_font_size, media)
+                            })
+                            .collect(),
+                    },
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn resolve_grid_template_areas(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+) -> Vec<Vec<Option<String>>> {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent
+                .map(|style| style.grid_template_areas.clone())
+                .unwrap_or_default(),
+            KeywordResolution::Initial => Vec::new(),
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::GridTemplateAreas(rows)) => rows.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn resolve_grid_line(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+) -> GridLineValue {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => {
+                parent.map_or(GridLineValue::Auto, |style| match property {
+                    LonghandProperty::GridColumnStart => style.grid_column_start,
+                    LonghandProperty::GridColumnEnd => style.grid_column_end,
+                    LonghandProperty::GridRowStart => style.grid_row_start,
+                    LonghandProperty::GridRowEnd => style.grid_row_end,
+                    _ => GridLineValue::Auto,
+                })
+            }
+            KeywordResolution::Initial => GridLineValue::Auto,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::GridLine(value)) => *value,
+        _ => GridLineValue::Auto,
+    }
+}
+
+fn resolve_grid_area_name(
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+) -> Option<String> {
+    if let Some(resolution) = keyword_resolution(LonghandProperty::GridAreaName, specified, parent)
+    {
+        return match resolution {
+            KeywordResolution::Parent => parent.and_then(|style| style.grid_area_name.clone()),
+            KeywordResolution::Initial => None,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::GridAreaName(name)) => name.clone(),
+        _ => None,
     }
 }
 

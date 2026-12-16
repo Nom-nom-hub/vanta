@@ -34,9 +34,11 @@ SQLite, and Rust HTTP/TLS crates are allowed only at the edges; Phase 5 uses
   (`SimpleFontMetrics` built in), relative/absolute/fixed positioning and
   basic z-order, flexbox for the full supported flex property set, overflow/
   clipping/scroll extents and offsets, typed diagnostics, geometry tests, and
-  a golden box-tree snapshot test. **Grid layout and sticky positioning are
-  explicit known gaps** (diagnostics plus fallback), listed in
-  [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
+  a golden box-tree snapshot test. **Phase 15 adds common CSS grid** (tracks,
+  `repeat`/`minmax`/`auto-fill`/`auto-fit`, `fr`/`px`/`%`/`auto`, gaps, spans,
+  auto-flow, grid areas, alignment) and **sticky inset offsets**; full grid
+  conformance (subgrid, full dense packing) and sticky scroll clamping remain
+  known gaps in [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
 - **Phase 5 — renderer:** implemented for the documented scope in the new
   `vanta-renderer` crate: display list from the Phase 4 layout tree and paint
   order (fills, four-side borders, text runs, images/placeholders, balanced
@@ -54,12 +56,17 @@ SQLite, and Rust HTTP/TLS crates are allowed only at the edges; Phase 5 uses
   parser with early errors, tree-walking interpreter, objects/prototypes,
   closures, exceptions with stack traces, selected built-ins, DOM bindings
   through the Phase 2 DOM, and a deterministic host-driven event loop with
-  promises, microtasks, and timers. Classes, generators, async/await,
-  templates, regex literals, destructuring, `for...in`, BigInt, Date/RegExp/
-  Map/Set, and many other ECMAScript features are explicit known gaps; there
-  there is no test262 pass claim. Page-load script execution wiring now exists
-  in `vanta-loader` (Phase 7); parser-integrated synchronous scripts and defer/
-  async/module semantics do not. See
+  promises, microtasks, and timers. Phase 14 adds classes/destructuring/
+  spread/optional chaining/templates/`for...in` and regex-aware string methods;
+  Phase 15 adds generators, `async`/`await`, `Map`/`Set`, `Date`, `Array.from`/
+  `flat`/`flatMap`/`findIndex`/`at`, `Object.assign`/`entries`/`values`/
+  `fromEntries`, tagged templates, class fields/static blocks, async
+  generators, `&&=`/`||=`/`??=`, and promise combinators. `WeakMap`/`WeakSet`,
+  `Proxy`/`Reflect`, typed arrays, BigInt, `Function`/`eval`, private members,
+  and ES modules remain explicit known gaps; there is no test262 pass claim.
+  Page-load script execution wiring exists in `vanta-loader` (Phase 7);
+  parser-integrated synchronous scripts and defer/async/module semantics do
+  not. See
   [docs/specs/06-javascript.md](docs/specs/06-javascript.md) and
   [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
 - **Phase 7 — networking and resource loading:** implemented for the documented
@@ -112,12 +119,14 @@ SQLite, and Rust HTTP/TLS crates are allowed only at the edges; Phase 5 uses
   `vanta-renderer`, new `vanta-font`, `vanta-style`, `vanta-layout`,
   `vanta-loader`, and `vanta-browser`: first-party baseline JPEG, GIF
   first-frame, SVG-for-`<img>`, and WebP container validation with honest
-  `Unsupported` rejection; `<img>` intrinsic/width/height/alt/object-fit and
+  `Unsupported` rejection; Phase 15 adds first-party lossy VP8 WebP decoding
+  (including `VP8X` + uncompressed `ALPH`), while VP8L lossless remains
+  unsupported; `<img>` intrinsic/width/height/alt/object-fit and
   background-image layout/paint; TTF/OTF/WOFF parsing and glyph rasterization
   with built-in fallback; external CSS `@import`/`@font-face`/background
   fetching with CSP/CORS/mixed-content checks; fuzz targets, benchmarks, and a
   seven-site headless run with PNGs in `docs/compat/phase10/`. **Still
-  absent:** WebP pixel decoding, WOFF2/CFF2, complex shaping, inline-`<style>`
+  absent:** WebP VP8L/animation, WOFF2/CFF2, complex shaping, inline-`<style>`
   `@font-face`/`@import` fetching, and full CSS. See
   [docs/specs/10-assets.md](docs/specs/10-assets.md),
   [docs/COMPATIBILITY_PHASE10.md](docs/COMPATIBILITY_PHASE10.md), and
@@ -138,6 +147,24 @@ SQLite, and Rust HTTP/TLS crates are allowed only at the edges; Phase 5 uses
   traversal, or accessibility tree; page layout compatibility limits on
   real sites remain. See [docs/CHROME_DESIGN.md](docs/CHROME_DESIGN.md) and
   [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
+- **Phase 12–15 — visual fidelity, scripting, grid, and WebP:** Phases 12–14
+  added image aspect ratios/`object-fit`, backgrounds/gradients, floats/clear,
+  legacy `bgcolor`, Web fonts and the Phase 14 scripting/DOM/network subset.
+  **Phase 15** adds common CSS grid layout, sticky inset offsets, in-house
+  lossy VP8 WebP decoding, modern bundle JavaScript (`async`/`await`,
+  generators, `Map`/`Set`, `Date`, array/object/string helpers, tagged
+  templates, class fields/static blocks, promise combinators), and DOM/event
+  gaps (`insertBefore`, `replaceChild`, `remove`, `cloneNode`, `contains`,
+  `matches`, `closest`, `scrollIntoView`, checkbox/radio toggling, form GET
+  navigation, `MouseEvent`/`KeyboardEvent`, basic `document.write`).
+  `tests/grid_phase15.rs`, `crates/vanta-js/tests/js_phase15.rs`,
+  `dom_phase15.rs`, `tests/browser_phase15.rs`, and WebP unit tests cover the
+  additions. BBC News now loads 20 images, executes 51/58 scripts, reports 4
+  page errors (`Function` once, `WeakMap` three times) and 55
+  `UnsupportedBlockInsideInline` diagnostics, down from 66 errors / 1 image /
+  219 diagnostics in Phase 14; remaining gaps are in
+  [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md) and
+  [docs/VISUAL_FIDELITY.md](docs/VISUAL_FIDELITY.md).
 
 The workspace has **five direct third-party dependencies**: `wgpu = "=31.0.1"`
 (features `std`, `wgsl`, `vulkan`, `gles`) and `winit = "=0.30.13"` (features
@@ -212,8 +239,10 @@ MSRV is **Rust 1.89**.
   absolute, and fixed positioning; flexbox (direction, wrap, justify/align/
   align-content, grow/shrink/basis, order, gaps, auto margins, reversal);
   overflow scroll extents, padding-box clipping, clamped scroll offsets;
-  basic stacking contexts/paint order; diagnostics for grid, sticky, justify, 
-  and block-inside-inline fallbacks; and `LayoutTree::snapshot()` text dumps.
+  common CSS grid (tracks, placement/spans, gaps, auto-flow, areas,
+  alignment) and sticky inset offsets; basic stacking contexts/paint order;
+  diagnostics for justify and block-inside-inline fallbacks; and
+  `LayoutTree::snapshot()` text dumps.
 - `vanta-renderer`: `build_display_list(tree, &ImageTable)` producing
   `FillRect`/`Border`/`TextRun`/`Image`/`PushClip`/`PopClip` commands and
   diagnostics; CPU `Canvas` (`paint`, `paint_scaled`, `paint_dirty`,
@@ -283,11 +312,12 @@ sanitizer.
 
 ## Not implemented (see docs/KNOWN_GAPS.md)
 
-- JavaScript beyond the documented Phase 6 subset (no classes, generators,
-  async/await, templates, regex literals, destructuring, spread/rest,
-  `for...in`, BigInt, Date/RegExp/Map/Set, `eval`, GC, or test262 run); no Web
-  IDL layer or live collections; shadow DOM, custom elements, mutation
-  observers, ranges, and `insertAdjacentHTML`/`document.write`.
+- JavaScript beyond the documented Phase 6–15 subset (no `WeakMap`/`WeakSet`,
+  `Proxy`/`Reflect`, `Intl`, typed arrays, BigInt, `Function`/`eval`, private
+  members, ES modules, GC, or test262 run); no Web IDL layer or live
+  collections; shadow DOM, custom elements, mutation observers, ranges, and
+  parser-time `document.write` (Phase 15's implementation appends to `body`
+  after parsing).
 - Networking beyond the documented Phase 7 subset: no HTTP/2 or HTTP/3, no
   streaming request/response API or cancellation, no proxy/HTTP auth, no
   Brotli/Zstandard, no WHATWG URL/IDNA conformance, no DNS timeout/cache,
@@ -303,11 +333,11 @@ sanitizer.
   window/browser shell; the loader fetch helpers used by the browser worker
   remain sequential blocking calls with no in-flight cancellation.
 - Browser/page integration beyond Phase 8: no wall-clock JS timer pumping
-  while the window is idle, no IME composition, no form submission/editable
-  control value handling, no predefined `MouseEvent`/`KeyboardEvent`
-  constructors or full default-action set, no inline event handler
-  attributes, no window event targets, and no shadow-DOM retargeting. Phase 8
-  unifies dispatch for browser host input across Rust and JS listeners (shared
+  while the window is idle, no IME composition, form submission is GET only
+  (no POST), no `CustomEvent`/`DOMContentLoaded`/`load`/`isTrusted`, no full
+  default-action set, no shadow-DOM retargeting; `MouseEvent`/`KeyboardEvent`
+  constructors and checkbox/radio toggling exist. Phase 8 unifies dispatch for
+  browser host input across Rust and JS listeners (shared
   target/phase/cancel/stop state), though the listener stores remain separate.
 - Storage/browser beyond Phase 8: history, session tabs, and origin-keyed
   `localStorage` (SQLite schema v2) persist; no bookmarks, settings, downloads,
@@ -328,22 +358,22 @@ sanitizer.
   unsupported `@media` feature evaluation (whole rule is skipped), and
   invalidation caching. Exact per-token spans inside nested at-rule blocks are
   not retained.
-- Grid layout (`display: grid` uses block fallback with an explicit
-  `UnsupportedDisplayGrid` diagnostic) and sticky positioning (`position:
-  sticky` stays in normal flow with `UnsupportedPositionSticky`).
+- Full CSS grid (subgrid, full dense packing, `min-content`/`max-content`/
+  `fit-content()` track keywords) and sticky scroll clamping (`position:
+  sticky` applies its inset in normal flow only).
 - Layout beyond the documented Phase 4 model: no floats, bidi/shaping,
   vertical-align, min/max sizes, incremental relayout, scrollbars, full CSS
   stacking order, iterative deep-tree safeguards, or WPT/reftest layout
   conformance suite. See [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
-- Renderer beyond the documented Phase 5 scope: no real font loading,
-  shaping, bold/italic, antialiasing, or non-ASCII glyphs (only printable
-  ASCII bitmap glyphs are drawn; the rest are counted as missing); no image
-  formats beyond the non-interlaced 8-bit PNG subset (no 16-bit or interlaced
-  PNG, JPEG, GIF, WebP, SVG, or image fetching/`<img>` intrinsic sizing); no
-  opacity layers, transforms, blend modes, rounded corners/paths, background
-  images/gradients, or full CSS stacking; no layout-driven damage tracking or
-  GPU partial redraw; and the wgpu/winit runtime paths are unverified on
-  hardware without a GPU adapter/display server (see docs/KNOWN_GAPS.md).
+- Renderer beyond the documented Phase 5+ scope: no complex shaping,
+  antialiasing, variable fonts, or WOFF2/CFF2; image decoding includes
+  non-interlaced 8-bit PNG, baseline JPEG, first-frame GIF, SVG-for-`<img>`
+  subset, and lossy VP8 WebP (no 16-bit/interlaced PNG, progressive JPEG,
+  animated GIF, WebP VP8L/animation, or ICC color management); no opacity
+  layers, transforms, blend modes, rounded corners/paths, or full CSS
+  stacking; no layout-driven damage tracking or GPU partial redraw; and the
+  wgpu/winit runtime paths are unverified on hardware without a GPU adapter/
+  display server (see docs/KNOWN_GAPS.md).
 - CSP hashes, `strict-dynamic`, `report-only`, `frame-ancestors`, and inline
   style attributes are not enforced; permissions prompts, sandboxing, site
   isolation, Trusted Types, and JS Fetch/XHR/preflight dispatch are not implemented.
@@ -394,9 +424,9 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
 
 ## Verification snapshot (2026-12-16)
 
-- `cargo test --workspace`: **313 tests passed, 0 failed, 0 ignored**
-  after Phase 11 (breakdown in [docs/TESTING.md](docs/TESTING.md); the headless
-  GPU test still skips with a printed message because the VM has no adapter).
+- `cargo test --workspace`: **376 tests passed, 0 failed, 0 ignored**
+  after Phase 15 across 71 test binaries (the headless GPU test still skips
+  with a printed message because the VM has no adapter).
 - `cargo fmt --all -- --check`: pass (rustfmt 1.11.0).
 - `cargo clippy --workspace --all-targets -- -D warnings`: pass
   (clippy 0.1.100).
@@ -408,8 +438,15 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
   refused-connection error page (exit 1, 34.113 ms), and a loading capture
   against a local 4 s-delay server (30.915 ms). Phase 14 adds Wikipedia
   (Web browser article) and BBC News to the same folder (eight PNG pairs now),
-  all 1024×768 RGBA8 and report `embedded_default_fonts: ready`; every PNG
-  was opened and inspected after the Phase 14 render. See
+  all 1024×768 RGBA8 and report `embedded_default_fonts: ready`; Phase 15
+  refreshes all eight PNGs and every PNG was opened and inspected after the
+  Phase 15 render. Phase 15 site numbers: example.com `page_errors: 0`,
+  `layout_diagnostics: 0`; Hacker News `page_errors: 0`, `images_loaded: 3`,
+  `layout_diagnostics: 0`; rust-lang.org `page_errors: 0`, `images_loaded: 13`,
+  `fonts_loaded: 45`; GNU mirror `page_errors: 0`, `images_loaded: 6`;
+  Wikipedia `page_errors: 0`, `images_loaded: 23`, `layout_diagnostics: 2`;
+  BBC News `scripts_executed: 51` of 58, `page_errors: 4`, `images_loaded: 20`,
+  `layout_diagnostics: 55`. See
   [docs/VISUAL_FIDELITY.md](docs/VISUAL_FIDELITY.md) and
   [docs/CHROME_DESIGN.md](docs/CHROME_DESIGN.md).
 - Phase 8 tests use only local loopback HTTP/raw TCP servers and temporary

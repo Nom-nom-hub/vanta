@@ -8,6 +8,8 @@
 /// Abstract syntax tree types.
 pub mod ast;
 mod builtins;
+mod collections;
+mod date;
 /// Host DOM and event bindings.
 pub mod dom;
 mod env;

@@ -1,4 +1,4 @@
-# Known Gaps — Phase 14 with Phases 1–13
+# Known Gaps — Phase 15 with Phases 1–14
 
 Status date: 2026-12-16. This file lists what the Phase 7–9 networking stack,
 loader, security layer, browser shell/storage, Phase 6 JavaScript engine, Phase
@@ -10,16 +10,16 @@ decisions are in ADR-0014 through ADR-0040.
 
 | Area | Gap | Effect |
 | --- | --- | --- |
-| Script execution and Web IDL | `vanta-js` implements a documented JavaScript subset with hand-written DOM bindings; there is no Web IDL layer or live collections. Phase 7 `vanta-loader` now fetches and executes inline and external classic `<script>` elements in document order after parsing, but HTML tree construction does not execute parser-blocking scripts, and there are no `defer`/`async`/module/`document.write` semantics. DOM interfaces remain Rust views plus `vanta-js` wrappers. | `PageLoader` runs page scripts and returns the mutated document/runtime; the six `scripted_*` WPT tree-construction cases still fail because the parser itself does not execute scripts. `querySelector`/`querySelectorAll`/`getElementById` exist only on `vanta-js` wrappers, returning array snapshots for `querySelectorAll`. |
+| Script execution and Web IDL | `vanta-js` implements a documented JavaScript subset with hand-written DOM bindings; there is no Web IDL layer or live collections. Phase 7 `vanta-loader` fetches and executes inline and external classic `<script>` elements in document order after parsing; HTML tree construction does not execute parser-blocking scripts, and there are no `defer`/`async`/module semantics. Phase 15 adds basic `document.write`/`writeln`, which append parsed content to `body` after parsing rather than inserting at the parser position. DOM interfaces remain Rust views plus `vanta-js` wrappers. | `PageLoader` runs page scripts and returns the mutated document/runtime; the six `scripted_*` WPT tree-construction cases still fail because the parser itself does not execute scripts. `querySelector`/`querySelectorAll`/`getElementById` exist only on `vanta-js` wrappers, returning array snapshots for `querySelectorAll`. |
 | Live collections | No live `NodeList`/`HTMLCollection`; JS `querySelectorAll`, `children`, and `childNodes` return plain arrays (snapshots). | Mutations after a query are not reflected in a previously returned collection. Host Rust callers use traversal iterators and Phase 3 selector matching. |
-| Advanced DOM APIs | No shadow DOM, custom elements, mutation observers, ranges, `insertAdjacentHTML`, `document.write`, or cross-window adoption. | Not available; `Document::import_node` and `innerHTML`/`outerHTML` are the available copy/replacement operations. |
-| Full event plumbing | Phase 2 Rust events remain a synchronous callback foundation. Phase 6 adds JS listeners, `Event`, capture/target/bubble dispatch, `once`/`passive`, and microtasks/timers inside `vanta-js`, but JS listeners live in `Runtime.listeners` and are separate from the Phase 2 DOM listener map. No browser/render integration loop, UI event classes (`MouseEvent`, `KeyboardEvent`, input), default actions, inline handler attributes, window event targets, or shadow-DOM retargeting (`composed` is stored but unused). | Dispatching from Rust with only Phase 2 listeners does not invoke JS listeners, and vice versa; `Runtime::dispatch_event` must be used for JS events. Rendering does not yet drive or observe the JS event loop. |
+| Advanced DOM APIs | No shadow DOM, custom elements, mutation observers, ranges, or cross-window adoption. `insertAdjacentHTML` exists; `document.write`/`writeln` only append to `body` after parsing. | Not available; `Document::import_node` and `innerHTML`/`outerHTML` are the available copy/replacement operations. |
+| Full event plumbing | Phase 2 Rust events remain a synchronous callback foundation. Phase 6 adds JS listeners, `Event`, capture/target/bubble dispatch, `once`/`passive`, and microtasks/timers inside `vanta-js`, but JS listeners live in `Runtime.listeners` and are separate from the Phase 2 DOM listener map. Phase 15 adds `MouseEvent`/`KeyboardEvent` constructors with button/modifier fields, checkbox/radio default toggling, and form GET navigation; still no browser/render integration loop, `CustomEvent` hierarchy, `DOMContentLoaded`/`load`, `isTrusted`, inline handler attributes beyond Phase 14, window event targets, or shadow-DOM retargeting (`composed` is stored but unused). | Dispatching from Rust with only Phase 2 listeners does not invoke JS listeners, and vice versa; `Runtime::dispatch_event` must be used for JS events. Rendering does not yet drive or observe the JS event loop. |
 | `<selectedcontent>` | Experimental select behavior is not implemented; the reviewed live parsing specification snapshot does not describe it. | Four `webkit02.dat` fixture cases (`#44`–`#47`) fail. Revisit when specification and upstream fixtures align. |
 | Encoding | HTML and CSS input is UTF-8 `&str`. `vanta-network::Response::text` accepts only UTF-8/us-ascii charset parameters, strips a leading BOM, and rejects other charsets/invalid UTF-8. No WHATWG Encoding sniffing/decoding, BOM byte sniffing for other encodings, meta charset, or legacy encoding conversion. | Non-UTF-8 pages fail with `NetworkError::UnsupportedCharset`/`InvalidText` instead of decoding; CSS stylesheet bytes use the same UTF-8 text check. `stylesheet_bytes.json` is skipped by the CSS probe. |
 | Streaming | No incremental/pull HTML or CSS parser tied to network input. | Complete strings must be available; fragment and stylesheet parsing are synchronous. |
 | Sanitizer | Serialization, `innerHTML`, and `outerHTML` are not HTML sanitizers and make no safety guarantee for embedding output in HTML. CSS parsing is not a sanitizer either. | Do not treat output as sanitized HTML/CSS. |
 | Fuzzing/property tests | No cargo-fuzz targets or property test suite are present. | Panic freedom is covered by hand-written edge cases and external fixture probes, not exhaustive fuzzing. |
-| Later subsystems | JavaScript exists for the documented Phase 6 subset only (see section 11); renderer adds Phase 10 images/web fonts and Phase 11 default fonts/chrome; layout exists for Phase 4 scope (grid and sticky are gaps below); networking and page loading exist for the documented Phase 7 subset plus Phase 9 policy and Phase 10 assets. Phase 8 adds browser shell code (headless session tested; winit/GPU window path compile/lint-only on this VM) and SQLite history/session persistence; Phase 11 rebuilds chrome/error pages and bundles default fonts; CSP is a subset, and permissions, sandboxing, and site isolation do not exist. | No full modern-website compatibility claim exists. |
+| Later subsystems | JavaScript exists for the documented Phase 6–15 subset only (see section 11); renderer adds Phase 10 images/web fonts, Phase 11 default fonts/chrome, and Phase 15 lossy WebP; layout exists for Phase 4 scope plus Phase 15 grid and sticky insets; networking and page loading exist for the documented Phase 7 subset plus Phase 9 policy and Phase 10 assets. Phase 8 adds browser shell code (headless session tested; winit/GPU window path compile/lint-only on this VM) and SQLite history/session persistence; Phase 11 rebuilds chrome/error pages and bundles default fonts; CSP is a subset, and permissions, sandboxing, and site isolation do not exist. | No full modern-website compatibility claim exists. |
 
 ## 2. Phase 5 renderer gaps
 
@@ -27,7 +27,7 @@ decisions are in ADR-0014 through ADR-0040.
 | --- | --- | --- |
 | GPU path verification | The wgpu headless renderer and the winit window path compile and pass clippy, but were not executed on the build VM: no wgpu adapter was available (`GpuError::NoAdapter`) and no display server exists. The GPU smoke test prints a skip and returns. | Shader execution, texture readback, atlas sampling, clipping in WGSL, surface configuration, and presentation are unverified at runtime; the CPU reference rasterizer is the only executed paint path. |
 | Text / fonts | **Updated by Phase 10/11:** embedded Space Grotesk (Regular/Medium/Bold) and JetBrains Mono (Regular/Medium) are the default page/UI faces, author TTF/OTF/WOFF web fonts load through `FontStore`, and the 5×7 bitmap font is only a last-resort fallback. Remaining gaps: WOFF2/CFF2, system font discovery, complex shaping (Arabic/Indic/ligatures/bidi), variable fonts, full fallback chains, text-decoration, subpixel positioning. Glyphs outside bundled/web-font coverage fall back to bitmap or `missing_glyphs`. | Latin and chrome text now use real outlined fonts; complex scripts, WOFF2 sites, and non-Latin fallback remain limited. |
-| Images | In-house PNG decoder supports only non-interlaced 8-bit grayscale/RGB/gray+alpha/RGBA and indexed 1/2/4/8-bit with `PLTE`/`tRNS`, filters 0–4. 16-bit depth, Adam7 interlacing, JPEG, GIF, WebP, SVG, animated images, and ICC/color management are unsupported (`ImageError::Unsupported` where applicable). No resource loading, fetch, caching, or `<img>` intrinsic-size layout exists; image resources are registered explicitly via `ImageId`/`ImageTable`. Images without resources draw a gray placeholder and emit `image-placeholder`. Canvas is laid out only as a normal CSS box, not a replaced element. PNG/inflate are not fuzzed yet. | Real web images cannot be loaded or decoded beyond the PNG subset. Pages without registered images show placeholders. |
+| Images | In-house PNG decoder supports only non-interlaced 8-bit grayscale/RGB/gray+alpha/RGBA and indexed 1/2/4/8-bit with `PLTE`/`tRNS`, filters 0–4. Phase 10 adds baseline JPEG, first-frame GIF, SVG-for-`<img>`, and WebP container validation; Phase 15 adds lossy VP8 key-frame decoding (including `VP8X` + uncompressed `ALPH` alpha). 16-bit PNG, Adam7 interlacing, WebP VP8L lossless/animated/compressed-alpha, progressive JPEG, animated GIF, SVG text/CSS/filters, and ICC/color management remain unsupported (`ImageError::Unsupported` where applicable). PNG/inflate/WebP are not fuzzed yet. | Real web images now include PNG/JPEG/GIF/SVG subset and lossy WebP; lossless WebP and other formats still show placeholders or image errors. |
 | Compositing and paint | Paint order is Phase 4's basic stacking order; no full CSS stacking order, `opacity` layers, transforms, blend modes, filters, rounded corners, paths, outlines, box-shadows, visibility/opacity handling, or background images/gradients. Backgrounds are solid fills over the border box with no `background-clip`/`background-origin`; borders are four solid color strips only. There is no CSS background propagation from `body` to the viewport (canvas defaults to opaque white). Inline box backgrounds use the union rectangle of fragments. No antialiasing. | Only simple solid-color pages paint accurately. Layered transparency beyond per-color alpha is not modeled. |
 | Clipping | Axis-aligned clip rectangles only, derived from Phase 4 `clip_rect` (padding box) and the viewport. No rounded clips, `clip-path`, border-radius clipping, `overflow: clip` margin nuances, or non-rectangular masks. The clip stack is precomputed cumulatively (effective depth ≤ 1 command frame) with a 256-entry rasterizer safety cap. | Clipping matches Phase 4's rectangular overflow model only. |
 | Dirty regions | `DamageTracker`/`DirtyRegion` and `Canvas::paint_dirty` exist and are measured on the CPU path, but layout emits no damage rectangles and the window path redraws the full list on every redraw request. Dirty paint replays the whole command list clipped to the damaged region; there are no retained layers or GPU partial repaint. Merging touching/overlapping rects over-damages; more than 64 rectangles merge into one bounding rectangle. | Only callers that supply their own accurate damage get partial repaint. Window redraws are full-frame. |
@@ -40,8 +40,8 @@ decisions are in ADR-0014 through ADR-0040.
 
 | Area | Gap | Effect |
 | --- | --- | --- |
-| Grid layout | `display: grid` is parsed/computed and builds a `GridFallback` box, but there are no grid tracks, placement, spanning, gaps, alignment, or track sizing. `UnsupportedDisplayGrid` is reported. | Grid containers are laid out as normal block containers; never claim grid layout. |
-| Sticky positioning | `position: sticky` is parsed/computed, but layout leaves the box in normal flow and reports `UnsupportedPositionSticky`. No inset/sticky constraints or scroll-edge behavior. | Sticky elements do not stick. |
+| Grid layout | Phase 15 implements common CSS grid: `px`/`%`/`auto`/`fr` tracks, `repeat()`/`minmax()`/`auto-fill`/`auto-fit`, explicit/implicit rows and columns, spans, gaps, row/column auto-flow, `grid-template-areas`, and alignment. Missing: subgrid, full dense-packing nuances, `min-content`/`max-content`/`fit-content()` track keywords, some percentage/indefinite-size edge cases, and full CSS Grid conformance. | Common page grids (including BBC's top-story grid) lay out as grids; complex grids remain approximate. |
+| Sticky positioning | Phase 15 applies `position: sticky` inset offsets in normal flow without the `UnsupportedPositionSticky` diagnostic. There is no scroll-container clamping or scroll-edge sticking behavior yet. | Sticky elements get their inset offset but do not stay pinned while scrolling. |
 | Flexbox beyond supported properties | Flexbox implements all flex properties in `vanta-style`, but has no min/max sizes, `aspect-ratio`, `flex-basis: content`, percentage gaps, baseline alignment, `safe`/`unsafe` overflow alignment, or column wrapping when container height is auto. Shrink redistribution is an iterative clamp loop capped at 8 passes. | Core flexbox cases are tested; full CSS Flexbox conformance is not claimed. |
 | Inline formatting | No bidi, shaping, kerning, text-decoration, break-word/hyphenation, or full white-space segment rules. Greedy wrapping breaks only at collapsible spaces; preserved spaces in `pre`/`pre-wrap` are not break opportunities in the same way as browsers. Inline elements contribute horizontal margin/padding/border edges only; vertical inline edges are excluded from line height. `vertical-align` supports baseline/top/middle/bottom/text-top/text-bottom/sub/super and length/percentage shifts with approximate x-height and line-box centring. `text-align: justify` falls back to start with `UnsupportedTextAlignJustify`. | Text geometry approximates simple Latin inline flow; complex scripts and inline vertical boxes are not accurate. |
 | Block formatting | Floats (`left`/`right`) and `clear` (`left`/`right`/`both`) are implemented with simplified placement, per-BFC float tracking, line-box shortening, and float height contribution. No full CSS float avoidance/clearance edge cases, shape-outside, writing modes, or full CSS table layout (column spanning, `cellpadding`/`cellspacing`, complex row/column sizing). Margin collapsing covers sibling, parent/first/last-child, and empty-block collapse-through cases; other CSS margin-collapse exception combinations are not exhaustively implemented. | Normal block pages and common float layouts work; complex float/table interactions remain approximate. |
@@ -140,8 +140,9 @@ decisions are in ADR-0014 through ADR-0040.
   `float`, `clear`, `vertical-align`, multi-layer background longhands,
   `linear-gradient()`/`radial-gradient()`, explicit `background-size`
   lengths, and `vh`/`vw` units. `display` computes
-  `none`/`inline`/`block`/`inline-block`/`flex`/`grid`; `grid` layout is a
-  known gap above, and only `display: none` marks `layout_excluded`.
+  `none`/`inline`/`block`/`inline-block`/`flex`/`grid`; Phase 15 implements
+  common grid layout (limits above), and only `display: none` marks
+  `layout_excluded`.
 - **Background and legacy attributes:** background layers paint last-to-first;
   gradients use CPU per-pixel interpolation (GPU uses an average colour). No
   `background-clip`/`background-origin`/`background-attachment`, repeating
@@ -377,15 +378,15 @@ Summary of what is not implemented or limited:
 
 | Area | Gap | Effect |
 | --- | --- | --- |
-| Unsupported syntax | Supported by Phase 14: spread/rest, array/object/parameter destructuring, optional chaining, nullish coalescing, template literals (untagged), classes (`extends`/`super`, statics, getters/setters), `for...in`, object shorthand/computed/method/getter/setter literals, arrow parameters with destructuring/rest/defaults, and regex lookahead/backreferences. Still unsupported: generators/`yield`, `async`/`await`, BigInt literals, `new.target`, class fields, private members, tagged templates, `with`, `import`/`export`, HTML comments, line-continuation escapes, `Function` constructor/`eval`. | Modern framework bundles still fail to parse; BBC News reports 43 syntax errors across Next.js bundles. |
-| Built-ins | Added in Phase 14: `Symbol(description)` (minimal object, not a primitive symbol), `Object.freeze`/`isFrozen`/`getOwnPropertyNames`, `Array.splice`/`unshift`, `String.substr`, regex-aware `replace`/`split`, `setInterval`/`clearInterval`, `navigator` basics, `URL`/`URLSearchParams`/`Headers`/`location`, `fetch`/`XMLHttpRequest`, and URI encode/decode functions. Still missing: `Map`/`Set`/`WeakMap`/`WeakSet`, `Date`, `Proxy`/`Reflect`, `Intl`, typed arrays/`ArrayBuffer`, `BigInt`, full `Symbol`/well-known symbols, `performance`/`history`, `AbortController`, `Array.flat`/`flatMap`/`fill`/iterators, `String.search`, and `eval`. | Many libraries still fail; BBC reports 2 `ReferenceError`s after parsing failures. |
-| Semantics gaps | Classes/`super` calls and methods work, object literal getters/setters/shorthand/computed keys work, and `Promise` resolution adopts another promise. Still missing: full property-descriptor invariants, `Object.seal`/`preventExtensions`, class fields, full symbol keys/well-known symbols, `Proxy` traps, complete hole handling in all array helpers, and exact `Object.prototype.toString`/`console` formatting. | Some ES edge cases differ from ECMAScript. |
+| Unsupported syntax | Supported by Phase 14–15: spread/rest, array/object/parameter destructuring, optional chaining, nullish coalescing, template literals (tagged and untagged), classes (`extends`/`super`, statics, getters/setters, fields, static blocks), `for...in`, object shorthand/computed/method/getter/setter literals, arrow parameters with destructuring/rest/defaults, regex lookahead/backreferences, generators/`yield`/`yield*`, `async`/`await`, async generators/`for await`, `&&=`/`||=`/`??=`, and regex empty-class handling. Still unsupported: BigInt literals, `new.target`, private members, `with`, `import`/`export`, HTML comments, line-continuation escapes, `Function` constructor/`eval`. | BBC's 49 external scripts parse with 0 syntax failures after Phase 15; remaining BBC errors are runtime `ReferenceError`s (`Function`, `WeakMap`). |
+| Built-ins | Added in Phase 14–15: `Symbol(description)` (minimal object, not a primitive symbol), `Object.freeze`/`isFrozen`/`getOwnPropertyNames`/`assign`/`entries`/`values`/`fromEntries`, `Array.splice`/`unshift`/`from`/`flat`/`flatMap`/`findIndex`/`at`, `String.substr`/`padStart`/`padEnd`/`includes`/`startsWith`/`endsWith`/`repeat`, regex-aware `replace`/`split`, `setInterval`/`clearInterval`, `navigator` basics, `URL`/`URLSearchParams`/`Headers`/`location`, `fetch`/`XMLHttpRequest`, URI encode/decode functions, `Map`/`Set` with iteration, `Date` basics, and `Promise.all`/`race`/`allSettled`. Still missing: `WeakMap`/`WeakSet`, `Proxy`/`Reflect`, `Intl`, typed arrays/`ArrayBuffer`, `BigInt`, full `Symbol`/well-known symbols, `performance`/`history`, `AbortController`, `Array.fill`/`copyWithin`/iterators, `String.search`, and `eval`. | BBC still reports 4 `ReferenceError`s (`Function` once, `WeakMap` three times). |
+| Semantics gaps | Classes/`super` calls and methods, class fields/static blocks, object literal getters/setters/shorthand/computed keys, generators, async functions, and `Promise` resolution/adoption work. Still missing: full property-descriptor invariants, `Object.seal`/`preventExtensions`, full symbol keys/well-known symbols, `Proxy` traps, complete hole handling in all array helpers, and exact `Object.prototype.toString`/`console` formatting. | Some ES edge cases differ from ECMAScript. |
 | Strings | UTF-8 scalar-value length/indexing/slicing instead of UTF-16 code units; no surrogate values. | Results differ for astral-plane (non-BMP) characters and UTF-16 code-unit idioms. |
 | Memory model | `Rc`/`RefCell` reference counting with no GC; cyclic objects, closures, and prototype references leak until the whole `Runtime` is dropped. No heap quota, object count, or allocation accounting. `arguments`, wrapper caches, and timers can hold references alive. | Long-lived runtimes with cyclic object graphs grow without bound; no measured memory per object. |
-| Parser/interpreter limits | Parser nesting cap 64, call depth 256, JSON depth 256, prototype guard 10,000, array helper iteration cap 10,000,000, string repeat/pad cap 1,000,000; `run_event_loop` cap 10,000 timer tasks, microtask cap 10,000 per checkpoint. No bytecode/JIT; tree-walking with per-call AST cloning is slow. | Deeply nested legitimate scripts fail early; infinite timers/microtasks end with a recorded `RangeError`; performance is benchmark-baseline only. |
-| Promises/event loop | Promise constructor/`then`/`catch`/`finally` with promise adoption; `setInterval`/`clearInterval` and `setTimeout`/`clearTimeout`; `fetch`/async XHR use the host network hook. No `all`/`race`/`allSettled`/`any`, no async/await, no unhandled-rejection reporting, no HTML timer nesting clamp, no real wall-clock scheduling while the browser is idle, and no worker/stream task sources. | Timers only advance when the host calls `advance_time`/`run_event_loop` or during loader script execution; unhandled rejections are silent. |
-| DOM bindings | Added in Phase 14: `innerHTML`/`outerHTML` get/set, `insertAdjacentHTML`, `nextElementSibling`/`previousElementSibling`, `dataset`, `attributes`, live `value`/`checked`/`selected`, `form`/`elements`, `createElement`/`createTextNode`/`createComment`, `append`/`prepend`, `click`/`submit`/`requestSubmit`/`focus`/`blur`, `document.cookie`, `activeElement`, and `window` listener methods. Still missing: `style.cssText`, live `children`/`childNodes`/`querySelectorAll` collections, `closest`/`matches`/`contains`, `insertBefore`/`replaceChild`, `remove()`, `cloneNode`, `DocumentFragment`, `scrollIntoView`, and `NodeList`/`HTMLCollection`/`DOMException` classes. `style` still has only 16 camelCase properties, and forms lack browser-default GET navigation. | Broad scripts work more often, but live-collection and layout-control APIs still fail; `hn.js` handlers have their APIs, while BBC bundles fail mostly on missing syntax/browser globals. |
-| Events | `addEventListener`/`removeEventListener`, inline `on<type>` handlers, `onclick`, bubbling/capture/once/passive, `preventDefault`, and host click/key/input/submit/focus/blur/wheel dispatch exist; `window` supports listener registration/dispatch in the runtime. Still no `MouseEvent`/`KeyboardEvent`/`CustomEvent` constructor hierarchy, no `DOMContentLoaded`/`load`, no `isTrusted` distinction, no shadow retargeting, no checkbox/radio default toggling or form GET navigation, and JS listeners remain separate from Phase 2 Rust listeners. | Interactive page scripts can update the DOM and handle clicks/forms, but browser-default behaviors and full event classes are incomplete. |
+| Parser/interpreter limits | Parser nesting cap 128 (lowered from 256 to avoid debug stack overflow on deeply nested bundles), call depth 256, JSON depth 256, prototype guard 10,000, array helper iteration cap 10,000,000, string repeat/pad cap 1,000,000; `run_event_loop` cap 10,000 timer tasks, microtask cap 10,000 per checkpoint. No bytecode/JIT; tree-walking with per-call AST cloning is slow. | Deeply nested legitimate scripts fail early; infinite timers/microtasks end with a recorded `RangeError`; performance is benchmark-baseline only. |
+| Promises/event loop | Promise constructor/`then`/`catch`/`finally` with promise adoption, `Promise.all`/`race`/`allSettled`, and `async`/`await`; `setInterval`/`clearInterval` and `setTimeout`/`clearTimeout`; `fetch`/async XHR use the host network hook. Still no `Promise.any`, unhandled-rejection reporting, HTML timer nesting clamp, real wall-clock scheduling while the browser is idle, or worker/stream task sources. | Timers only advance when the host calls `advance_time`/`run_event_loop` or during loader script execution; unhandled rejections are silent. |
+| DOM bindings | Added in Phase 14–15: `innerHTML`/`outerHTML` get/set, `insertAdjacentHTML`, `nextElementSibling`/`previousElementSibling`, `dataset`, `attributes`, live `value`/`checked`/`selected`, `form`/`elements`, `createElement`/`createTextNode`/`createComment`, `append`/`prepend`, `insertBefore`/`replaceChild`, `remove`, `cloneNode`, `contains`, `matches`, `closest`, `scrollIntoView` (safe no-op), `click`/`submit`/`requestSubmit`/`focus`/`blur`, `document.cookie`, `activeElement`, `document.write`/`writeln` (append to `body` after parsing), and `window` listener methods. Still missing: `style.cssText`, live `children`/`childNodes`/`querySelectorAll` collections, `DocumentFragment`, and `NodeList`/`HTMLCollection`/`DOMException` classes. `style` still has only 16 camelCase properties; form GET navigation is supported, POST is not. | Broad scripts work more often; live-collection and layout-control APIs still fail; BBC bundles now fail only on missing runtime globals (`Function`, `WeakMap`). |
+| Events | `addEventListener`/`removeEventListener`, inline `on<type>` handlers, `onclick`, bubbling/capture/once/passive, `preventDefault`, and host click/key/input/submit/focus/blur/wheel dispatch exist; `window` supports listener registration/dispatch in the runtime. Phase 15 adds `MouseEvent`/`KeyboardEvent` constructors with button/modifier fields, checkbox/radio default toggling with `change`, and form GET navigation unless canceled. Still no `CustomEvent` hierarchy, `DOMContentLoaded`/`load`, `isTrusted` distinction, shadow retargeting, and JS listeners remain separate from Phase 2 Rust listeners. | Interactive page scripts can update the DOM and handle clicks/forms; full event classes and default actions remain incomplete. |
 | Testing and integration | No test262 harness/score, no fuzzing/property suite, no real-page corpus, no `document.currentScript`, no ES modules, no source maps, no Node differential beyond one fixture (used only as test expectation, never a dependency), no browser/render loop integration. Phase 7 `PageLoader` adds page-load classic `<script>` execution after parsing, but not parser-integrated scheduling or module scripts. | No ECMAScript conformance percentage or real-website compatibility claim; The Phase 8 shell executes page-load scripts through `PageLoader` only and does not pump JS timers/microtasks on wall-clock schedules while idle; DOM/JS event classes and default actions remain a narrow subset. |
 
 
@@ -513,23 +514,25 @@ startup, memory-per-tab, or binary-size measurement was taken.
   fuzz targets ran for 10 seconds each; there is no long-running fuzzing/CI
   corpus, no MSRV CI matrix beyond local Rust 1.89+ build, and no proof of
   absence of bugs.
-- **Real pages:** eight site views were rendered headlessly in Phase 14
+- **Real pages:** eight site views were rendered headlessly in Phase 15
   (example.com, Hacker News, rust-lang.org, GNU mirror, Wikipedia Web browser,
-  BBC News, error page, loading page). example.com/Hacker News/rust-lang.org
-  now report `page_errors: 0`; BBC News still reports 66 page errors and only
-  renders a partial first paint (see `docs/VISUAL_FIDELITY.md`). No interactive
-  browser-window session, GPU path, or modern-site compatibility claim was
-  verified.
+  BBC News, error page, loading page). example.com/Hacker News/rust-lang.org/
+  GNU/Wikipedia report `page_errors: 0`; BBC News reports 4 page errors
+  (`Function` once, `WeakMap` three times), 20 loaded images, 51 of 58 scripts
+  executed, and 55 `UnsupportedBlockInsideInline` layout diagnostics (see
+  `docs/VISUAL_FIDELITY.md`). No interactive browser-window session, GPU path,
+  or modern-site compatibility claim was verified.
 
 
 ## Phase 10 image and font gaps
 
 - **Image decoding:** JPEG supports baseline SOF0/SOF1 only (progressive,
   arithmetic, lossless, 12-bit, and non-interleaved multi-scan are rejected);
-  GIF decodes the first frame only (animation ignored); WebP validates the
-  RIFF container and VP8/VP8L headers but does **not** decode pixels (returns
-  `ImageError::Unsupported`); SVG supports a small shape/path subset without
-  `<text>`, gradients, CSS, filters, external resources, or DTD/entities.
+  GIF decodes the first frame only (animation ignored); Phase 15 WebP decodes
+  lossy VP8 key frames (including `VP8X` + uncompressed `ALPH` alpha) but not
+  VP8L lossless, VP8L-compressed alpha, or animation; SVG supports a small
+  shape/path subset without `<text>`, gradients, CSS, filters, external
+  resources, or DTD/entities.
 - **Image layout/paint:** `<img>` intrinsic sizing uses decoded pixel
   dimensions; HTML `width`/`height` attributes map to CSS pixels; CSS
   `min/max-width`, `aspect-ratio`, `srcset`/`picture`, lazy loading, and
@@ -550,8 +553,9 @@ startup, memory-per-tab, or binary-size measurement was taken.
   bounded by a visited set/depth limit. Phase 14 adds `data:` URL decoding for
   images; data URL fonts and other schemes remain unsupported.
 - **Real-site evidence:** the Phase 10 seven-site run loaded images on six
-  sites and web fonts on rust-lang; BBC's WebP images and MDN/BBC WOFF2 fonts
-  remain placeholders/fallback. See `docs/COMPATIBILITY_PHASE10.md`.
+  sites and web fonts on rust-lang; Phase 15 decodes BBC's lossy WebP images
+  (20 loaded on BBC News). MDN/BBC WOFF2 fonts remain fallback. See
+  `docs/COMPATIBILITY_PHASE10.md`.
 
 
 ## Phase 11 chrome and default-font gaps (2026-12-16)
@@ -611,39 +615,62 @@ startup, memory-per-tab, or binary-size measurement was taken.
 
 ## Phase 14 scripting and real-page gaps (2026-12-16)
 
-- **JavaScript subset:** generators, `async`/`await`, BigInt, `Map`/`Set`/
-  `WeakMap`/`WeakSet`, `Date`, `Proxy`/`Reflect`, `Intl`, typed arrays,
-  `Function`/`eval`, full `Symbol`/well-known symbols, class fields/private
-  members, tagged templates, and ES modules (`type="module"` scripts are
-  skipped) are not implemented. BBC News has 43 syntax errors and 2
-  `ReferenceError`s from modern Next.js bundles.
+- **JavaScript subset:** Phase 15 adds generators, `async`/`await`, `Map`/`Set`,
+  `Date`, tagged templates, class fields/static blocks, async generators, and
+  `Promise.all`/`race`/`allSettled`. Still missing: `WeakMap`/`WeakSet`,
+  `Proxy`/`Reflect`, `Intl`, typed arrays, `BigInt`, `Function`/`eval`, full
+  `Symbol`/well-known symbols, private members, and ES modules
+  (`type="module"` scripts are skipped). BBC News now has 0 syntax errors and
+  4 `ReferenceError`s (`Function` once, `WeakMap` three times).
 - **DOM/form limits:** `innerHTML`/`outerHTML` parse fragments with `vanta-html`
   but are not sanitizers; `querySelectorAll`, `children`, and `childNodes`
-  remain snapshots; `insertBefore`/`replaceChild`/`remove`/`cloneNode`/
-  `scrollIntoView` are missing; checkboxes/radios have live `checked` state but
-  no browser-default toggling; a form `submit` event can be handled or
-  prevented, but an un-prevented form does not navigate to its `action` URL.
-  `dataset` writes are flushed to attributes when the DOM is next observed
-  (for example after event dispatch or `getAttribute`), because there is no
-  Proxy trap for immediate interception.
-- **Events/timers:** no `MouseEvent`/`KeyboardEvent`/`CustomEvent` classes, no
-  `DOMContentLoaded`/`load` events, no `isTrusted`, no shadow retargeting, and
-  no wall-clock timer pumping while the browser sits idle; intervals and
-  timeouts run under the deterministic virtual clock. Pointer button/modifier
-  fields are minimal.
+  remain snapshots; Phase 15 adds `insertBefore`/`replaceChild`/`remove`/
+  `cloneNode`/`contains`/`matches`/`closest`/`scrollIntoView` (no-op hook),
+  checkbox/radio default toggling, and form GET navigation. POST forms and
+  `DocumentFragment` are still missing. `dataset` writes are flushed to
+  attributes when the DOM is next observed (for example after event dispatch
+  or `getAttribute`), because there is no Proxy trap for immediate
+  interception.
+- **Events/timers:** Phase 15 adds `MouseEvent`/`KeyboardEvent` constructors
+  with button/modifier fields; still no `CustomEvent` hierarchy,
+  `DOMContentLoaded`/`load` events, `isTrusted`, shadow retargeting, or
+  wall-clock timer pumping while the browser sits idle; intervals and timeouts
+  run under the deterministic virtual clock.
 - **Network:** `fetch`/XHR are sequential and fully buffered through the loader
   host; no streams, SSE, WebSocket, `AbortController`, preflight issuance,
   binary `responseType`, upload progress, or persistent HTTP cache. Script
   requests still honor CSP `connect-src`, CORS, mixed-content, Origin, and
   cookie/credential rules; a runtime with no installed host rejects requests.
-- **Layout/CSS for real pages:** CSS grid and sticky positioning are still
-  unsupported, so BBC News leaves its top-story grid blank and Wikipedia
-  reports four layout diagnostics; WebP images are not decoded so BBC loads
-  only 1 image and reports 21 image errors. `visibility: hidden|collapse` and
-  UA `noscript { display: none; }` now hide content, and `data:` image URLs
+- **Layout/CSS for real pages:** Phase 15 adds common CSS grid and sticky
+  inset offsets, plus lossy WebP decoding. BBC News now renders its top-story
+  grid with real photos (20 images, 51/58 scripts, 4 page errors, 55
+  `UnsupportedBlockInsideInline` diagnostics); Wikipedia has 2
+  `UnsupportedBlockInsideInline` diagnostics. `visibility: hidden|collapse`
+  and UA `noscript { display: none; }` hide content, and `data:` image URLs
   decode, but `data:` fonts/other schemes remain unsupported.
 - **Screenshots:** eight PNG + TXT pairs are in `docs/screenshots/`
-  (`plain-wikipedia-web-browser` and `plain-bbc-news` added in Phase 14).
-  BBC News is an honest partial first paint (navigation/headline only, large
-  blank grid area), not full fidelity. GNU still uses the local mirror because
+  (`plain-wikipedia-web-browser` and `plain-bbc-news` added in Phase 14,
+  refreshed in Phase 15). BBC News is an improved first paint with real grid
+  columns and photos, but still has a large blank header band and clipped
+  edges, not full fidelity. GNU still uses the local mirror because
   `www.gnu.org` timed out from the sandbox.
+
+## Phase 15 grid, WebP, JavaScript, and DOM gaps (2026-12-16)
+
+- **Grid:** common tracks/placement/gaps/alignment/areas work, including
+  min-content-based auto track sizing with max-content growth limits. Missing:
+  subgrid, full dense packing, `min-content`/`max-content`/`fit-content()`
+  track keywords, and full CSS Grid conformance.
+- **Sticky:** `position: sticky` applies inset offsets in normal flow only; no
+  scroll-container clamping or scroll-edge behavior.
+- **WebP:** lossy VP8 key frames and `VP8X` + uncompressed `ALPH` decode;
+  VP8L lossless, VP8L-compressed alpha, and animation return typed
+  `Unsupported` errors. Malformed/truncated containers and streams are tested.
+- **JavaScript:** `WeakMap`/`WeakSet`, `Function`, `eval`, `Proxy`/`Reflect`,
+  `Intl`, typed arrays, BigInt, private class members, and ES modules remain
+  missing. `document.write` appends to `body` after parsing, not at parser
+  position. `scrollIntoView` is a safe no-op hook. Form navigation is GET only.
+- **BBC residual:** 4 page errors (`Function` once, `WeakMap` three times), 7
+  scripts not executed (3 unsupported types, 4 throwing), 55
+  `UnsupportedBlockInsideInline` diagnostics, and visual blank header band /
+  clipped card edges.

@@ -12,6 +12,7 @@ mod finishing;
 mod flex;
 pub mod font;
 pub mod geometry;
+mod grid;
 pub mod tree;
 
 pub use engine::{

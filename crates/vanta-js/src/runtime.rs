@@ -144,6 +144,8 @@ pub struct Runtime {
     pub(crate) rng_state: u64,
     pub(crate) env: EnvRef,
     pub(crate) network_host: Option<NetworkHostRef>,
+    /// Active generator yield collectors (innermost last).
+    pub(crate) yield_stack: Vec<Vec<Value>>,
 }
 
 impl Default for Runtime {
@@ -258,6 +260,7 @@ impl Runtime {
             rng_state: 0x9E37_79B9_7F4A_7C15,
             env: global_env,
             network_host: None,
+            yield_stack: Vec::new(),
         };
         crate::builtins::init(&mut runtime);
         crate::dom::init_prototypes(&mut runtime);
@@ -735,7 +738,8 @@ impl Runtime {
         Value::Object(self.new_array(items))
     }
 
-    /// Collects array elements 0..length from an object, or chars from a string.
+    /// Collects elements from an array, string, Map, Set, generator, iterator
+    /// object, or an object exposing a callable `Symbol.iterator` key.
     pub(crate) fn iterable_values(
         &mut self,
         doc: &mut Document,
@@ -744,28 +748,124 @@ impl Runtime {
         match value {
             Value::String(text) => Ok(text.chars().map(|c| Value::string(c.to_string())).collect()),
             Value::Object(obj) => {
-                let length = match obj.borrow().kind {
-                    ObjectKind::Array { length } => length as usize,
-                    _ => {
-                        return Err(self.type_error(
-                            "value is not iterable (only arrays and strings are supported)",
-                        ));
-                    }
+                let (class, array_length) = {
+                    let borrow = obj.borrow();
+                    let length = match &borrow.kind {
+                        ObjectKind::Array { length } => Some(*length as usize),
+                        _ => None,
+                    };
+                    (borrow.class.clone(), length)
                 };
-                let mut out = Vec::with_capacity(length);
-                for index in 0..length {
-                    self.consume_step()?;
-                    let key = index.to_string();
-                    let item = self.get_property(doc, value, &key)?;
-                    out.push(item);
+                if let Some(length) = array_length {
+                    let mut out = Vec::with_capacity(length);
+                    for index in 0..length {
+                        self.consume_step()?;
+                        let key = index.to_string();
+                        let item = self.get_property(doc, value, &key)?;
+                        out.push(item);
+                    }
+                    return Ok(out);
                 }
-                Ok(out)
-            }
-            _ => {
+                if class == "Map" {
+                    if let Some(entries) = self.hidden_property_value(obj, "__vanta_map_entries") {
+                        return self.iterable_values(doc, &entries);
+                    }
+                    return Ok(Vec::new());
+                }
+                if class == "Set" {
+                    if let Some(items) = self.hidden_property_value(obj, "__vanta_set_values") {
+                        return self.iterable_values(doc, &items);
+                    }
+                    return Ok(Vec::new());
+                }
+                if class == "Generator" || class == "Iterator" {
+                    return self.iterate_next_object(doc, value);
+                }
+                let iterator_key = self.get_property(doc, value, "@@iterator")?;
+                if iterator_key.is_callable() {
+                    let iterator = self.call_value(doc, &iterator_key, value.clone(), &[])?;
+                    return self.iterate_next_object(doc, &iterator);
+                }
                 Err(self
-                    .type_error("value is not iterable (only arrays and strings are supported)"))
+                    .type_error("value is not iterable (only arrays, strings, Map, Set, iterators, and Symbol.iterator objects are supported)"))
             }
+            _ => Err(self.type_error("value is not iterable")),
         }
+    }
+
+    pub(crate) fn hidden_property_value(&self, object: &ObjRef, key: &str) -> Option<Value> {
+        let borrow = object.borrow();
+        match borrow.own_property(key) {
+            Some(Property {
+                kind: PropertyKind::Data { value, .. },
+                ..
+            }) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_hidden_property(&self, object: &ObjRef, key: &str, value: Value) {
+        object
+            .borrow_mut()
+            .define_property(key, Property::data_with(value, true, false, true));
+    }
+
+    fn iterate_next_object(
+        &mut self,
+        doc: &mut Document,
+        iterator: &Value,
+    ) -> Result<Vec<Value>, JsError> {
+        let mut out = Vec::new();
+        for _ in 0..MAX_ARRAY_LENGTH {
+            self.consume_step()?;
+            let next = self.get_property(doc, iterator, "next")?;
+            if !next.is_callable() {
+                return Err(self.type_error("iterator has no callable next method"));
+            }
+            let result = self.call_value(doc, &next, iterator.clone(), &[])?;
+            let done = self.get_property(doc, &result, "done")?.truthy();
+            let value = self.get_property(doc, &result, "value")?;
+            if done {
+                return Ok(out);
+            }
+            out.push(value);
+        }
+        Err(self.range_error("iterator exceeded the supported element limit"))
+    }
+
+    /// Builds an iterator object with `next()` over a fixed list of values.
+    pub(crate) fn make_iterator_value(&self, items: Vec<Value>) -> Value {
+        let state = Rc::new(RefCell::new((items, 0usize)));
+        let next_state = state.clone();
+        let next = self.make_native_function(
+            "next",
+            0,
+            Rc::new(move |rt, _doc, _this, _args| {
+                let mut borrow = next_state.borrow_mut();
+                if borrow.1 < borrow.0.len() {
+                    let value = borrow.0[borrow.1].clone();
+                    borrow.1 += 1;
+                    Ok(iteration_result(rt, value, false))
+                } else {
+                    Ok(iteration_result(rt, Value::Undefined, true))
+                }
+            }),
+        );
+        let returned = state;
+        let return_fn = self.make_native_function(
+            "return",
+            0,
+            Rc::new(move |rt, _doc, _this, _args| {
+                let mut borrow = returned.borrow_mut();
+                borrow.1 = borrow.0.len();
+                Ok(iteration_result(rt, Value::Undefined, true))
+            }),
+        );
+        let mut object = Object::new(Some(self.intrinsics.object_proto.clone()));
+        object.class = "Iterator".to_string();
+        object.set_data("next", next);
+        object.set_data("return", return_fn);
+        Value::Object(Rc::new(RefCell::new(object)))
     }
 
     pub(crate) fn get_property(
@@ -1229,6 +1329,8 @@ impl Runtime {
             source,
             span: node.span,
             is_arrow: false,
+            is_async: node.is_async,
+            is_generator: node.is_generator,
             lexical_this: None,
             home_object: None,
             super_constructor: None,
@@ -1257,6 +1359,8 @@ impl Runtime {
             source,
             span: arrow.span,
             is_arrow: true,
+            is_async: arrow.is_async,
+            is_generator: false,
             lexical_this: Some(lexical_this),
             home_object: None,
             super_constructor: None,
@@ -1317,6 +1421,163 @@ impl Runtime {
         (Rc::new(RefCell::new(object)), data)
     }
 
+    /// Invokes a generator function eagerly, collecting its yielded values.
+    fn call_generator_function(
+        &mut self,
+        doc: &mut Document,
+        function: FunctionData,
+        callee_object: Option<ObjRef>,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Value, JsError> {
+        self.yield_stack.push(Vec::new());
+        let execution = self.invoke_user_function(doc, function, callee_object, this, args);
+        let yields = self.yield_stack.pop().unwrap_or_default();
+        let (return_value, error) = match execution {
+            Ok(value) => (value, None),
+            Err(error) => (Value::Undefined, Some(error)),
+        };
+        let state = Rc::new(RefCell::new(GeneratorState {
+            yields,
+            index: 0,
+            done: false,
+            return_value,
+            error,
+        }));
+        let mut object = Object::new(Some(self.intrinsics.object_proto.clone()));
+        object.class = "Generator".to_string();
+        let next_state = state.clone();
+        let next = self.make_native_function(
+            "next",
+            1,
+            Rc::new(move |rt, _doc, _this, _args| {
+                let mut borrow = next_state.borrow_mut();
+                if borrow.done {
+                    return Ok(iteration_result(rt, Value::Undefined, true));
+                }
+                if let Some(error) = borrow.error.take() {
+                    borrow.done = true;
+                    return Err(error);
+                }
+                if borrow.index < borrow.yields.len() {
+                    let value = borrow.yields[borrow.index].clone();
+                    borrow.index += 1;
+                    return Ok(iteration_result(rt, value, false));
+                }
+                borrow.done = true;
+                let value = borrow.return_value.clone();
+                Ok(iteration_result(rt, value, true))
+            }),
+        );
+        let return_state = state.clone();
+        let return_fn = self.make_native_function(
+            "return",
+            1,
+            Rc::new(move |rt, _doc, _this, args| {
+                let mut borrow = return_state.borrow_mut();
+                borrow.done = true;
+                let value = args.first().cloned().unwrap_or(Value::Undefined);
+                Ok(iteration_result(rt, value, true))
+            }),
+        );
+        let throw_state = state;
+        let throw_fn = self.make_native_function(
+            "throw",
+            1,
+            Rc::new(move |rt, _doc, _this, args| {
+                throw_state.borrow_mut().done = true;
+                let value = args.first().cloned().unwrap_or(Value::Undefined);
+                Err(rt.error_from_thrown(value))
+            }),
+        );
+        object.set_data("next", next);
+        object.set_data("return", return_fn);
+        object.set_data("throw", throw_fn);
+        Ok(Value::Object(Rc::new(RefCell::new(object))))
+    }
+
+    /// Invokes an async function and returns a Promise settled by its result.
+    fn call_async_function(
+        &mut self,
+        doc: &mut Document,
+        function: FunctionData,
+        callee_object: Option<ObjRef>,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Value, JsError> {
+        let (promise, data) = self.new_promise();
+        let execution = self.invoke_user_function(doc, function, callee_object, this, args);
+        match execution {
+            Ok(value) => self.settle_with_value(&data, value),
+            Err(error) => {
+                if self.budget_exhausted {
+                    return Err(error);
+                }
+                self.reject_promise(&data, error.value);
+            }
+        }
+        Ok(Value::Object(promise))
+    }
+
+    /// Resolves an `await` operand, driving microtasks and timers until a
+    /// pending Promise settles or no runnable work remains.
+    pub(crate) fn await_value(
+        &mut self,
+        doc: &mut Document,
+        value: Value,
+    ) -> Result<Value, JsError> {
+        let mut rounds = 0usize;
+        loop {
+            let data = match &value {
+                Value::Object(object) => match &object.borrow().kind {
+                    ObjectKind::Promise(data) => Some(data.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(data) = data else {
+                return Ok(value);
+            };
+            let status = data.borrow().status.clone();
+            match status {
+                PromiseStatus::Fulfilled(value) => return Ok(value),
+                PromiseStatus::Rejected(reason) => return Err(self.error_from_thrown(reason)),
+                PromiseStatus::Pending => {
+                    rounds += 1;
+                    if rounds > self.max_timer_tasks {
+                        return Err(self.range_error("await exceeded its pending task limit"));
+                    }
+                    if !self.microtasks.is_empty() {
+                        self.drain_microtasks(doc);
+                        if self.budget_exhausted {
+                            return Err(self.range_error("execution step limit exceeded"));
+                        }
+                        continue;
+                    }
+                    let next_due = self
+                        .timers
+                        .iter()
+                        .filter(|timer| !timer.cancelled)
+                        .map(|timer| timer.due_ms)
+                        .fold(None, |current: Option<f64>, due| {
+                            Some(current.map_or(due, |value| value.min(due)))
+                        });
+                    if let Some(due) = next_due {
+                        let delta = (due - self.now_ms).max(0.0);
+                        self.advance_time(doc, delta);
+                        if self.budget_exhausted {
+                            return Err(self.range_error("execution step limit exceeded"));
+                        }
+                        continue;
+                    }
+                    return Err(
+                        self.type_error("await on a pending Promise with no runnable tasks")
+                    );
+                }
+            }
+        }
+    }
+
     /// Calls a callable value.
     pub(crate) fn call_value(
         &mut self,
@@ -1346,7 +1607,13 @@ impl Runtime {
         match callable {
             Callable::Native(native) => (native.func)(self, doc, this, args),
             Callable::Function(function) => {
-                self.invoke_user_function(doc, function, Some(object.clone()), this, args)
+                if function.is_generator {
+                    self.call_generator_function(doc, function, Some(object.clone()), this, args)
+                } else if function.is_async {
+                    self.call_async_function(doc, function, Some(object.clone()), this, args)
+                } else {
+                    self.invoke_user_function(doc, function, Some(object.clone()), this, args)
+                }
             }
             Callable::Bound(bound) => {
                 let mut combined = bound.args.clone();
@@ -1504,6 +1771,21 @@ impl Runtime {
             Callable::None => Err(self.type_error("value is not a constructor")),
         }
     }
+}
+
+struct GeneratorState {
+    yields: Vec<Value>,
+    index: usize,
+    done: bool,
+    return_value: Value,
+    error: Option<JsError>,
+}
+
+fn iteration_result(rt: &Runtime, value: Value, done: bool) -> Value {
+    let mut object = Object::new(Some(rt.intrinsics.object_proto.clone()));
+    object.set_data("value", value);
+    object.set_data("done", Value::Bool(done));
+    Value::Object(Rc::new(RefCell::new(object)))
 }
 
 fn own_data_string(object: &Object, key: &str) -> Option<String> {

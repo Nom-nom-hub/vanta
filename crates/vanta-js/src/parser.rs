@@ -15,7 +15,7 @@ pub struct ParserOptions {
 
 impl Default for ParserOptions {
     fn default() -> Self {
-        Self { max_depth: 64 }
+        Self { max_depth: 128 }
     }
 }
 
@@ -260,8 +260,16 @@ impl<'a> Parser<'a> {
             TokenKind::Keyword(Keyword::Import) => Err(self.unsupported("import declarations")),
             TokenKind::Keyword(Keyword::Export) => Err(self.unsupported("export declarations")),
             TokenKind::Keyword(Keyword::With) => Err(self.unsupported("with statements")),
-            TokenKind::Keyword(Keyword::Async) => Err(self.unsupported("async functions")),
-            TokenKind::Keyword(Keyword::Yield) => Err(self.unsupported("generators and yield")),
+            TokenKind::Keyword(Keyword::Async) if self.peek(1).is_keyword(Keyword::Function) => {
+                let after_async = self.bump().span;
+                let mut stmt = self.parse_function_declaration()?;
+                if let StmtKind::Function(function) = &mut stmt.kind {
+                    function.is_async = true;
+                    function.span = after_async.join(function.span);
+                }
+                stmt.span = after_async.join(stmt.span);
+                Ok(stmt)
+            }
             TokenKind::Ident(_) if self.peek(1).is_punct(Punct::Colon) => self.parse_labeled(),
             _ => {
                 let expr = self.parse_expression()?;
@@ -618,7 +626,7 @@ impl<'a> Parser<'a> {
 
     fn parse_function_declaration(&mut self) -> Result<Stmt, ParseError> {
         let start = self.token().span;
-        let function = self.parse_function(true)?;
+        let function = self.parse_function(true, false)?;
         if let Some(name) = &function.name {
             self.declare_lexical(name, function.span, DeclKind::Function)?;
         }
@@ -629,14 +637,16 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_function(&mut self, is_declaration: bool) -> Result<FunctionNode, ParseError> {
+    fn parse_function(
+        &mut self,
+        is_declaration: bool,
+        is_async: bool,
+    ) -> Result<FunctionNode, ParseError> {
         let start = self.token().span;
         if !self.eat_keyword(Keyword::Function) {
             return Err(self.error("expected 'function'", start));
         }
-        if self.token().is_punct(Punct::Star) {
-            return Err(self.unsupported("generator functions"));
-        }
+        let is_generator = self.eat_punct(Punct::Star);
         let name = if let TokenKind::Ident(name) = self.token().kind.clone() {
             self.bump();
             Some(name)
@@ -648,18 +658,20 @@ impl<'a> Parser<'a> {
         self.expect_punct(Punct::LParen, "'('")?;
         let params = self.parse_parameters()?;
         self.expect_punct(Punct::RParen, "')'")?;
-        self.parse_function_body(name, params, start)
+        self.parse_function_body(name, params, start, is_async, is_generator)
     }
 
     fn parse_method_function(
         &mut self,
         name: Option<String>,
         start: Span,
+        is_async: bool,
+        is_generator: bool,
     ) -> Result<FunctionNode, ParseError> {
         self.expect_punct(Punct::LParen, "'('")?;
         let params = self.parse_parameters()?;
         self.expect_punct(Punct::RParen, "')'")?;
-        self.parse_function_body(name, params, start)
+        self.parse_function_body(name, params, start, is_async, is_generator)
     }
 
     fn parse_function_body(
@@ -667,6 +679,8 @@ impl<'a> Parser<'a> {
         name: Option<String>,
         params: Vec<Param>,
         start: Span,
+        is_async: bool,
+        is_generator: bool,
     ) -> Result<FunctionNode, ParseError> {
         let outer_strict = self.strict;
         let outer_function_depth = self.function_depth;
@@ -718,6 +732,8 @@ impl<'a> Parser<'a> {
             params,
             body,
             strict,
+            is_async,
+            is_generator,
             span,
         })
     }
@@ -804,6 +820,8 @@ impl<'a> Parser<'a> {
         };
         self.expect_punct(Punct::LBrace, "'{'")?;
         let mut methods = Vec::new();
+        let mut fields = Vec::new();
+        let mut static_blocks = Vec::new();
         while !self.token().is_punct(Punct::RBrace) {
             if self.at_eof() {
                 return Err(self.error("unterminated class body: expected '}'", self.token().span));
@@ -819,6 +837,11 @@ impl<'a> Parser<'a> {
             {
                 self.bump();
                 is_static = true;
+            }
+            if is_static && self.token().is_punct(Punct::LBrace) {
+                let block = self.parse_block()?;
+                static_blocks.push(block);
+                continue;
             }
             let mut kind = if is_static {
                 MethodKind::StaticMethod
@@ -837,7 +860,36 @@ impl<'a> Parser<'a> {
                     MethodKind::Setter
                 };
             }
+            let mut method_async = false;
+            let mut method_generator = false;
+            if self.token().is_keyword(Keyword::Async)
+                && !self.peek(1).is_punct(Punct::LParen)
+                && !self.peek(1).is_punct(Punct::Colon)
+            {
+                self.bump();
+                method_async = true;
+            }
+            if self.eat_punct(Punct::Star) {
+                method_generator = true;
+            }
             let (key, computed) = self.parse_class_key()?;
+            if !self.token().is_punct(Punct::LParen) {
+                let value = if self.eat_punct(Punct::Assign) {
+                    Some(self.parse_assignment()?)
+                } else {
+                    None
+                };
+                self.eat_punct(Punct::Semicolon);
+                let end = self.tokens[self.pos.saturating_sub(1)].span;
+                fields.push(ClassField {
+                    key,
+                    computed,
+                    value,
+                    is_static,
+                    span: method_start.join(end),
+                });
+                continue;
+            }
             if !is_static
                 && kind == MethodKind::Method
                 && key == "constructor"
@@ -845,7 +897,12 @@ impl<'a> Parser<'a> {
             {
                 kind = MethodKind::Constructor;
             }
-            let mut function = self.parse_method_function(Some(key.clone()), method_start)?;
+            let mut function = self.parse_method_function(
+                Some(key.clone()),
+                method_start,
+                method_async,
+                method_generator,
+            )?;
             function.strict = true;
             let span = method_start.join(function.span);
             methods.push(ClassMethod {
@@ -861,6 +918,8 @@ impl<'a> Parser<'a> {
             name,
             super_class,
             methods,
+            fields,
+            static_blocks,
             span: start.join(close.span),
         })
     }
@@ -964,8 +1023,8 @@ impl<'a> Parser<'a> {
 
     fn parse_for(&mut self) -> Result<Stmt, ParseError> {
         let start = self.bump().span;
-        if self.token().is_keyword(Keyword::Await) {
-            return Err(self.unsupported("for await"));
+        if self.eat_keyword(Keyword::Await) {
+            // `for await (...)` parses like `for (...)`.
         }
         self.expect_punct(Punct::LParen, "'('")?;
         if self.eat_punct(Punct::Semicolon) {
@@ -1189,9 +1248,6 @@ impl<'a> Parser<'a> {
         target: ForOfTarget,
         iterable: Expr,
     ) -> Result<Stmt, ParseError> {
-        if self.token().is_keyword(Keyword::Await) {
-            return Err(self.unsupported("for await"));
-        }
         self.loop_depth += 1;
         let body = self.parse_statement();
         self.loop_depth -= 1;
@@ -1510,8 +1566,24 @@ impl<'a> Parser<'a> {
     fn try_parse_arrow(&mut self) -> Result<Option<Expr>, ParseError> {
         let save = self.pos;
         let start_span = self.token().span;
+        let mut is_async = false;
+        if self.token().is_keyword(Keyword::Async)
+            && !self.peek(1).line_break_before
+            && (matches!(
+                self.peek(1).kind,
+                TokenKind::Ident(_) | TokenKind::Punct(Punct::LParen)
+            ) || self.peek(1).is_punct(Punct::Arrow))
+        {
+            self.bump();
+            is_async = true;
+            if self.token().is_punct(Punct::Arrow) {
+                self.pos = save;
+                return Ok(None);
+            }
+        }
         let params = if matches!(self.token().kind, TokenKind::Ident(_)) {
             if !self.peek(1).is_punct(Punct::Arrow) || self.peek(1).line_break_before {
+                self.pos = save;
                 return Ok(None);
             }
             let (name, span) = self.expect_ident("parameter")?;
@@ -1535,6 +1607,7 @@ impl<'a> Parser<'a> {
             }
             params
         } else {
+            self.pos = save;
             return Ok(None);
         };
         if !self.token().is_punct(Punct::Arrow) || self.token().line_break_before {
@@ -1598,6 +1671,7 @@ impl<'a> Parser<'a> {
                 params,
                 body,
                 strict,
+                is_async,
                 span,
             }),
             span,
@@ -1757,8 +1831,41 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
-            TokenKind::Keyword(Keyword::Await) => Err(self.unsupported("await")),
-            TokenKind::Keyword(Keyword::Yield) => Err(self.unsupported("yield")),
+            TokenKind::Keyword(Keyword::Await) => {
+                self.bump();
+                let expr = self.parse_unary()?;
+                let span = token.span.join(expr.span);
+                Ok(Expr {
+                    kind: ExprKind::Await(Box::new(expr)),
+                    span,
+                })
+            }
+            TokenKind::Keyword(Keyword::Yield) => {
+                self.bump();
+                let delegate = self.eat_punct(Punct::Star);
+                let next = self.token().clone();
+                let argument = if delegate {
+                    Some(Box::new(self.parse_unary()?))
+                } else if next.line_break_before
+                    || next.is_punct(Punct::Semicolon)
+                    || next.is_punct(Punct::RParen)
+                    || next.is_punct(Punct::RBracket)
+                    || next.is_punct(Punct::RBrace)
+                    || next.is_punct(Punct::Comma)
+                    || next.is_punct(Punct::Colon)
+                    || matches!(next.kind, TokenKind::Eof)
+                {
+                    None
+                } else {
+                    Some(Box::new(self.parse_assignment()?))
+                };
+                let end = argument.as_ref().map_or(token.span, |arg| arg.span);
+                let span = token.span.join(end);
+                Ok(Expr {
+                    kind: ExprKind::Yield { argument, delegate },
+                    span,
+                })
+            }
             _ => self.parse_postfix(),
         }
     }
@@ -1854,6 +1961,20 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Call {
                         callee: Box::new(expr),
                         args,
+                    },
+                    span,
+                };
+            } else if matches!(
+                self.token().kind,
+                TokenKind::TemplateNoSub(_) | TokenKind::TemplateHead(_)
+            ) {
+                let (quasis, exprs, end) = self.parse_template_parts()?;
+                let span = expr.span.join(end);
+                expr = Expr {
+                    kind: ExprKind::TaggedTemplate {
+                        tag: Box::new(expr),
+                        quasis,
+                        exprs,
                     },
                     span,
                 };
@@ -2018,33 +2139,13 @@ impl<'a> Parser<'a> {
         Ok(args)
     }
 
-    fn parse_primary(&mut self) -> Result<Expr, ParseError> {
+    fn parse_template_parts(&mut self) -> Result<(Vec<String>, Vec<Expr>, Span), ParseError> {
         let token = self.token().clone();
         let span = token.span;
         match token.kind {
-            TokenKind::Number(value) => {
-                self.bump();
-                Ok(Expr {
-                    kind: ExprKind::Number(value),
-                    span,
-                })
-            }
-            TokenKind::String(value) => {
-                self.bump();
-                Ok(Expr {
-                    kind: ExprKind::String(value),
-                    span,
-                })
-            }
             TokenKind::TemplateNoSub(text) => {
                 self.bump();
-                Ok(Expr {
-                    kind: ExprKind::Template {
-                        quasis: vec![text],
-                        exprs: Vec::new(),
-                    },
-                    span,
-                })
+                Ok((vec![text], Vec::new(), span))
             }
             TokenKind::TemplateHead(head) => {
                 self.bump();
@@ -2072,6 +2173,32 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let end = self.tokens[self.pos.saturating_sub(1)].span;
+                Ok((quasis, exprs, end))
+            }
+            _ => Err(self.error("expected template literal", span)),
+        }
+    }
+
+    fn parse_primary(&mut self) -> Result<Expr, ParseError> {
+        let token = self.token().clone();
+        let span = token.span;
+        match token.kind {
+            TokenKind::Number(value) => {
+                self.bump();
+                Ok(Expr {
+                    kind: ExprKind::Number(value),
+                    span,
+                })
+            }
+            TokenKind::String(value) => {
+                self.bump();
+                Ok(Expr {
+                    kind: ExprKind::String(value),
+                    span,
+                })
+            }
+            TokenKind::TemplateNoSub(_) | TokenKind::TemplateHead(_) => {
+                let (quasis, exprs, end) = self.parse_template_parts()?;
                 Ok(Expr {
                     kind: ExprKind::Template { quasis, exprs },
                     span: span.join(end),
@@ -2127,7 +2254,7 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Keyword(Keyword::Function) => {
-                let function = self.parse_function(false)?;
+                let function = self.parse_function(false, false)?;
                 let span = function.span;
                 Ok(Expr {
                     kind: ExprKind::Function(function),
@@ -2163,9 +2290,24 @@ impl<'a> Parser<'a> {
             TokenKind::Punct(Punct::LBracket) => self.parse_array_literal(span),
             TokenKind::Punct(Punct::LBrace) => self.parse_object_literal(span),
             TokenKind::Keyword(Keyword::Import) => Err(self.unsupported("import()")),
-            TokenKind::Keyword(Keyword::Async) => Err(self.unsupported("async functions")),
-            TokenKind::Keyword(Keyword::Await) => Err(self.unsupported("await")),
-            TokenKind::Keyword(Keyword::Yield) => Err(self.unsupported("yield")),
+            TokenKind::Keyword(Keyword::Async) => {
+                if self.peek(1).is_keyword(Keyword::Function) {
+                    let async_span = self.bump().span;
+                    let mut function = self.parse_function(false, true)?;
+                    function.span = async_span.join(function.span);
+                    let span = function.span;
+                    Ok(Expr {
+                        kind: ExprKind::Function(function),
+                        span,
+                    })
+                } else {
+                    self.bump();
+                    Ok(Expr {
+                        kind: ExprKind::Ident("async".to_string()),
+                        span,
+                    })
+                }
+            }
             TokenKind::Punct(Punct::Ellipsis) => Err(self.unsupported("spread syntax")),
             other => Err(self.error(format!("unexpected token {}", describe_kind(&other)), span)),
         }
@@ -2253,9 +2395,26 @@ impl<'a> Parser<'a> {
                 setter = !getter;
                 self.bump();
             }
+            let mut method_async = false;
+            let mut method_generator = false;
+            if self.token().is_keyword(Keyword::Async)
+                && !self.peek(1).is_punct(Punct::LParen)
+                && !self.peek(1).is_punct(Punct::Colon)
+            {
+                self.bump();
+                method_async = true;
+            }
+            if self.eat_punct(Punct::Star) {
+                method_generator = true;
+            }
             let (key, computed) = self.parse_class_key()?;
             let value = if self.token().is_punct(Punct::LParen) {
-                let function = self.parse_method_function(Some(key.clone()), prop_start)?;
+                let function = self.parse_method_function(
+                    Some(key.clone()),
+                    prop_start,
+                    method_async,
+                    method_generator,
+                )?;
                 let span = function.span;
                 Expr {
                     kind: ExprKind::Function(function),
@@ -2480,6 +2639,9 @@ fn assignment_op(kind: &TokenKind) -> Option<AssignOp> {
         TokenKind::Punct(Punct::AmpAssign) => Some(AssignOp::BitAnd),
         TokenKind::Punct(Punct::PipeAssign) => Some(AssignOp::BitOr),
         TokenKind::Punct(Punct::CaretAssign) => Some(AssignOp::BitXor),
+        TokenKind::Punct(Punct::AmpAmpAssign) => Some(AssignOp::And),
+        TokenKind::Punct(Punct::PipePipeAssign) => Some(AssignOp::Or),
+        TokenKind::Punct(Punct::QuestionQuestionAssign) => Some(AssignOp::Nullish),
         _ => None,
     }
 }

@@ -413,6 +413,48 @@ fn read_selected(rt: &mut Runtime, doc: &Document, id: NodeId) -> bool {
     doc.get_attribute(id, "selected").ok().flatten().is_some()
 }
 
+fn input_type(doc: &Document, id: NodeId) -> Option<String> {
+    if !doc.is_element_named(id, Namespace::Html, "input") {
+        return None;
+    }
+    Some(
+        doc.get_attribute(id, "type")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "text".to_string())
+            .to_ascii_lowercase(),
+    )
+}
+
+fn radio_scope(doc: &Document, id: NodeId) -> NodeId {
+    find_ancestor_form(doc, id).unwrap_or_else(|| doc.root())
+}
+
+fn set_radio_group(rt: &mut Runtime, doc: &Document, target: NodeId, checked: bool) {
+    if checked
+        && let Some(name) = doc
+            .get_attribute(target, "name")
+            .ok()
+            .flatten()
+            .filter(|name| !name.is_empty())
+    {
+        let scope = radio_scope(doc, target);
+        let siblings: Vec<NodeId> = doc
+            .descendants(scope)
+            .filter(|node| {
+                *node != target
+                    && input_type(doc, *node).as_deref() == Some("radio")
+                    && doc.get_attribute(*node, "name").ok().flatten().as_deref()
+                        == Some(name.as_str())
+            })
+            .collect();
+        for sibling in siblings {
+            set_node_hidden_property(rt, sibling, "__vanta_checked", Value::Bool(false));
+        }
+    }
+    set_node_hidden_property(rt, target, "__vanta_checked", Value::Bool(checked));
+}
+
 fn submit_control_form(doc: &Document, id: NodeId) -> Option<NodeId> {
     let tag = element_tag_name(doc, id);
     let is_submit = match tag.as_str() {
@@ -442,7 +484,16 @@ fn submit_control_form(doc: &Document, id: NodeId) -> Option<NodeId> {
 }
 
 fn dispatch_submit(rt: &mut Runtime, doc: &mut Document, form: NodeId) -> Result<bool, JsError> {
-    rt.dispatch_event(doc, form, "submit", true, true)
+    let not_canceled = rt.dispatch_event(doc, form, "submit", true, true)?;
+    if not_canceled {
+        let value = Value::Object(node_wrapper_rc(rt, form));
+        let document = rt.document_object(doc);
+        document.borrow_mut().define_property(
+            "__vanta_pending_submit_form",
+            Property::data_with(value, true, false, true),
+        );
+    }
+    Ok(not_canceled)
 }
 
 fn set_active_element(rt: &mut Runtime, doc: &Document, value: Value) {
@@ -471,15 +522,33 @@ fn parse_listener_options(
     }
 }
 
-/// Creates a JavaScript Event object.
+/// Creates a JavaScript Event object backed by the shared Event prototype.
 pub(crate) fn new_event_object(
     rt: &Runtime,
     type_name: String,
     bubbles: bool,
     cancelable: bool,
 ) -> ObjRef {
-    let mut object = Object::new(Some(rt.intrinsics.event_proto.clone()));
-    object.class = "Event".to_string();
+    new_event_object_with_proto(
+        rt,
+        rt.intrinsics.event_proto.clone(),
+        "Event",
+        type_name,
+        bubbles,
+        cancelable,
+    )
+}
+
+fn new_event_object_with_proto(
+    _rt: &Runtime,
+    proto: ObjRef,
+    class: &str,
+    type_name: String,
+    bubbles: bool,
+    cancelable: bool,
+) -> ObjRef {
+    let mut object = Object::new(Some(proto));
+    object.class = class.to_string();
     object.kind = ObjectKind::Host(HostObject::Event(Rc::new(RefCell::new(EventData {
         type_name,
         bubbles,
@@ -678,6 +747,145 @@ fn install_event_proto(rt: &mut Runtime) {
             Ok(Value::Undefined)
         }),
     );
+    install_event_subclasses(rt, &proto);
+}
+
+fn event_option_bool(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    options: &Value,
+    key: &str,
+) -> Result<bool, JsError> {
+    if options.is_object() {
+        Ok(rt.get_property(doc, options, key)?.truthy())
+    } else {
+        Ok(false)
+    }
+}
+
+fn event_option_number(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    options: &Value,
+    key: &str,
+) -> Result<f64, JsError> {
+    if options.is_object() {
+        let value = rt.get_property(doc, options, key)?;
+        let number = rt.js_to_number(doc, &value)?;
+        Ok(if number.is_finite() { number } else { 0.0 })
+    } else {
+        Ok(0.0)
+    }
+}
+
+fn event_option_string(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    options: &Value,
+    key: &str,
+) -> Result<String, JsError> {
+    if options.is_object() {
+        let value = rt.get_property(doc, options, key)?;
+        if value.is_undefined() {
+            Ok(String::new())
+        } else {
+            rt.js_to_string(doc, &value)
+        }
+    } else {
+        Ok(String::new())
+    }
+}
+
+fn install_event_subclasses(rt: &mut Runtime, event_proto: &ObjRef) {
+    for (name, length, is_keyboard) in [("MouseEvent", 1, false), ("KeyboardEvent", 1, true)] {
+        let proto = Rc::new(RefCell::new(Object::new(Some(event_proto.clone()))));
+        proto.borrow_mut().class = name.to_string();
+        let ctor_proto = proto.clone();
+        let ctor_name = name.to_string();
+        let ctor: NativeFn = Rc::new(move |rt, doc, _this, args| {
+            let type_value = args.first().cloned().unwrap_or(Value::Undefined);
+            let type_name = rt.js_to_string(doc, &type_value)?;
+            let options = args.get(1).cloned().unwrap_or(Value::Undefined);
+            let mut bubbles = false;
+            let mut cancelable = false;
+            if options.is_object() {
+                bubbles = rt.get_property(doc, &options, "bubbles")?.truthy();
+                cancelable = rt.get_property(doc, &options, "cancelable")?.truthy();
+            }
+            let object = new_event_object_with_proto(
+                rt,
+                ctor_proto.clone(),
+                &ctor_name,
+                type_name,
+                bubbles,
+                cancelable,
+            );
+            if is_keyboard {
+                let key = event_option_string(rt, doc, &options, "key")?;
+                let code = event_option_string(rt, doc, &options, "code")?;
+                let alt = event_option_bool(rt, doc, &options, "altKey")?;
+                let ctrl = event_option_bool(rt, doc, &options, "ctrlKey")?;
+                let shift = event_option_bool(rt, doc, &options, "shiftKey")?;
+                let meta = event_option_bool(rt, doc, &options, "metaKey")?;
+                let repeat = event_option_bool(rt, doc, &options, "repeat")?;
+                let key_code = event_option_number(rt, doc, &options, "keyCode")?;
+                let which = event_option_number(rt, doc, &options, "which")?;
+                let mut borrow = object.borrow_mut();
+                borrow.set_data("key", Value::string(key));
+                borrow.set_data("code", Value::string(code));
+                borrow.set_data("altKey", Value::Bool(alt));
+                borrow.set_data("ctrlKey", Value::Bool(ctrl));
+                borrow.set_data("shiftKey", Value::Bool(shift));
+                borrow.set_data("metaKey", Value::Bool(meta));
+                borrow.set_data("repeat", Value::Bool(repeat));
+                borrow.set_data("keyCode", Value::Number(key_code));
+                borrow.set_data("which", Value::Number(which));
+            } else {
+                let client_x = event_option_number(rt, doc, &options, "clientX")?;
+                let client_y = event_option_number(rt, doc, &options, "clientY")?;
+                let screen_x = event_option_number(rt, doc, &options, "screenX")?;
+                let screen_y = event_option_number(rt, doc, &options, "screenY")?;
+                let button = event_option_number(rt, doc, &options, "button")?;
+                let buttons = event_option_number(rt, doc, &options, "buttons")?;
+                let alt = event_option_bool(rt, doc, &options, "altKey")?;
+                let ctrl = event_option_bool(rt, doc, &options, "ctrlKey")?;
+                let shift = event_option_bool(rt, doc, &options, "shiftKey")?;
+                let meta = event_option_bool(rt, doc, &options, "metaKey")?;
+                let related = if options.is_object() {
+                    rt.get_property(doc, &options, "relatedTarget")?
+                } else {
+                    Value::Null
+                };
+                let mut borrow = object.borrow_mut();
+                borrow.set_data("clientX", Value::Number(client_x));
+                borrow.set_data("clientY", Value::Number(client_y));
+                borrow.set_data("screenX", Value::Number(screen_x));
+                borrow.set_data("screenY", Value::Number(screen_y));
+                borrow.set_data("button", Value::Number(button));
+                borrow.set_data("buttons", Value::Number(buttons));
+                borrow.set_data("altKey", Value::Bool(alt));
+                borrow.set_data("ctrlKey", Value::Bool(ctrl));
+                borrow.set_data("shiftKey", Value::Bool(shift));
+                borrow.set_data("metaKey", Value::Bool(meta));
+                borrow.set_data("relatedTarget", related);
+            }
+            Ok(Value::Object(object))
+        });
+        let constructor = rt.make_native_function(name, length, ctor);
+        if let Value::Object(object) = &constructor {
+            object.borrow_mut().define_property(
+                "prototype",
+                Property::data_with(Value::Object(proto.clone()), false, false, false),
+            );
+        }
+        proto.borrow_mut().define_property(
+            "constructor",
+            Property::data_with(constructor.clone(), true, false, true),
+        );
+        rt.global
+            .borrow_mut()
+            .define_property(name, Property::data_with(constructor, true, false, true));
+    }
 }
 
 fn event_flag(
@@ -1037,6 +1245,129 @@ fn install_node_proto(rt: &mut Runtime) {
             let child = extract_node(rt, &child_value)?;
             doc.remove_child(id, child).map_err(|e| dom_error(rt, e))?;
             Ok(child_value)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "insertBefore",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let parent = extract_node(rt, &this)?;
+            let new_value = args.first().cloned().unwrap_or(Value::Undefined);
+            let new_child = extract_node(rt, &new_value)?;
+            let reference_value = args.get(1).cloned().unwrap_or(Value::Undefined);
+            if reference_value.is_null() || reference_value.is_undefined() {
+                doc.append_child(parent, new_child)
+                    .map_err(|e| dom_error(rt, e))?;
+            } else {
+                let reference = extract_node(rt, &reference_value)?;
+                doc.insert_before(parent, new_child, reference)
+                    .map_err(|e| dom_error(rt, e))?;
+            }
+            Ok(new_value)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "replaceChild",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let parent = extract_node(rt, &this)?;
+            let new_value = args.first().cloned().unwrap_or(Value::Undefined);
+            let new_child = extract_node(rt, &new_value)?;
+            let old_value = args.get(1).cloned().unwrap_or(Value::Undefined);
+            let old_child = extract_node(rt, &old_value)?;
+            doc.replace_child(parent, new_child, old_child)
+                .map_err(|e| dom_error(rt, e))?;
+            Ok(old_value)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "remove",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            doc.remove_from_parent(id).map_err(|e| dom_error(rt, e))?;
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "cloneNode",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            let deep = args.first().cloned().unwrap_or(Value::Undefined).truthy();
+            let clone = doc.clone_node(id, deep).map_err(|e| dom_error(rt, e))?;
+            Ok(Value::Object(node_wrapper_rc(rt, clone)))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "contains",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            if value.is_null() || value.is_undefined() {
+                return Ok(Value::Bool(false));
+            }
+            let other = extract_node(rt, &value)?;
+            let contains = doc.contains_node(id, other).map_err(|e| dom_error(rt, e))?;
+            Ok(Value::Bool(contains))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "matches",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            if doc.element(id).is_none() {
+                return Err(rt.type_error("matches() called on a non-element"));
+            }
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let selector = text_from_value(rt, doc, &value)?;
+            Ok(Value::Bool(matches_selector(doc, id, &selector, rt)?))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "closest",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let selector = text_from_value(rt, doc, &value)?;
+            let mut current = Some(id);
+            while let Some(node) = current {
+                if doc.element(node).is_some() && matches_selector(doc, node, &selector, rt)? {
+                    return Ok(Value::Object(node_wrapper_rc(rt, node)));
+                }
+                current = doc.parent(node);
+            }
+            Ok(Value::Null)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "scrollIntoView",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let id = extract_node(rt, &this)?;
+            if doc.node(id).is_none() {
+                return Err(rt.type_error("node is not in a document"));
+            }
+            Ok(Value::Undefined)
         }),
     );
     define_method(
@@ -1474,7 +1805,11 @@ fn install_node_proto(rt: &mut Runtime) {
                 return Err(rt.type_error("not an element"));
             }
             let value = args.first().cloned().unwrap_or(Value::Undefined);
-            set_node_hidden_property(rt, id, "__vanta_checked", Value::Bool(value.truthy()));
+            if input_type(doc, id).as_deref() == Some("radio") && value.truthy() {
+                set_radio_group(rt, doc, id, true);
+            } else {
+                set_node_hidden_property(rt, id, "__vanta_checked", Value::Bool(value.truthy()));
+            }
             Ok(Value::Undefined)
         })),
     );
@@ -1534,8 +1869,11 @@ fn install_node_proto(rt: &mut Runtime) {
         Rc::new(|rt, doc, this, _args| {
             let id = extract_node(rt, &this)?;
             let not_canceled = rt.dispatch_event(doc, id, "click", true, true)?;
-            if not_canceled && let Some(form) = submit_control_form(doc, id) {
-                let _ = dispatch_submit(rt, doc, form)?;
+            if not_canceled {
+                rt.default_click_action(doc, id)?;
+                if let Some(form) = submit_control_form(doc, id) {
+                    let _ = dispatch_submit(rt, doc, form)?;
+                }
             }
             Ok(Value::Undefined)
         }),
@@ -1905,6 +2243,63 @@ fn install_document_proto(rt: &mut Runtime) {
             Ok(Value::Object(node_wrapper_rc(rt, node)))
         }),
     );
+    define_method(
+        rt,
+        &proto,
+        "write",
+        0,
+        Rc::new(|rt, doc, this, args| {
+            validate_document_receiver(rt, doc, &this)?;
+            let mut html = String::new();
+            for arg in args {
+                html.push_str(&rt.js_to_string(doc, arg)?);
+            }
+            document_write_fragment(rt, doc, &html)?;
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "writeln",
+        0,
+        Rc::new(|rt, doc, this, args| {
+            validate_document_receiver(rt, doc, &this)?;
+            let mut html = String::new();
+            for arg in args {
+                html.push_str(&rt.js_to_string(doc, arg)?);
+            }
+            html.push('\n');
+            document_write_fragment(rt, doc, &html)?;
+            Ok(Value::Undefined)
+        }),
+    );
+}
+
+fn document_write_fragment(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    html: &str,
+) -> Result<(), JsError> {
+    let Some(body) = find_body(doc) else {
+        return Ok(());
+    };
+    let context = FragmentContext::from_element(doc, body)
+        .or_else(|_| Ok::<_, DomError>(FragmentContext::html("body")))
+        .map_err(|e| dom_error(rt, e))?;
+    let parsed = vanta_html::parse_fragment(html, &context);
+    if !parsed.is_complete() {
+        return Err(rt.type_error("document.write fragment parsing failed"));
+    }
+    let children: Vec<NodeId> = parsed.document.children(parsed.fragment).collect();
+    for child in children {
+        let imported = doc
+            .import_node(&parsed.document, child)
+            .map_err(|e| dom_error(rt, e))?;
+        doc.append_child(body, imported)
+            .map_err(|e| dom_error(rt, e))?;
+    }
+    Ok(())
 }
 
 fn validate_document_receiver(
@@ -1922,6 +2317,19 @@ fn find_body(doc: &Document) -> Option<NodeId> {
     let html = doc.document_element()?;
     doc.descendants(html)
         .find(|node| doc.is_element_named(*node, Namespace::Html, "body"))
+}
+
+fn matches_selector(
+    doc: &Document,
+    node: NodeId,
+    selector: &str,
+    rt: &mut Runtime,
+) -> Result<bool, JsError> {
+    let list = parse_selector_list(selector)
+        .map_err(|error| selector_error(rt, selector, &format!("{error:?}")))?;
+    let context = MatchContext::new();
+    matches_selector_list(doc, node, &list, &context)
+        .map_err(|error| rt.type_error(format!("selector matching failed: {error}")))
 }
 
 fn query_selector(
@@ -2604,5 +3012,58 @@ impl Runtime {
         for id in elements {
             let _ = sync_dataset(self, doc, id);
         }
+    }
+}
+
+impl Runtime {
+    /// Applies the browser default action for a click when the click was not
+    /// canceled: checkbox/radio toggling plus `input` and `change` events.
+    pub fn default_click_action(
+        &mut self,
+        doc: &mut Document,
+        target: NodeId,
+    ) -> Result<bool, JsError> {
+        let Some(kind) = input_type(doc, target) else {
+            return Ok(false);
+        };
+        match kind.as_str() {
+            "checkbox" => {
+                let next = !read_checked(self, doc, target);
+                set_node_hidden_property(self, target, "__vanta_checked", Value::Bool(next));
+            }
+            "radio" => {
+                set_radio_group(self, doc, target, true);
+            }
+            _ => return Ok(false),
+        }
+        let _ = self.dispatch_event(doc, target, "input", true, false)?;
+        let _ = self.dispatch_event(doc, target, "change", true, false)?;
+        Ok(true)
+    }
+
+    /// Reads the live checked state of a checkbox or radio input.
+    pub fn control_checked(&mut self, doc: &Document, node: NodeId) -> bool {
+        read_checked(self, doc, node)
+    }
+
+    /// Takes the form queued by an un-prevented `submit` event, if any.
+    /// The browser uses this to navigate to the form's action URL.
+    pub fn take_pending_form_navigation(&mut self, doc: &Document) -> Option<NodeId> {
+        let document = self.document_object(doc);
+        let pending = {
+            let mut borrow = document.borrow_mut();
+            let value = match borrow.own_property("__vanta_pending_submit_form") {
+                Some(Property {
+                    kind: PropertyKind::Data { value, .. },
+                    ..
+                }) => Some(value.clone()),
+                _ => None,
+            };
+            if value.is_some() {
+                borrow.remove_own("__vanta_pending_submit_form");
+            }
+            value
+        }?;
+        extract_node(self, &pending).ok()
     }
 }

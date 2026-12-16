@@ -23,14 +23,15 @@ pub use values::{
     BackgroundRepeat, BackgroundSize, BorderStyle, BoxSizing, Clear, Color,
     ComputedBackgroundImage, ComputedLengthPercentage, ComputedLengthPercentageAuto,
     CssWideKeyword, DeclarationParseError, Display, FlexDirection, FlexWrap, Float, FontFamily,
-    FontStyle, GenericFamily, GradientStop, INITIAL_FONT_SIZE, JustifyContent, Length, LengthUnit,
-    LineHeight, LinearGradient, LonghandProperty, MEDIUM_BORDER_WIDTH, ObjectFit, Overflow,
-    Position, RadialGradient, RadialShape, Sides, SpecifiedBackgroundImage,
+    FontStyle, GenericFamily, GradientStop, GridAutoFlow, GridBreadth, GridLineValue, GridTrack,
+    INITIAL_FONT_SIZE, JustifyContent, JustifyItems, Length, LengthUnit, LineHeight,
+    LinearGradient, LonghandProperty, MEDIUM_BORDER_WIDTH, ObjectFit, Overflow, Position,
+    RadialGradient, RadialShape, RepeatKind, Sides, SpecifiedBackgroundImage,
     SpecifiedBackgroundPosition, SpecifiedBackgroundSize, SpecifiedBorderWidth, SpecifiedColor,
-    SpecifiedFontSize, SpecifiedFontWeight, SpecifiedGradientStop, SpecifiedLengthPercentage,
-    SpecifiedLengthPercentageAuto, SpecifiedLineHeight, SpecifiedLinearGradient,
-    SpecifiedRadialGradient, SpecifiedValue, SpecifiedVerticalAlign, TextAlign, VerticalAlign,
-    Visibility, WhiteSpace, parse_property_value,
+    SpecifiedFontSize, SpecifiedFontWeight, SpecifiedGradientStop, SpecifiedGridBreadth,
+    SpecifiedGridTrack, SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto,
+    SpecifiedLineHeight, SpecifiedLinearGradient, SpecifiedRadialGradient, SpecifiedValue,
+    SpecifiedVerticalAlign, TextAlign, VerticalAlign, Visibility, WhiteSpace, parse_property_value,
 };
 
 // Re-export selector matching types needed by callers of the style engine.

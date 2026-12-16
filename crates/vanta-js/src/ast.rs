@@ -209,6 +209,10 @@ pub struct FunctionNode {
     pub body: Vec<Stmt>,
     /// True when the function body has a `"use strict"` directive.
     pub strict: bool,
+    /// True for `async function` declarations/expressions.
+    pub is_async: bool,
+    /// True for `function*` generator declarations/expressions.
+    pub is_generator: bool,
     /// Full span.
     pub span: Span,
 }
@@ -298,7 +302,26 @@ pub struct ClassNode {
     pub super_class: Option<Box<Expr>>,
     /// Methods in source order.
     pub methods: Vec<ClassMethod>,
+    /// Class fields (instance or static).
+    pub fields: Vec<ClassField>,
+    /// Static initialization blocks (`static { ... }`).
+    pub static_blocks: Vec<Vec<Stmt>>,
     /// Full span.
+    pub span: Span,
+}
+
+/// One class field declaration.
+#[derive(Debug, Clone)]
+pub struct ClassField {
+    /// Static field name or empty for computed keys.
+    pub key: String,
+    /// Computed key expression, if any.
+    pub computed: Option<Expr>,
+    /// Optional initializer expression.
+    pub value: Option<Expr>,
+    /// True for `static` fields.
+    pub is_static: bool,
+    /// Field span.
     pub span: Span,
 }
 
@@ -467,6 +490,24 @@ pub enum ExprKind {
         /// Interpolated expressions.
         exprs: Vec<Expr>,
     },
+    /// Tagged template literal (`tag\`...\``).
+    TaggedTemplate {
+        /// Tag expression.
+        tag: Box<Expr>,
+        /// Cooked text chunks (one more than expressions).
+        quasis: Vec<String>,
+        /// Interpolated expressions.
+        exprs: Vec<Expr>,
+    },
+    /// `await expr` inside an async function.
+    Await(Box<Expr>),
+    /// `yield expr` or `yield* expr` inside a generator.
+    Yield {
+        /// Optional yielded value.
+        argument: Option<Box<Expr>>,
+        /// True for `yield*` delegation.
+        delegate: bool,
+    },
     /// Class expression.
     Class(ClassNode),
     /// `super` reference.
@@ -533,6 +574,8 @@ pub struct ArrowFunction {
     pub body: ArrowBody,
     /// True when the body uses strict mode (block directive).
     pub strict: bool,
+    /// True for `async (...) => ...` arrows.
+    pub is_async: bool,
     /// Full span.
     pub span: Span,
 }
@@ -625,4 +668,7 @@ pub enum AssignOp {
     BitAnd,
     BitOr,
     BitXor,
+    And,
+    Or,
+    Nullish,
 }

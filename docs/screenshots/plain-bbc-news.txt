@@ -2,38 +2,38 @@ vanta-headless summary
 requested_url: https://www.bbc.com/news
 outcome: ok
 viewport: 1024x768 scale=1
-elapsed_ms: 3504.492
+elapsed_ms: 4868.188
 final_url: https://www.bbc.com/news
 http_status: 200
 title: BBC News - Breaking news, video and the latest top stories from the U.S. and around the world
-dom_node_count: 1682
-dom_arena_slots: 1682
-body_bytes: 383675
-timing_dns_ms: 6.063
-timing_connect_ms: 9.967
-timing_tls_ms: 8.475
-timing_write_ms: 0.004
-timing_read_ms: 8.873
-timing_request_total_ms: 30.272
+dom_node_count: 1646
+dom_arena_slots: 1647
+body_bytes: 383298
+timing_dns_ms: 3.227
+timing_connect_ms: 8.995
+timing_tls_ms: 7.392
+timing_write_ms: 0.007
+timing_read_ms: 16.761
+timing_request_total_ms: 33.412
 author_stylesheets_fetched: 0
 page_stylesheets_total: 3 (user-agent + inline + fetched)
-images_loaded: 1
+images_loaded: 20
 fonts_loaded: 0
 embedded_default_fonts: ready
 css_diagnostics: 0
-layout_diagnostics: 219
-  layout_diag: LayoutDiagnostic { kind: UnsupportedDisplayGrid, node: Some(NodeId(4294967416@1:120)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedPositionSticky, node: Some(NodeId(4294967422@1:126)) }
+layout_diagnostics: 55
   layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967435@1:139)) }
   layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967444@1:148)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedPositionSticky, node: Some(NodeId(4294967450@1:154)) }
   layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967564@1:268)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedDisplayGrid, node: Some(NodeId(4294967572@1:276)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedDisplayGrid, node: Some(NodeId(4294967575@1:279)) }
   layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967574@1:278)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedDisplayGrid, node: Some(NodeId(4294967578@1:282)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967588@1:292)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967610@1:314)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967720@1:424)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967746@1:450)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967769@1:473)) }
+  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967790@1:494)) }
 scripts_total: 58
-scripts_executed: 10
+scripts_executed: 51
   script[0]: kind=inline executed=false bytes=0 url=- skip_reason=unsupported script type 'application/ld+json'
   script[1]: kind=inline executed=true bytes=26 url=- skip_reason=-
   script[2]: kind=inline executed=true bytes=998 url=- skip_reason=-
@@ -42,156 +42,76 @@ scripts_executed: 10
   script[5]: kind=inline executed=true bytes=51 url=- skip_reason=-
   script[6]: kind=inline executed=true bytes=107 url=- skip_reason=-
   script[7]: kind=external executed=false bytes=112594 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js skip_reason=script threw or failed to parse
-  script[8]: kind=external executed=false bytes=26631 url=https://static.bbci.co.uk/frameworks/requirejs/0.13.0/sharedmodules/require.js skip_reason=script threw or failed to parse
+  script[8]: kind=external executed=true bytes=26631 url=https://static.bbci.co.uk/frameworks/requirejs/0.13.0/sharedmodules/require.js skip_reason=-
   script[9]: kind=external executed=false bytes=532334 url=https://cdn.tinypass.com/api/tinypass.min.js skip_reason=script threw or failed to parse
   script[10]: kind=external executed=false bytes=0 url=- skip_reason=unsupported script type 'module'
-  script[11]: kind=external executed=false bytes=135868 url=https://emp.bbci.co.uk/emp/bump-4/bump-4.js skip_reason=script threw or failed to parse
-  script[12]: kind=external executed=false bytes=36524 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0k530rgixl5kt.js skip_reason=script threw or failed to parse
-  script[13]: kind=external executed=false bytes=29966 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0zpz-874su9ks.js skip_reason=script threw or failed to parse
-  script[14]: kind=external executed=false bytes=25448 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0s_kjwmep8yf2.js skip_reason=script threw or failed to parse
-  script[15]: kind=external executed=false bytes=23644 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-a6nanpwqpag.js skip_reason=script threw or failed to parse
-  script[16]: kind=external executed=false bytes=1821 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/17y-vwlw.bfs8.js skip_reason=script threw or failed to parse
-  script[17]: kind=external executed=false bytes=23417 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0hdkqjur.lzan.js skip_reason=script threw or failed to parse
-  script[18]: kind=external executed=false bytes=1454 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-kefdrf6ih5s.js skip_reason=script threw or failed to parse
-  script[19]: kind=external executed=false bytes=18533 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0yuh-~t-ppktm.js skip_reason=script threw or failed to parse
-  script[20]: kind=external executed=false bytes=21080 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0wwzumtbptmor.js skip_reason=script threw or failed to parse
-  script[21]: kind=external executed=false bytes=26340 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/16l9ajuruelh8.js skip_reason=script threw or failed to parse
-  script[22]: kind=external executed=false bytes=25798 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/05el2iwpn3pyx.js skip_reason=script threw or failed to parse
-  script[23]: kind=external executed=false bytes=32838 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ycfzl0mlx5wh.js skip_reason=script threw or failed to parse
-  script[24]: kind=external executed=false bytes=33202 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ram5fz-_fo9..js skip_reason=script threw or failed to parse
+  script[11]: kind=external executed=true bytes=135868 url=https://emp.bbci.co.uk/emp/bump-4/bump-4.js skip_reason=-
+  script[12]: kind=external executed=true bytes=36524 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0k530rgixl5kt.js skip_reason=-
+  script[13]: kind=external executed=true bytes=29966 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0zpz-874su9ks.js skip_reason=-
+  script[14]: kind=external executed=true bytes=25448 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0s_kjwmep8yf2.js skip_reason=-
+  script[15]: kind=external executed=true bytes=23644 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-a6nanpwqpag.js skip_reason=-
+  script[16]: kind=external executed=true bytes=1821 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/17y-vwlw.bfs8.js skip_reason=-
+  script[17]: kind=external executed=true bytes=23417 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0hdkqjur.lzan.js skip_reason=-
+  script[18]: kind=external executed=true bytes=1454 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-kefdrf6ih5s.js skip_reason=-
+  script[19]: kind=external executed=true bytes=18533 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0yuh-~t-ppktm.js skip_reason=-
+  script[20]: kind=external executed=true bytes=21080 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0wwzumtbptmor.js skip_reason=-
+  script[21]: kind=external executed=true bytes=26340 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/16l9ajuruelh8.js skip_reason=-
+  script[22]: kind=external executed=true bytes=25798 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/05el2iwpn3pyx.js skip_reason=-
+  script[23]: kind=external executed=true bytes=32838 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ycfzl0mlx5wh.js skip_reason=-
+  script[24]: kind=external executed=true bytes=33202 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ram5fz-_fo9..js skip_reason=-
   script[25]: kind=external executed=true bytes=31953 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0wzhbxx_jget..js skip_reason=-
   script[26]: kind=external executed=true bytes=15830 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0tu_w~zx55k.1.js skip_reason=-
-  script[27]: kind=external executed=false bytes=31783 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/085kcdzz77wct.js skip_reason=script threw or failed to parse
-  script[28]: kind=external executed=false bytes=29927 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/13ad5orspgznk.js skip_reason=script threw or failed to parse
-  script[29]: kind=external executed=false bytes=41183 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0bgaqv~n5zr-k.js skip_reason=script threw or failed to parse
-  script[30]: kind=external executed=false bytes=72063 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0c1z3.-2f6fwd.js skip_reason=script threw or failed to parse
-  script[31]: kind=external executed=false bytes=191503 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/15r9_5lb6p5un.js skip_reason=script threw or failed to parse
-  script[32]: kind=external executed=false bytes=33911 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/12w5u9fluro3i.js skip_reason=script threw or failed to parse
-  script[33]: kind=external executed=false bytes=247739 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0vd56y4d652a-.js skip_reason=script threw or failed to parse
-  script[34]: kind=external executed=false bytes=24374 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/10o_~49x4~yjo.js skip_reason=script threw or failed to parse
-  script[35]: kind=external executed=false bytes=192983 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0n-kjrsnwe2tb.js skip_reason=script threw or failed to parse
-  script[36]: kind=external executed=false bytes=45132 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0.ws-k_jzc8i2.js skip_reason=script threw or failed to parse
-  script[37]: kind=external executed=false bytes=91052 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0sm_sfi0c1mq-.js skip_reason=script threw or failed to parse
-  script[38]: kind=external executed=false bytes=37689 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-nln5u.zzf~q.js skip_reason=script threw or failed to parse
-  script[39]: kind=external executed=false bytes=105091 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/04x5sp.r4nv-6.js skip_reason=script threw or failed to parse
-  script[40]: kind=external executed=false bytes=69329 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0uh7wiwlzaa8..js skip_reason=script threw or failed to parse
+  script[27]: kind=external executed=true bytes=31783 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/085kcdzz77wct.js skip_reason=-
+  script[28]: kind=external executed=true bytes=29927 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/13ad5orspgznk.js skip_reason=-
+  script[29]: kind=external executed=true bytes=41183 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0bgaqv~n5zr-k.js skip_reason=-
+  script[30]: kind=external executed=true bytes=72063 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0c1z3.-2f6fwd.js skip_reason=-
+  script[31]: kind=external executed=true bytes=191503 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/15r9_5lb6p5un.js skip_reason=-
+  script[32]: kind=external executed=true bytes=33911 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/12w5u9fluro3i.js skip_reason=-
+  script[33]: kind=external executed=true bytes=247739 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0vd56y4d652a-.js skip_reason=-
+  script[34]: kind=external executed=true bytes=24374 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/10o_~49x4~yjo.js skip_reason=-
+  script[35]: kind=external executed=true bytes=192983 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0n-kjrsnwe2tb.js skip_reason=-
+  script[36]: kind=external executed=true bytes=45132 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0.ws-k_jzc8i2.js skip_reason=-
+  script[37]: kind=external executed=true bytes=91052 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0sm_sfi0c1mq-.js skip_reason=-
+  script[38]: kind=external executed=true bytes=37689 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-nln5u.zzf~q.js skip_reason=-
+  script[39]: kind=external executed=true bytes=105091 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/04x5sp.r4nv-6.js skip_reason=-
+  script[40]: kind=external executed=true bytes=69329 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0uh7wiwlzaa8..js skip_reason=-
   script[41]: kind=external executed=false bytes=11234 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js skip_reason=script threw or failed to parse
-  script[42]: kind=external executed=false bytes=21080 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0.2kqtk3c7s50.js skip_reason=script threw or failed to parse
-  script[43]: kind=external executed=false bytes=23413 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/13lckzgg918t5.js skip_reason=script threw or failed to parse
-  script[44]: kind=external executed=false bytes=32838 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/01xxkj.gy-f0..js skip_reason=script threw or failed to parse
-  script[45]: kind=external executed=false bytes=29691 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0vumwliu808a5.js skip_reason=script threw or failed to parse
-  script[46]: kind=external executed=false bytes=41302 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/11.0cq7m2.x~s.js skip_reason=script threw or failed to parse
-  script[47]: kind=external executed=false bytes=69329 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/137v0ph_.tdkp.js skip_reason=script threw or failed to parse
-  script[48]: kind=external executed=false bytes=122041 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0tj0rs7r61qcu.js skip_reason=script threw or failed to parse
-  script[49]: kind=external executed=false bytes=155705 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0wwc.vb7knl2d.js skip_reason=script threw or failed to parse
-  script[50]: kind=external executed=false bytes=15860 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0e_i3_15b69o1.js skip_reason=script threw or failed to parse
-  script[51]: kind=external executed=false bytes=45407 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ba_blb8sq-hs.js skip_reason=script threw or failed to parse
-  script[52]: kind=external executed=false bytes=71738 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0gmiriecwihw4.js skip_reason=script threw or failed to parse
+  script[42]: kind=external executed=true bytes=21080 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0.2kqtk3c7s50.js skip_reason=-
+  script[43]: kind=external executed=true bytes=23413 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/13lckzgg918t5.js skip_reason=-
+  script[44]: kind=external executed=true bytes=32838 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/01xxkj.gy-f0..js skip_reason=-
+  script[45]: kind=external executed=true bytes=29691 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0vumwliu808a5.js skip_reason=-
+  script[46]: kind=external executed=true bytes=41302 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/11.0cq7m2.x~s.js skip_reason=-
+  script[47]: kind=external executed=true bytes=69329 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/137v0ph_.tdkp.js skip_reason=-
+  script[48]: kind=external executed=true bytes=122041 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0tj0rs7r61qcu.js skip_reason=-
+  script[49]: kind=external executed=true bytes=155705 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0wwc.vb7knl2d.js skip_reason=-
+  script[50]: kind=external executed=true bytes=15860 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0e_i3_15b69o1.js skip_reason=-
+  script[51]: kind=external executed=true bytes=45407 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ba_blb8sq-hs.js skip_reason=-
+  script[52]: kind=external executed=true bytes=71738 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0gmiriecwihw4.js skip_reason=-
   script[53]: kind=external executed=false bytes=11399 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js skip_reason=script threw or failed to parse
   script[54]: kind=external executed=true bytes=1693 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/qKJeAQ1kmlyGe_bpf0jBY/_buildManifest.js skip_reason=-
-  script[55]: kind=external executed=false bytes=80 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/qKJeAQ1kmlyGe_bpf0jBY/_ssgManifest.js skip_reason=script threw or failed to parse
+  script[55]: kind=external executed=true bytes=80 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/qKJeAQ1kmlyGe_bpf0jBY/_ssgManifest.js skip_reason=-
   script[56]: kind=external executed=true bytes=458 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/qKJeAQ1kmlyGe_bpf0jBY/_clientMiddlewareManifest.js skip_reason=-
   script[57]: kind=inline executed=false bytes=0 url=- skip_reason=unsupported script type 'application/json'
-page_errors: 66
-  page_error[0]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js: SyntaxError: lone surrogate escapes are not supported in Rust strings (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js:1:64192)
-  page_error[1]: script at https://static.bbci.co.uk/frameworks/requirejs/0.13.0/sharedmodules/require.js: ReferenceError: Date is not defined
-    at checkLoaded (https://static.bbci.co.uk/frameworks/requirejs/0.13.0/sharedmodules/require.js:1:8757)
-    at https://static.bbci.co.uk/frameworks/requirejs/0.13.0/sharedmodules/require.js:1:18185
-    at https://static.bbci.co.uk/frameworks/requirejs/0.13.0/sharedmodules/require.js:1:21278
-    at https://static.bbci.co.uk/frameworks/requirejs/0.13.0/sharedmodules/require.js:1:21518
-    at https://static.bbci.co.uk/frameworks/requirejs/0.13.0/sharedmodules/require.js:1:30
-  page_error[2]: script at https://cdn.tinypass.com/api/tinypass.min.js: SyntaxError: maximum parser nesting depth (64) exceeded (https://cdn.tinypass.com/api/tinypass.min.js:1:187871)
-  page_error[3]: script at https://emp.bbci.co.uk/emp/bump-4/bump-4.js: SyntaxError: expected property name, found number (https://emp.bbci.co.uk/emp/bump-4/bump-4.js:1:29780)
-  page_error[4]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0k530rgixl5kt.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0k530rgixl5kt.js:1:358)
-  page_error[5]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0zpz-874su9ks.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0zpz-874su9ks.js:1:1469)
-  page_error[6]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0s_kjwmep8yf2.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0s_kjwmep8yf2.js:1:1469)
-  page_error[7]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-a6nanpwqpag.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-a6nanpwqpag.js:1:1469)
-  page_error[8]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/17y-vwlw.bfs8.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/17y-vwlw.bfs8.js:1:314)
-  page_error[9]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0hdkqjur.lzan.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0hdkqjur.lzan.js:1:1469)
-  page_error[10]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-kefdrf6ih5s.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-kefdrf6ih5s.js:1:332)
-  page_error[11]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0yuh-~t-ppktm.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0yuh-~t-ppktm.js:1:1469)
-  page_error[12]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0wwzumtbptmor.js: SyntaxError: expected '(', found ';' (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0wwzumtbptmor.js:1:18360)
-  page_error[13]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/16l9ajuruelh8.js: SyntaxError: async functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/16l9ajuruelh8.js:1:1827)
-  page_error[14]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/05el2iwpn3pyx.js: SyntaxError: expected ']', found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/05el2iwpn3pyx.js:1:357)
-  page_error[15]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ycfzl0mlx5wh.js: SyntaxError: async functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ycfzl0mlx5wh.js:1:1455)
-  page_error[16]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ram5fz-_fo9..js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ram5fz-_fo9..js:1:6400)
-  page_error[17]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/085kcdzz77wct.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/085kcdzz77wct.js:1:730)
-  page_error[18]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/13ad5orspgznk.js: SyntaxError: Invalid regular expression: unterminated character class (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/13ad5orspgznk.js:1:3682)
-  page_error[19]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0bgaqv~n5zr-k.js: SyntaxError: expected ']', found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0bgaqv~n5zr-k.js:1:196)
-  page_error[20]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0c1z3.-2f6fwd.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0c1z3.-2f6fwd.js:1:24024)
-  page_error[21]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/15r9_5lb6p5un.js: SyntaxError: async functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/15r9_5lb6p5un.js:4:23650)
-  page_error[22]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/12w5u9fluro3i.js: SyntaxError: async functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/12w5u9fluro3i.js:1:26046)
-  page_error[23]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0vd56y4d652a-.js: SyntaxError: async functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0vd56y4d652a-.js:1:192971)
-  page_error[24]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/10o_~49x4~yjo.js: SyntaxError: async functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/10o_~49x4~yjo.js:1:9410)
-  page_error[25]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0n-kjrsnwe2tb.js: SyntaxError: maximum parser nesting depth (64) exceeded (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0n-kjrsnwe2tb.js:1:149546)
-  page_error[26]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0.ws-k_jzc8i2.js: SyntaxError: expected ';' after expression, found '??=' (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0.ws-k_jzc8i2.js:1:33457)
-  page_error[27]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0sm_sfi0c1mq-.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0sm_sfi0c1mq-.js:1:275)
-  page_error[28]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-nln5u.zzf~q.js: SyntaxError: expected '(', found ';' (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-nln5u.zzf~q.js:1:227)
-  page_error[29]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/04x5sp.r4nv-6.js: SyntaxError: generator functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/04x5sp.r4nv-6.js:1:31011)
-  page_error[30]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0uh7wiwlzaa8..js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0uh7wiwlzaa8..js:1:12254)
-  page_error[31]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js: SyntaxError: async functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js:1:4137)
-  page_error[32]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0.2kqtk3c7s50.js: SyntaxError: expected '(', found ';' (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0.2kqtk3c7s50.js:1:18360)
-  page_error[33]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/13lckzgg918t5.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/13lckzgg918t5.js:1:426)
-  page_error[34]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/01xxkj.gy-f0..js: SyntaxError: async functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/01xxkj.gy-f0..js:1:1455)
-  page_error[35]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0vumwliu808a5.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0vumwliu808a5.js:1:264)
-  page_error[36]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/11.0cq7m2.x~s.js: SyntaxError: async functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/11.0cq7m2.x~s.js:1:16244)
-  page_error[37]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/137v0ph_.tdkp.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/137v0ph_.tdkp.js:1:333)
-  page_error[38]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0tj0rs7r61qcu.js: SyntaxError: Invalid regular expression: unterminated character class (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0tj0rs7r61qcu.js:1624:13129)
-  page_error[39]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0wwc.vb7knl2d.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0wwc.vb7knl2d.js:1:584)
-  page_error[40]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0e_i3_15b69o1.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0e_i3_15b69o1.js:1:11728)
-  page_error[41]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ba_blb8sq-hs.js: SyntaxError: expected ';' after variable declaration, found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ba_blb8sq-hs.js:1:3852)
-  page_error[42]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0gmiriecwihw4.js: SyntaxError: expected ']', found template literal (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0gmiriecwihw4.js:1:196)
-  page_error[43]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js: SyntaxError: async functions is not supported in the Phase 6 JS subset (https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js:1:4302)
-  page_error[44]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/qKJeAQ1kmlyGe_bpf0jBY/_ssgManifest.js: ReferenceError: Set is not defined
-    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/qKJeAQ1kmlyGe_bpf0jBY/_ssgManifest.js:1:25
-  page_error[45]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/cb67/live/7908c820-f94e-11f1-a11e-7d1d67700488.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[46]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/2632/live/144b34e0-f8b8-11f1-a11e-7d1d67700488.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[47]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/7fc4/live/ed217350-ee9b-11f1-a094-5fdc692f3e33.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[48]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/bda7/live/451eeab0-f950-11f1-b36e-f5b06db2f034.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[49]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/7163/live/d0531dd0-f91a-11f1-a177-cdd300155b36.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[50]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/d13b/live/50361540-f969-11f1-8195-9b194497d3ab.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[51]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/2f1a/live/0af01aa0-f7cd-11f1-9602-df1e2a6c7f07.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[52]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/f1e9/live/8b4eb760-f8ef-11f1-a177-cdd300155b36.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[53]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/c03f/live/da0c0b60-f948-11f1-a177-cdd300155b36.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[54]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/a243/live/5740e6c0-f8bb-11f1-8195-9b194497d3ab.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[55]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/06ae/live/6a7a1db0-f96f-11f1-a177-cdd300155b36.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[56]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/1190/live/aa8fc810-f8d8-11f1-8709-8773894d26e4.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[57]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/1fff/live/55c2d500-f939-11f1-a11e-7d1d67700488.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[58]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/a06e/live/e00668a0-f829-11f1-bbd8-0b4d8c18bdd2.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[59]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/d55f/live/23d44e60-f967-11f1-a177-cdd300155b36.png.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[60]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/4565/live/200475f0-f94c-11f1-a11e-7d1d67700488.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[61]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/acf0/live/3418bc20-f967-11f1-aa4a-73337801dd7a.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[62]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/0d7d/live/3dce2b10-f944-11f1-91f0-89536d3253f4.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[63]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/7c4c/live/99976670-f942-11f1-a177-cdd300155b36.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[64]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/e066/live/e023a560-f96d-11f1-bfa6-13e94cc62d08.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  page_error[65]: asset https://ichef.bbci.co.uk/news/480/cpsprodpb/49ac/live/975b3870-f94a-11f1-91f0-89536d3253f4.jpg.webp: image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
+page_errors: 4
+  page_error[0]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js: ReferenceError: Function is not defined
+    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js:1:737
+    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js:1:2
+  page_error[1]: script at https://cdn.tinypass.com/api/tinypass.min.js: ReferenceError: WeakMap is not defined
+    at https://cdn.tinypass.com/api/tinypass.min.js:1:1227
+    at https://cdn.tinypass.com/api/tinypass.min.js:1:794
+    at https://cdn.tinypass.com/api/tinypass.min.js:1:14
+  page_error[2]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js: ReferenceError: WeakMap is not defined
+    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js:1:1358
+    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js:1:857
+  page_error[3]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js: ReferenceError: WeakMap is not defined
+    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js:1:1523
+    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js:1:1022
 html_errors: 0 (dropped=0)
-console_entries: 22
+console_entries: 1
   console: [Error] NGAS load timeout
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
-  console: [Warn] image decode failed: unsupported image feature: WebP decoding is not implemented (container validated)
 uncaught_errors: 0
 render: painted=true full=true damage_rects=1 canvas=1024x768
-render_pixels_written: 2807093
+render_pixels_written: 3024935
 png_path: docs/screenshots/plain-bbc-news.png
 png_dimensions: 1024x768
 png_bytes: 3146804

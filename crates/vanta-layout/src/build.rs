@@ -128,13 +128,7 @@ fn build_element(
         Display::Flex => BoxKind::Flex,
         Display::Table => BoxKind::Block,
         Display::TableCell => BoxKind::InlineBlock,
-        Display::Grid => {
-            diagnostics.push(LayoutDiagnostic {
-                kind: LayoutDiagnosticKind::UnsupportedDisplayGrid,
-                node: Some(element),
-            });
-            BoxKind::GridFallback
-        }
+        Display::Grid => BoxKind::Grid,
     };
     if (tag.eq_ignore_ascii_case("img")
         || tag.eq_ignore_ascii_case("input")
@@ -142,6 +136,12 @@ fn build_element(
         && kind == BoxKind::Inline
     {
         kind = BoxKind::InlineBlock;
+    }
+    // Grid items are blockified per CSS display rules.
+    if parent.is_some_and(|parent_id| boxes[parent_id.0].kind == BoxKind::Grid)
+        && matches!(kind, BoxKind::Inline | BoxKind::InlineBlock)
+    {
+        kind = BoxKind::Block;
     }
     // The root element, floated boxes, and out-of-flow boxes are blockified
     // per CSS display rules.
@@ -151,12 +151,6 @@ fn build_element(
             && matches!(kind, BoxKind::Inline | BoxKind::InlineBlock))
     {
         kind = BoxKind::Block;
-    }
-    if style.position == Position::Sticky {
-        diagnostics.push(LayoutDiagnostic {
-            kind: LayoutDiagnosticKind::UnsupportedPositionSticky,
-            node: Some(element),
-        });
     }
     let id = BoxId(boxes.len());
     boxes.push(new_box(
@@ -200,7 +194,7 @@ fn build_element(
     } else {
         for child in document.children(element) {
             if let Some(text) = document.text_node(child) {
-                if kind == BoxKind::Flex && text.data().trim().is_empty() {
+                if matches!(kind, BoxKind::Flex | BoxKind::Grid) && text.data().trim().is_empty() {
                     // Whitespace-only text nodes are not rendered as flex items.
                     continue;
                 }
@@ -263,6 +257,7 @@ fn build_element(
         BoxKind::Block
             | BoxKind::AnonymousBlock
             | BoxKind::InlineBlock
+            | BoxKind::Grid
             | BoxKind::GridFallback
             | BoxKind::Flex
     ) {
@@ -365,7 +360,11 @@ fn is_inline_level(layout_box: &LayoutBox) -> bool {
 fn is_block_level(layout_box: &LayoutBox) -> bool {
     matches!(
         layout_box.kind,
-        BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::Flex | BoxKind::GridFallback
+        BoxKind::Block
+            | BoxKind::AnonymousBlock
+            | BoxKind::Flex
+            | BoxKind::Grid
+            | BoxKind::GridFallback
     )
 }
 

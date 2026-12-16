@@ -711,18 +711,13 @@ impl<'a> Lexer<'a> {
                 }
                 self.pos = save;
             }
-            return Err(self.error(
-                "lone surrogate escapes are not supported in Rust strings",
-                string_start,
-                self.pos,
-            ));
+            // A lone surrogate cannot be stored in Rust UTF-8 strings; use
+            // U+FFFD as the documented replacement instead of failing the
+            // whole script.
+            return Ok('\u{FFFD}');
         }
         if (0xDC00..=0xDFFF).contains(&first) {
-            return Err(self.error(
-                "lone surrogate escapes are not supported in Rust strings",
-                string_start,
-                self.pos,
-            ));
+            return Ok('\u{FFFD}');
         }
         char::from_u32(first)
             .ok_or_else(|| self.error("invalid unicode escape", string_start, self.pos))
@@ -807,6 +802,8 @@ impl<'a> Lexer<'a> {
     fn lex_punct(&mut self) -> Result<TokenKind, ParseError> {
         let start = self.pos;
         let rest = self.rest();
+        let question_dot_number =
+            rest.starts_with("?.") && rest.as_bytes().get(2).is_some_and(|b| b.is_ascii_digit());
         let table: &[(&str, Punct)] = &[
             (">>>=", Punct::UShrAssign),
             ("===", Punct::StrictEq),
@@ -867,6 +864,9 @@ impl<'a> Lexer<'a> {
             ("=", Punct::Assign),
         ];
         for (text, punct) in table {
+            if question_dot_number && *text == "?." {
+                continue;
+            }
             if rest.starts_with(text) {
                 if *text == "(" {
                     let control = matches!(

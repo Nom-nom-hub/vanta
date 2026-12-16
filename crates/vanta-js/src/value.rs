@@ -295,6 +295,10 @@ pub struct FunctionData {
     pub span: Span,
     /// True for arrow functions.
     pub is_arrow: bool,
+    /// True for `async function`/`async () =>` functions.
+    pub is_async: bool,
+    /// True for `function*` generator functions.
+    pub is_generator: bool,
     /// Lexical `this` captured by arrow functions.
     pub lexical_this: Option<Value>,
     /// Home object for `super` property lookup (class methods).

@@ -32,7 +32,9 @@ pub enum BoxKind {
     InlineBlock,
     /// Flexible box container.
     Flex,
-    /// Element with `display: grid` laid out with block fallback.
+    /// Element with `display: grid` laid out with grid tracks.
+    Grid,
+    /// Legacy grid fallback kind retained for API compatibility (not produced).
     GridFallback,
     /// Text node box.
     Text,

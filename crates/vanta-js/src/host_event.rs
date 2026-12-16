@@ -32,6 +32,20 @@ pub struct HostEventInit<'a> {
     pub key: Option<&'a str>,
     /// Text data for input events, when applicable.
     pub data: Option<&'a str>,
+    /// Mouse button index (0 = primary, 1 = middle, 2 = secondary).
+    pub button: Option<i16>,
+    /// Bitmask of buttons held during a pointer event.
+    pub buttons: Option<u16>,
+    /// Physical key code for keyboard events.
+    pub code: Option<&'a str>,
+    /// Alt/Option modifier held.
+    pub alt_key: bool,
+    /// Control modifier held.
+    pub ctrl_key: bool,
+    /// Shift modifier held.
+    pub shift_key: bool,
+    /// Meta/Super modifier held.
+    pub meta_key: bool,
 }
 
 impl<'a> HostEventInit<'a> {
@@ -47,6 +61,13 @@ impl<'a> HostEventInit<'a> {
             delta_y: None,
             key: None,
             data: None,
+            button: None,
+            buttons: None,
+            code: None,
+            alt_key: false,
+            ctrl_key: false,
+            shift_key: false,
+            meta_key: false,
         }
     }
 
@@ -76,6 +97,32 @@ impl<'a> HostEventInit<'a> {
     #[must_use]
     pub const fn with_data(mut self, data: &'a str) -> Self {
         self.data = Some(data);
+        self
+    }
+
+    /// Adds mouse button information.
+    #[must_use]
+    pub const fn with_mouse_button(mut self, button: i16, buttons: u16) -> Self {
+        self.button = Some(button);
+        self.buttons = Some(buttons);
+        self
+    }
+
+    /// Adds keyboard code and modifier flags.
+    #[must_use]
+    pub const fn with_keyboard(
+        mut self,
+        code: Option<&'a str>,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+        meta: bool,
+    ) -> Self {
+        self.code = code;
+        self.alt_key = alt;
+        self.ctrl_key = ctrl;
+        self.shift_key = shift;
+        self.meta_key = meta;
         self
     }
 }
@@ -142,6 +189,28 @@ impl Runtime {
             event_object
                 .borrow_mut()
                 .set_data("data", Value::string(data));
+        }
+        if let Some(button) = init.button {
+            event_object
+                .borrow_mut()
+                .set_data("button", Value::Number(f64::from(button)));
+        }
+        if let Some(buttons) = init.buttons {
+            event_object
+                .borrow_mut()
+                .set_data("buttons", Value::Number(f64::from(buttons)));
+        }
+        if let Some(code) = init.code {
+            event_object
+                .borrow_mut()
+                .set_data("code", Value::string(code));
+        }
+        {
+            let mut borrow = event_object.borrow_mut();
+            borrow.set_data("altKey", Value::Bool(init.alt_key));
+            borrow.set_data("ctrlKey", Value::Bool(init.ctrl_key));
+            borrow.set_data("shiftKey", Value::Bool(init.shift_key));
+            borrow.set_data("metaKey", Value::Bool(init.meta_key));
         }
         let event_data = {
             let borrow = event_object.borrow();

@@ -27,6 +27,8 @@ pub(crate) fn init(rt: &mut Runtime) {
     install_json(rt);
     install_errors(rt);
     install_promise(rt);
+    crate::collections::init(rt);
+    crate::date::init(rt);
     install_console(rt);
     install_globals(rt);
     install_timers(rt);
@@ -202,6 +204,24 @@ fn install_object(rt: &mut Runtime) {
                 }
             }
             Ok(target)
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "fromEntries",
+        1,
+        Rc::new(|rt, doc, _this, args| {
+            let iterable = arg(args, 0);
+            let items = rt.iterable_values(doc, &iterable)?;
+            let object = rt.new_object();
+            for item in items {
+                let key_value = rt.get_property(doc, &item, "0")?;
+                let value = rt.get_property(doc, &item, "1")?;
+                let key = rt.js_to_string(doc, &key_value)?;
+                rt.set_property(doc, &Value::Object(object.clone()), &key, value, true)?;
+            }
+            Ok(Value::Object(object))
         }),
     );
     define_method(
@@ -668,6 +688,75 @@ fn install_array(rt: &mut Runtime) {
                     Value::Object(object) if matches!(object.borrow().kind, ObjectKind::Array { .. })
                 );
                 Ok(Value::Bool(is_array))
+            }),
+        );
+    }
+
+    if let Some(ctor_obj) = array_ctor.as_object().cloned() {
+        define_method(
+            rt,
+            &ctor_obj,
+            "from",
+            1,
+            Rc::new(|rt, doc, _this, args| {
+                let source = arg(args, 0);
+                let map_fn = args.get(1).cloned().filter(|value| !value.is_undefined());
+                if let Some(callback) = &map_fn
+                    && !callback.is_callable()
+                {
+                    return Err(rt.type_error("Array.from mapFn is not a function"));
+                }
+                let this_arg = arg(args, 2);
+                let items = match &source {
+                    Value::String(text) => text
+                        .chars()
+                        .map(|c| Value::string(c.to_string()))
+                        .collect::<Vec<_>>(),
+                    Value::Object(obj) => {
+                        let is_array = matches!(obj.borrow().kind, ObjectKind::Array { .. });
+                        let class = obj.borrow().class.clone();
+                        let iterator_key = rt.get_property(doc, &source, "@@iterator")?;
+                        if is_array
+                            || iterator_key.is_callable()
+                            || matches!(class.as_str(), "Map" | "Set" | "Generator" | "Iterator")
+                        {
+                            rt.iterable_values(doc, &source)?
+                        } else {
+                            let length_value = rt.get_property(doc, &source, "length")?;
+                            let length = rt.js_to_number(doc, &length_value)?;
+                            let length = if !length.is_finite() || length <= 0.0 {
+                                0
+                            } else if length > f64::from(MAX_ARRAY_LENGTH) {
+                                return Err(
+                                    rt.range_error("array length exceeds the supported limit")
+                                );
+                            } else {
+                                length.trunc() as usize
+                            };
+                            let mut items = Vec::with_capacity(length);
+                            for index in 0..length {
+                                items.push(rt.get_property(doc, &source, &index.to_string())?);
+                            }
+                            items
+                        }
+                    }
+                    _ => Vec::new(),
+                };
+                let mut out = Vec::with_capacity(items.len());
+                for (index, item) in items.into_iter().enumerate() {
+                    if let Some(callback) = &map_fn {
+                        let mapped = rt.call_value(
+                            doc,
+                            callback,
+                            this_arg.clone(),
+                            &[item, Value::Number(index as f64)],
+                        )?;
+                        out.push(mapped);
+                    } else {
+                        out.push(item);
+                    }
+                }
+                Ok(rt.new_array_value(out))
             }),
         );
     }
@@ -1205,6 +1294,149 @@ fn install_array(rt: &mut Runtime) {
             Ok(target)
         }),
     );
+    define_method(
+        rt,
+        &proto,
+        "findIndex",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let callback = require_callable(rt, &arg(args, 0), "callback")?;
+            let this_arg = arg(args, 1);
+            let length = array_length(rt, doc, &target)?;
+            for index in 0..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                let result = rt.call_value(
+                    doc,
+                    &callback,
+                    this_arg.clone(),
+                    &[item, Value::Number(index as f64), target.clone()],
+                )?;
+                if result.truthy() {
+                    return Ok(Value::Number(index as f64));
+                }
+            }
+            Ok(Value::Number(-1.0))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "at",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let length = array_length(rt, doc, &target)?;
+            let index_value = rt.js_to_number(doc, &arg(args, 0))?;
+            if index_value.is_nan() {
+                return rt.get_property(doc, &target, "0");
+            }
+            let index = index_value.trunc() as i64;
+            let index = if index < 0 {
+                length as i64 + index
+            } else {
+                index
+            };
+            if index < 0 || index >= length as i64 {
+                return Ok(Value::Undefined);
+            }
+            rt.get_property(doc, &target, &index.to_string())
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "flat",
+        0,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let depth_value = arg(args, 0);
+            let depth = if depth_value.is_undefined() {
+                1i64
+            } else {
+                let number = rt.js_to_number(doc, &depth_value)?;
+                if number.is_nan() || number <= 0.0 {
+                    0
+                } else if number.is_infinite() {
+                    99
+                } else {
+                    number.trunc().min(99.0) as i64
+                }
+            };
+            let items = flatten_array(rt, doc, &target, depth)?;
+            Ok(rt.new_array_value(items))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "flatMap",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let target = this_object(rt, &this)?;
+            let callback = require_callable(rt, &arg(args, 0), "callback")?;
+            let this_arg = arg(args, 1);
+            let length = array_length(rt, doc, &target)?;
+            let mut out = Vec::new();
+            for index in 0..length {
+                let item = rt.get_property(doc, &target, &index.to_string())?;
+                let mapped = rt.call_value(
+                    doc,
+                    &callback,
+                    this_arg.clone(),
+                    &[item, Value::Number(index as f64), target.clone()],
+                )?;
+                if let Value::Object(object) = &mapped
+                    && matches!(object.borrow().kind, ObjectKind::Array { .. })
+                {
+                    let nested = flatten_array(rt, doc, &mapped, 1)?;
+                    out.extend(nested);
+                } else {
+                    out.push(mapped);
+                }
+            }
+            Ok(rt.new_array_value(out))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "@@iterator",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let target = this_object(rt, &this)?;
+            let length = array_length(rt, doc, &target)?;
+            let mut items = Vec::with_capacity(length);
+            for index in 0..length {
+                items.push(rt.get_property(doc, &target, &index.to_string())?);
+            }
+            Ok(rt.make_iterator_value(items))
+        }),
+    );
+}
+
+fn flatten_array(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    value: &Value,
+    depth: i64,
+) -> Result<Vec<Value>, JsError> {
+    let length = array_length(rt, doc, value)?;
+    let mut out = Vec::new();
+    for index in 0..length {
+        rt.consume_step()?;
+        let item = rt.get_property(doc, value, &index.to_string())?;
+        if depth > 0
+            && let Value::Object(object) = &item
+            && matches!(object.borrow().kind, ObjectKind::Array { .. })
+        {
+            let nested = flatten_array(rt, doc, &item, depth - 1)?;
+            out.extend(nested);
+        } else {
+            out.push(item);
+        }
+    }
+    Ok(out)
 }
 
 fn merge_sort_values(
@@ -3122,6 +3354,14 @@ fn settled_promise(rt: &mut Runtime, value: Value, fulfilled: bool) -> Value {
     Value::Object(object)
 }
 
+fn await_promise_value(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    value: Value,
+) -> Result<Value, JsError> {
+    rt.await_value(doc, value)
+}
+
 fn install_promise(rt: &mut Runtime) {
     let proto = rt.intrinsics.promise_proto.clone();
     let ctor = install_constructor(
@@ -3194,6 +3434,67 @@ fn install_promise(rt: &mut Runtime) {
             Rc::new(|rt, _doc, _this, args| {
                 let reason = arg(args, 0);
                 Ok(settled_promise(rt, reason, false))
+            }),
+        );
+        define_method(
+            rt,
+            &ctor_obj,
+            "all",
+            1,
+            Rc::new(|rt, doc, _this, args| {
+                let items = rt.iterable_values(doc, &arg(args, 0))?;
+                let mut results = Vec::with_capacity(items.len());
+                for item in items {
+                    results.push(await_promise_value(rt, doc, item)?);
+                }
+                Ok(settled_promise(rt, rt.new_array_value(results), true))
+            }),
+        );
+        define_method(
+            rt,
+            &ctor_obj,
+            "allSettled",
+            1,
+            Rc::new(|rt, doc, _this, args| {
+                let items = rt.iterable_values(doc, &arg(args, 0))?;
+                let mut results = Vec::with_capacity(items.len());
+                for item in items {
+                    let status = match await_promise_value(rt, doc, item.clone()) {
+                        Ok(value) => {
+                            let object = rt.new_object();
+                            object
+                                .borrow_mut()
+                                .set_data("status", Value::string("fulfilled"));
+                            object.borrow_mut().set_data("value", value);
+                            object
+                        }
+                        Err(error) => {
+                            let object = rt.new_object();
+                            object
+                                .borrow_mut()
+                                .set_data("status", Value::string("rejected"));
+                            object.borrow_mut().set_data("reason", error.value);
+                            object
+                        }
+                    };
+                    results.push(Value::Object(status));
+                }
+                Ok(settled_promise(rt, rt.new_array_value(results), true))
+            }),
+        );
+        define_method(
+            rt,
+            &ctor_obj,
+            "race",
+            1,
+            Rc::new(|rt, doc, _this, args| {
+                let items = rt.iterable_values(doc, &arg(args, 0))?;
+                let Some(item) = items.first().cloned() else {
+                    let (object, _data) = rt.new_promise();
+                    return Ok(Value::Object(object));
+                };
+                let value = await_promise_value(rt, doc, item)?;
+                Ok(settled_promise(rt, value, true))
             }),
         );
     }
@@ -3388,15 +3689,64 @@ fn install_globals(rt: &mut Runtime) {
                 Some(value) if !value.is_undefined() => Some(rt.js_to_string(doc, value)?),
                 _ => None,
             };
-            let object = rt.new_object();
+            let mut object = Object::new(Some(rt.intrinsics.object_proto.clone()));
+            object.class = "Symbol".to_string();
             if let Some(description) = description {
-                object
-                    .borrow_mut()
-                    .set_data("description", Value::string(description));
+                object.set_data("description", Value::string(description));
             }
-            Ok(Value::Object(object))
+            let to_string = rt.make_native_function(
+                "toString",
+                0,
+                Rc::new(|_rt, _doc, _this, _args| Ok(Value::string("Symbol()"))),
+            );
+            object.set_data("toString", to_string);
+            Ok(Value::Object(Rc::new(RefCell::new(object))))
         }),
     );
+    let symbol_keys = [
+        ("iterator", "@@iterator"),
+        ("asyncIterator", "@@asyncIterator"),
+        ("toStringTag", "@@toStringTag"),
+        ("hasInstance", "@@hasInstance"),
+        ("toPrimitive", "@@toPrimitive"),
+        ("species", "@@species"),
+        ("match", "@@match"),
+        ("replace", "@@replace"),
+        ("search", "@@search"),
+        ("split", "@@split"),
+        ("unscopables", "@@unscopables"),
+    ];
+    let symbol_props: Vec<(Value, String)> = symbol_keys
+        .iter()
+        .map(|(name, key)| {
+            let mut object = Object::new(Some(rt.intrinsics.object_proto.clone()));
+            object.class = "Symbol".to_string();
+            object.set_data("description", Value::string(format!("Symbol.{name}")));
+            let key_text = (*key).to_string();
+            let to_string = rt.make_native_function(
+                "toString",
+                0,
+                Rc::new(move |_rt, _doc, _this, _args| Ok(Value::string(key_text.clone()))),
+            );
+            object.set_data("toString", to_string);
+            (
+                Value::Object(Rc::new(RefCell::new(object))),
+                (*name).to_string(),
+            )
+        })
+        .collect();
+    if let Some(Property {
+        kind: PropertyKind::Data { value, .. },
+        ..
+    }) = rt.global.borrow().own_property("Symbol")
+        && let Value::Object(symbol_fn) = value
+    {
+        for (symbol_value, name) in symbol_props {
+            symbol_fn
+                .borrow_mut()
+                .define_property(name, Property::data_with(symbol_value, true, false, true));
+        }
+    }
     define_method(
         rt,
         &rt.global.clone(),

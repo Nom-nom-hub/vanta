@@ -449,18 +449,16 @@ impl PatternParser {
             self.bump();
         }
         let mut items = Vec::new();
-        let mut first = true;
         loop {
             let Some(ch) = self.peek() else {
                 return Err(RegexError::Syntax(
                     "unterminated character class".to_string(),
                 ));
             };
-            if ch == ']' && !first {
+            if ch == ']' {
                 self.bump();
                 break;
             }
-            first = false;
             let start = self.parse_class_item()?;
             if let ClassItem::Literal(start_char) = start
                 && self.peek() == Some('-')

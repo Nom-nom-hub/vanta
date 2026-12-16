@@ -189,6 +189,108 @@ pub enum AlignContent {
     SpaceEvenly,
 }
 
+/// Grid auto-placement flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GridAutoFlow {
+    /// Fill rows, then add rows.
+    Row,
+    /// Fill rows with dense packing.
+    RowDense,
+    /// Fill columns, then add columns.
+    Column,
+    /// Fill columns with dense packing.
+    ColumnDense,
+}
+
+/// A grid line placement value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GridLineValue {
+    /// `auto` or omitted.
+    Auto,
+    /// Line number (positive from start, negative from end).
+    Line(i32),
+    /// Span a number of tracks.
+    Span(u32),
+}
+
+/// Repeat count for `grid-template-*` `repeat()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKind {
+    /// Fixed positive repetition count.
+    Fixed(usize),
+    /// Repeat to fill available space.
+    AutoFill,
+    /// Repeat to fill available space and collapse empty tracks.
+    AutoFit,
+}
+
+/// Specified grid track breadth.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpecifiedGridBreadth {
+    /// Length or percentage.
+    Length(SpecifiedLengthPercentage),
+    /// Fractional unit.
+    Fr(f32),
+    /// `auto` (or min/max-content).
+    Auto,
+    /// `minmax(min, max)`.
+    MinMax(Box<SpecifiedGridBreadth>, Box<SpecifiedGridBreadth>),
+}
+
+/// Specified grid track list component.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpecifiedGridTrack {
+    /// One track.
+    Breadth(SpecifiedGridBreadth),
+    /// `repeat(count, tracks)`.
+    Repeat {
+        /// Repeat kind.
+        kind: RepeatKind,
+        /// Repeated track breadths.
+        tracks: Vec<SpecifiedGridBreadth>,
+    },
+}
+
+/// Computed grid track breadth.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GridBreadth {
+    /// Computed length or percentage.
+    Length(ComputedLengthPercentage),
+    /// Fractional unit.
+    Fr(f32),
+    /// `auto`.
+    Auto,
+    /// `minmax(min, max)`.
+    MinMax(Box<GridBreadth>, Box<GridBreadth>),
+}
+
+/// Computed grid track list component.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GridTrack {
+    /// One track.
+    Breadth(GridBreadth),
+    /// Repeated tracks (expanded with the available space during layout).
+    Repeat {
+        /// Repeat kind.
+        kind: RepeatKind,
+        /// Repeated track breadths.
+        tracks: Vec<GridBreadth>,
+    },
+}
+
+/// Grid item inline-axis alignment (`justify-items`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JustifyItems {
+    /// Stretch auto width items to the cell.
+    Stretch,
+    /// Align to cell start.
+    Start,
+    /// Align to cell end.
+    End,
+    /// Center in the cell.
+    Center,
+}
+
 /// Whitespace handling mode for inline formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WhiteSpace {
@@ -1038,11 +1140,31 @@ pub enum LonghandProperty {
     Clear,
     /// `vertical-align`.
     VerticalAlign,
+    /// `grid-template-columns`.
+    GridTemplateColumns,
+    /// `grid-template-rows`.
+    GridTemplateRows,
+    /// `grid-template-areas`.
+    GridTemplateAreas,
+    /// `grid-auto-flow`.
+    GridAutoFlow,
+    /// `grid-column-start`.
+    GridColumnStart,
+    /// `grid-column-end`.
+    GridColumnEnd,
+    /// `grid-row-start`.
+    GridRowStart,
+    /// `grid-row-end`.
+    GridRowEnd,
+    /// `grid-area` named area.
+    GridAreaName,
+    /// `justify-items`.
+    JustifyItems,
 }
 
 impl LonghandProperty {
     /// All longhands in canonical declaration order.
-    pub const ALL: [Self; 66] = [
+    pub const ALL: [Self; 76] = [
         Self::Color,
         Self::BackgroundColor,
         Self::BackgroundImage,
@@ -1109,6 +1231,16 @@ impl LonghandProperty {
         Self::Float,
         Self::Clear,
         Self::VerticalAlign,
+        Self::GridTemplateColumns,
+        Self::GridTemplateRows,
+        Self::GridTemplateAreas,
+        Self::GridAutoFlow,
+        Self::GridColumnStart,
+        Self::GridColumnEnd,
+        Self::GridRowStart,
+        Self::GridRowEnd,
+        Self::GridAreaName,
+        Self::JustifyItems,
     ];
 
     /// Returns the CSS property name.
@@ -1181,6 +1313,16 @@ impl LonghandProperty {
             Self::Float => "float",
             Self::Clear => "clear",
             Self::VerticalAlign => "vertical-align",
+            Self::GridTemplateColumns => "grid-template-columns",
+            Self::GridTemplateRows => "grid-template-rows",
+            Self::GridTemplateAreas => "grid-template-areas",
+            Self::GridAutoFlow => "grid-auto-flow",
+            Self::GridColumnStart => "grid-column-start",
+            Self::GridColumnEnd => "grid-column-end",
+            Self::GridRowStart => "grid-row-start",
+            Self::GridRowEnd => "grid-row-end",
+            Self::GridAreaName => "grid-area-name",
+            Self::JustifyItems => "justify-items",
         }
     }
 
@@ -1306,6 +1448,18 @@ pub enum SpecifiedValue {
     Clear(Clear),
     /// Vertical alignment.
     VerticalAlign(SpecifiedVerticalAlign),
+    /// `grid-template-columns`/`grid-template-rows`.
+    GridTemplate(Vec<SpecifiedGridTrack>),
+    /// `grid-template-areas` rows.
+    GridTemplateAreas(Vec<Vec<Option<String>>>),
+    /// `grid-auto-flow`.
+    GridAutoFlow(GridAutoFlow),
+    /// Grid line placement (`grid-column-start`, etc.).
+    GridLine(GridLineValue),
+    /// Named `grid-area`.
+    GridAreaName(Option<String>),
+    /// `justify-items`.
+    JustifyItems(JustifyItems),
 }
 
 /// Property parse failure category.
@@ -3033,6 +3187,232 @@ fn parse_background_shorthand(
 
 /// Parses one declaration property name and value into one or more longhand
 /// values. Shorthands expand here; `!important` is handled by the caller.
+fn split_top_level_slashes(values: &[ComponentValue]) -> Vec<&[ComponentValue]> {
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    for (index, value) in values.iter().enumerate() {
+        if matches!(value, ComponentValue::Token(TokenKind::Delim('/'))) {
+            segments.push(&values[start..index]);
+            start = index + 1;
+        }
+    }
+    segments.push(&values[start..]);
+    segments
+}
+
+fn parse_grid_breadth(component: &ComponentValue) -> Option<SpecifiedGridBreadth> {
+    match component {
+        ComponentValue::Token(TokenKind::Ident(name)) => {
+            let lower = name.to_ascii_lowercase();
+            if matches!(lower.as_str(), "auto" | "min-content" | "max-content") {
+                Some(SpecifiedGridBreadth::Auto)
+            } else {
+                None
+            }
+        }
+        ComponentValue::Token(TokenKind::Dimension { value, unit, .. })
+            if unit.eq_ignore_ascii_case("fr") =>
+        {
+            (*value).is_finite().then_some(())?;
+            let value = *value as f32;
+            (value >= 0.0).then_some(SpecifiedGridBreadth::Fr(value))
+        }
+        ComponentValue::Function { name, values } if name.eq_ignore_ascii_case("minmax") => {
+            let segments = split_top_level_commas(trim_whitespace(values));
+            if segments.len() != 2 {
+                return None;
+            }
+            let first = single_component(segments[0])?;
+            let second = single_component(segments[1])?;
+            let min = parse_grid_breadth(first)?;
+            let max = parse_grid_breadth(second)?;
+            Some(SpecifiedGridBreadth::MinMax(Box::new(min), Box::new(max)))
+        }
+        other => {
+            let value = parse_length_percentage_component(other)?;
+            if matches!(value, SpecifiedLengthPercentage::Length(length) if length.value < 0.0)
+                || matches!(value, SpecifiedLengthPercentage::Percent(percent) if percent < 0.0)
+            {
+                return None;
+            }
+            Some(SpecifiedGridBreadth::Length(value))
+        }
+    }
+}
+
+fn parse_grid_track_list(values: &[ComponentValue]) -> Option<Vec<SpecifiedGridBreadth>> {
+    let components = non_whitespace(trim_whitespace(values));
+    if components.is_empty() {
+        return None;
+    }
+    let mut tracks = Vec::new();
+    for component in components {
+        tracks.push(parse_grid_breadth(component)?);
+    }
+    Some(tracks)
+}
+
+fn parse_grid_template(values: &[ComponentValue]) -> Option<Vec<SpecifiedGridTrack>> {
+    let components = non_whitespace(trim_whitespace(values));
+    if components.len() == 1
+        && matches!(components[0], ComponentValue::Token(TokenKind::Ident(name)) if name.eq_ignore_ascii_case("none"))
+    {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for component in components {
+        if let ComponentValue::Function { name, values } = component
+            && name.eq_ignore_ascii_case("repeat")
+        {
+            let segments = split_top_level_commas(trim_whitespace(values));
+            if segments.len() != 2 {
+                return None;
+            }
+            let count_component = single_component(segments[0])?;
+            let kind = match count_component {
+                ComponentValue::Token(TokenKind::Ident(name)) => {
+                    match name.to_ascii_lowercase().as_str() {
+                        "auto-fill" => RepeatKind::AutoFill,
+                        "auto-fit" => RepeatKind::AutoFit,
+                        _ => return None,
+                    }
+                }
+                ComponentValue::Token(TokenKind::Number {
+                    value,
+                    integer: true,
+                    ..
+                }) if value.is_finite() && *value >= 1.0 && *value <= 10_000.0 => {
+                    RepeatKind::Fixed(*value as usize)
+                }
+                _ => return None,
+            };
+            let tracks = parse_grid_track_list(segments[1])?;
+            out.push(SpecifiedGridTrack::Repeat { kind, tracks });
+        } else {
+            out.push(SpecifiedGridTrack::Breadth(parse_grid_breadth(component)?));
+        }
+    }
+    Some(out)
+}
+
+fn parse_grid_template_areas(values: &[ComponentValue]) -> Option<Vec<Vec<Option<String>>>> {
+    let components = non_whitespace(trim_whitespace(values));
+    if components.is_empty() {
+        return None;
+    }
+    if components.len() == 1
+        && matches!(components[0], ComponentValue::Token(TokenKind::Ident(name)) if name.eq_ignore_ascii_case("none"))
+    {
+        return Some(Vec::new());
+    }
+    let mut rows = Vec::new();
+    for component in components {
+        let ComponentValue::Token(TokenKind::String(raw)) = component else {
+            return None;
+        };
+        let mut row = Vec::new();
+        for token in raw.split_whitespace() {
+            if token.chars().all(|ch| ch == '.') {
+                row.push(None);
+            } else {
+                row.push(Some(token.to_string()));
+            }
+        }
+        if row.is_empty() {
+            return None;
+        }
+        rows.push(row);
+    }
+    Some(rows)
+}
+
+fn parse_grid_auto_flow(values: &[ComponentValue]) -> Option<GridAutoFlow> {
+    let components = non_whitespace(trim_whitespace(values));
+    if components.is_empty() || components.len() > 2 {
+        return None;
+    }
+    let mut column = false;
+    let mut dense = false;
+    for component in components {
+        let ComponentValue::Token(TokenKind::Ident(name)) = component else {
+            return None;
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "row" if !column => column = false,
+            "column" if !column => column = true,
+            "dense" if !dense => dense = true,
+            _ => return None,
+        }
+    }
+    Some(match (column, dense) {
+        (false, false) => GridAutoFlow::Row,
+        (false, true) => GridAutoFlow::RowDense,
+        (true, false) => GridAutoFlow::Column,
+        (true, true) => GridAutoFlow::ColumnDense,
+    })
+}
+
+fn parse_grid_line_value(values: &[ComponentValue]) -> Option<GridLineValue> {
+    let components = non_whitespace(trim_whitespace(values));
+    match components.as_slice() {
+        [ComponentValue::Token(TokenKind::Ident(name))] if name.eq_ignore_ascii_case("auto") => {
+            Some(GridLineValue::Auto)
+        }
+        [
+            ComponentValue::Token(TokenKind::Number {
+                value,
+                integer: true,
+                ..
+            }),
+        ] if value.is_finite()
+            && *value != 0.0
+            && *value >= f64::from(i32::MIN)
+            && *value <= f64::from(i32::MAX) =>
+        {
+            Some(GridLineValue::Line(*value as i32))
+        }
+        [
+            ComponentValue::Token(TokenKind::Ident(name)),
+            ComponentValue::Token(TokenKind::Number {
+                value,
+                integer: true,
+                ..
+            }),
+        ] if name.eq_ignore_ascii_case("span")
+            && value.is_finite()
+            && *value >= 1.0
+            && *value <= 10_000.0 =>
+        {
+            Some(GridLineValue::Span(*value as u32))
+        }
+        _ => None,
+    }
+}
+
+fn parse_grid_line_placement(values: &[ComponentValue]) -> Option<(GridLineValue, GridLineValue)> {
+    let segments = split_top_level_slashes(values);
+    if segments.is_empty() || segments.len() > 2 {
+        return None;
+    }
+    let start = parse_grid_line_value(trim_whitespace(segments[0]))?;
+    let end = if segments.len() == 2 {
+        parse_grid_line_value(trim_whitespace(segments[1]))?
+    } else {
+        GridLineValue::Auto
+    };
+    Some((start, end))
+}
+
+fn parse_enum_justify_items(name: &str) -> Option<JustifyItems> {
+    match name {
+        "stretch" | "normal" => Some(JustifyItems::Stretch),
+        "flex-start" | "start" | "left" => Some(JustifyItems::Start),
+        "flex-end" | "end" | "right" => Some(JustifyItems::End),
+        "center" => Some(JustifyItems::Center),
+        _ => None,
+    }
+}
+
 pub fn parse_property_value(
     property_name: &str,
     raw_value: &[ComponentValue],
@@ -3608,6 +3988,235 @@ pub fn parse_property_value(
             LonghandProperty::VerticalAlign,
             parse_vertical_align(value).map(SpecifiedValue::VerticalAlign),
         ),
+        "grid-template-columns" => single(
+            LonghandProperty::GridTemplateColumns,
+            parse_grid_template(value).map(SpecifiedValue::GridTemplate),
+        ),
+        "grid-template-rows" => single(
+            LonghandProperty::GridTemplateRows,
+            parse_grid_template(value).map(SpecifiedValue::GridTemplate),
+        ),
+        "grid-template-areas" => single(
+            LonghandProperty::GridTemplateAreas,
+            parse_grid_template_areas(value).map(SpecifiedValue::GridTemplateAreas),
+        ),
+        "grid-auto-flow" => single(
+            LonghandProperty::GridAutoFlow,
+            parse_grid_auto_flow(value).map(SpecifiedValue::GridAutoFlow),
+        ),
+        "grid-column-start" => single(
+            LonghandProperty::GridColumnStart,
+            parse_grid_line_value(trim_whitespace(value)).map(SpecifiedValue::GridLine),
+        ),
+        "grid-column-end" => single(
+            LonghandProperty::GridColumnEnd,
+            parse_grid_line_value(trim_whitespace(value)).map(SpecifiedValue::GridLine),
+        ),
+        "grid-row-start" => single(
+            LonghandProperty::GridRowStart,
+            parse_grid_line_value(trim_whitespace(value)).map(SpecifiedValue::GridLine),
+        ),
+        "grid-row-end" => single(
+            LonghandProperty::GridRowEnd,
+            parse_grid_line_value(trim_whitespace(value)).map(SpecifiedValue::GridLine),
+        ),
+        "grid-column" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[
+                        LonghandProperty::GridColumnStart,
+                        LonghandProperty::GridColumnEnd,
+                    ],
+                    keyword,
+                ));
+            }
+            let (start, end) = parse_grid_line_placement(trim_whitespace(value))
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(vec![
+                (
+                    LonghandProperty::GridColumnStart,
+                    SpecifiedValue::GridLine(start),
+                ),
+                (
+                    LonghandProperty::GridColumnEnd,
+                    SpecifiedValue::GridLine(end),
+                ),
+            ])
+        }
+        "grid-row" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[LonghandProperty::GridRowStart, LonghandProperty::GridRowEnd],
+                    keyword,
+                ));
+            }
+            let (start, end) = parse_grid_line_placement(trim_whitespace(value))
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(vec![
+                (
+                    LonghandProperty::GridRowStart,
+                    SpecifiedValue::GridLine(start),
+                ),
+                (LonghandProperty::GridRowEnd, SpecifiedValue::GridLine(end)),
+            ])
+        }
+        "grid-area" => {
+            let components = non_whitespace(trim_whitespace(value));
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[
+                        LonghandProperty::GridRowStart,
+                        LonghandProperty::GridColumnStart,
+                        LonghandProperty::GridRowEnd,
+                        LonghandProperty::GridColumnEnd,
+                        LonghandProperty::GridAreaName,
+                    ],
+                    keyword,
+                ));
+            }
+            if let [ComponentValue::Token(TokenKind::Ident(name))] = components.as_slice() {
+                if name.eq_ignore_ascii_case("auto") {
+                    return Ok(vec![(
+                        LonghandProperty::GridAreaName,
+                        SpecifiedValue::GridAreaName(None),
+                    )]);
+                }
+                return Ok(vec![(
+                    LonghandProperty::GridAreaName,
+                    SpecifiedValue::GridAreaName(Some(name.clone())),
+                )]);
+            }
+            let segments = split_top_level_slashes(trim_whitespace(value));
+            if segments.is_empty() || segments.len() > 4 {
+                return Err(DeclarationParseError::InvalidValue);
+            }
+            let mut values = [GridLineValue::Auto; 4];
+            for (index, segment) in segments.iter().enumerate() {
+                values[index] = parse_grid_line_value(trim_whitespace(segment))
+                    .ok_or(DeclarationParseError::InvalidValue)?;
+            }
+            let row_start = values[0];
+            let column_start = if values[1] == GridLineValue::Auto && segments.len() < 2 {
+                row_start
+            } else {
+                values[1]
+            };
+            let row_end = if values[2] == GridLineValue::Auto && segments.len() < 3 {
+                row_start
+            } else {
+                values[2]
+            };
+            let column_end = if values[3] == GridLineValue::Auto && segments.len() < 4 {
+                column_start
+            } else {
+                values[3]
+            };
+            Ok(vec![
+                (
+                    LonghandProperty::GridRowStart,
+                    SpecifiedValue::GridLine(row_start),
+                ),
+                (
+                    LonghandProperty::GridColumnStart,
+                    SpecifiedValue::GridLine(column_start),
+                ),
+                (
+                    LonghandProperty::GridRowEnd,
+                    SpecifiedValue::GridLine(row_end),
+                ),
+                (
+                    LonghandProperty::GridColumnEnd,
+                    SpecifiedValue::GridLine(column_end),
+                ),
+                (
+                    LonghandProperty::GridAreaName,
+                    SpecifiedValue::GridAreaName(None),
+                ),
+            ])
+        }
+        "justify-items" => single(
+            LonghandProperty::JustifyItems,
+            parse_ident_enum(value, parse_enum_justify_items).map(SpecifiedValue::JustifyItems),
+        ),
+        "place-items" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[LonghandProperty::AlignItems, LonghandProperty::JustifyItems],
+                    keyword,
+                ));
+            }
+            let components = non_whitespace(trim_whitespace(value));
+            if components.is_empty() || components.len() > 2 {
+                return Err(DeclarationParseError::InvalidValue);
+            }
+            let first = match &components[0] {
+                ComponentValue::Token(TokenKind::Ident(name)) => name.to_ascii_lowercase(),
+                _ => return Err(DeclarationParseError::InvalidValue),
+            };
+            let align =
+                parse_enum_align_items(&first).ok_or(DeclarationParseError::InvalidValue)?;
+            let justify_name = if components.len() == 2 {
+                match &components[1] {
+                    ComponentValue::Token(TokenKind::Ident(name)) => name.to_ascii_lowercase(),
+                    _ => return Err(DeclarationParseError::InvalidValue),
+                }
+            } else {
+                first
+            };
+            let justify = parse_enum_justify_items(&justify_name)
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(vec![
+                (
+                    LonghandProperty::AlignItems,
+                    SpecifiedValue::AlignItems(align),
+                ),
+                (
+                    LonghandProperty::JustifyItems,
+                    SpecifiedValue::JustifyItems(justify),
+                ),
+            ])
+        }
+        "place-content" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[
+                        LonghandProperty::AlignContent,
+                        LonghandProperty::JustifyContent,
+                    ],
+                    keyword,
+                ));
+            }
+            let components = non_whitespace(trim_whitespace(value));
+            if components.is_empty() || components.len() > 2 {
+                return Err(DeclarationParseError::InvalidValue);
+            }
+            let first = match &components[0] {
+                ComponentValue::Token(TokenKind::Ident(name)) => name.to_ascii_lowercase(),
+                _ => return Err(DeclarationParseError::InvalidValue),
+            };
+            let align =
+                parse_enum_align_content(&first).ok_or(DeclarationParseError::InvalidValue)?;
+            let justify_name = if components.len() == 2 {
+                match &components[1] {
+                    ComponentValue::Token(TokenKind::Ident(name)) => name.to_ascii_lowercase(),
+                    _ => return Err(DeclarationParseError::InvalidValue),
+                }
+            } else {
+                first
+            };
+            let justify = parse_enum_justify_content(&justify_name)
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(vec![
+                (
+                    LonghandProperty::AlignContent,
+                    SpecifiedValue::AlignContent(align),
+                ),
+                (
+                    LonghandProperty::JustifyContent,
+                    SpecifiedValue::JustifyContent(justify),
+                ),
+            ])
+        }
         _ => Err(DeclarationParseError::UnsupportedProperty),
     }
 }

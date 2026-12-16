@@ -50,6 +50,8 @@ pub struct PageView {
     /// Element currently pressed by the mouse.
     pub active: Option<NodeId>,
     pressed: Option<NodeId>,
+    /// Navigation queued by a key-triggered form submission.
+    pending_navigation: Option<Url>,
     /// Style or layout failure recorded while rebuilding (shown as diagnostic).
     pub rebuild_error: Option<String>,
     /// Last host dispatch error, when a dispatch could not be performed.
@@ -160,6 +162,7 @@ impl PageView {
             focused: None,
             active: None,
             pressed: None,
+            pending_navigation: None,
             rebuild_error: None,
             event_error: None,
             images,
@@ -442,7 +445,8 @@ impl PageView {
         let target = hit.or_else(|| self.fallback_target());
         if let Some(target) = target {
             let init = HostEventInit::new("mousemove", true, true)
-                .with_pointer(f64::from(x), f64::from(y));
+                .with_pointer(f64::from(x), f64::from(y))
+                .with_mouse_button(0, 0);
             self.dispatch(target, &init);
         }
         let hover_changed = hit != self.hovered;
@@ -473,7 +477,8 @@ impl PageView {
         let target = hit.or_else(|| self.fallback_target());
         if let Some(target) = target {
             let init = HostEventInit::new("mousedown", true, true)
-                .with_pointer(f64::from(x), f64::from(y));
+                .with_pointer(f64::from(x), f64::from(y))
+                .with_mouse_button(0, 1);
             self.dispatch(target, &init);
         }
         self.rebuild();
@@ -487,22 +492,46 @@ impl PageView {
         let down_target = self.pressed.take();
         self.active = None;
         if let Some(target) = up_target.or_else(|| self.fallback_target()) {
-            let init =
-                HostEventInit::new("mouseup", true, true).with_pointer(f64::from(x), f64::from(y));
+            let init = HostEventInit::new("mouseup", true, true)
+                .with_pointer(f64::from(x), f64::from(y))
+                .with_mouse_button(0, 0);
             self.dispatch(target, &init);
         }
         let mut link = None;
         if let (Some(down), Some(up)) = (down_target, up_target)
             && down == up
         {
-            let init =
-                HostEventInit::new("click", true, true).with_pointer(f64::from(x), f64::from(y));
+            let init = HostEventInit::new("click", true, true)
+                .with_pointer(f64::from(x), f64::from(y))
+                .with_mouse_button(0, 0);
             let not_canceled = self.dispatch(up, &init);
-            if not_canceled && let Some(form) = self.submit_form_ancestor(up) {
-                let submit = HostEventInit::new("submit", true, true);
-                self.dispatch(form, &submit);
+            if not_canceled {
+                if let Err(error) = self
+                    .loaded
+                    .runtime
+                    .default_click_action(&mut self.loaded.document, up)
+                {
+                    self.event_error = Some(error.to_string());
+                }
+                if let Some(form) = self.submit_form_ancestor(up) {
+                    let submit = HostEventInit::new("submit", true, true);
+                    let submit_ok = self.dispatch(form, &submit);
+                    if submit_ok {
+                        link = self.form_navigation_url(form);
+                    }
+                }
+                if link.is_none() {
+                    let pending = self
+                        .loaded
+                        .runtime
+                        .take_pending_form_navigation(&self.loaded.document);
+                    if let Some(pending) = pending {
+                        link = self.form_navigation_url(pending);
+                    }
+                }
             }
             if not_canceled
+                && link.is_none()
                 && let Some(href) = self.anchor_href(up)
                 && let Ok(url) = self.loaded.final_url.join(&href)
             {
@@ -544,6 +573,18 @@ impl PageView {
     /// Dispatches `keydown` to the focused element, or the document element
     /// when nothing is focused.
     pub fn key_down(&mut self, key: &str) -> bool {
+        self.key_down_event(key, false, false, false, false)
+    }
+
+    /// Dispatches `keydown` with modifier state to the focused element.
+    pub fn key_down_event(
+        &mut self,
+        key: &str,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+        meta: bool,
+    ) -> bool {
         let target = self.focused.or_else(|| self.fallback_target());
         let Some(target) = target else {
             return false;
@@ -564,13 +605,35 @@ impl PageView {
                 && let Some(form) = self.form_ancestor(focused)
             {
                 let init = HostEventInit::new("submit", true, true);
-                self.dispatch(form, &init);
+                let submit_ok = self.dispatch(form, &init);
+                if submit_ok {
+                    self.pending_navigation = self.form_navigation_url(form);
+                }
             }
         }
-        let init = HostEventInit::new("keydown", true, true).with_key(key);
+        let code = match key {
+            " " => "Space",
+            "Enter" => "Enter",
+            "Backspace" => "Backspace",
+            "Escape" => "Escape",
+            "Tab" => "Tab",
+            "ArrowLeft" => "ArrowLeft",
+            "ArrowRight" => "ArrowRight",
+            "ArrowUp" => "ArrowUp",
+            "ArrowDown" => "ArrowDown",
+            other => other,
+        };
+        let init = HostEventInit::new("keydown", true, true)
+            .with_key(key)
+            .with_keyboard(Some(code), alt, ctrl, shift, meta);
         self.dispatch(target, &init);
         self.rebuild();
         true
+    }
+
+    /// Takes a navigation queued by a page key event, such as form submit.
+    pub fn take_pending_navigation(&mut self) -> Option<Url> {
+        self.pending_navigation.take()
     }
 
     /// Dispatches `input` with text data to the focused element.
@@ -592,6 +655,111 @@ impl PageView {
         self.dispatch(target, &init);
         self.rebuild();
         true
+    }
+
+    fn form_navigation_url(&mut self, form: NodeId) -> Option<Url> {
+        let method = self
+            .loaded
+            .document
+            .get_attribute(form, "method")
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !method.is_empty() && method != "get" {
+            return None;
+        }
+        let action = self
+            .loaded
+            .document
+            .get_attribute(form, "action")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let mut url = self.loaded.final_url.join(action.trim()).ok()?;
+        let controls: Vec<NodeId> = self.loaded.document.descendants(form).collect();
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for node in controls {
+            let Some(element) = self.loaded.document.element(node) else {
+                continue;
+            };
+            let tag = element.local_name().to_ascii_lowercase();
+            if !matches!(tag.as_str(), "input" | "textarea" | "select") {
+                continue;
+            }
+            let disabled = |name: &str| {
+                self.loaded
+                    .document
+                    .has_attribute(node, name)
+                    .unwrap_or(false)
+            };
+            if disabled("disabled") {
+                continue;
+            }
+            let Some(name) = self
+                .loaded
+                .document
+                .get_attribute(node, "name")
+                .ok()
+                .flatten()
+                .filter(|name| !name.is_empty())
+            else {
+                continue;
+            };
+            let kind = if tag == "input" {
+                self.loaded
+                    .document
+                    .get_attribute(node, "type")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "text".to_string())
+                    .to_ascii_lowercase()
+            } else {
+                tag.clone()
+            };
+            if matches!(
+                kind.as_str(),
+                "submit" | "button" | "reset" | "file" | "image"
+            ) {
+                continue;
+            }
+            let value = if matches!(kind.as_str(), "checkbox" | "radio") {
+                if !self
+                    .loaded
+                    .runtime
+                    .control_checked(&self.loaded.document, node)
+                {
+                    continue;
+                }
+                self.loaded
+                    .document
+                    .get_attribute(node, "value")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "on".to_string())
+            } else {
+                self.loaded
+                    .runtime
+                    .control_value(&self.loaded.document, node)
+                    .unwrap_or_default()
+            };
+            pairs.push((name, value));
+        }
+        let query = pairs
+            .iter()
+            .map(|(name, value)| {
+                format!(
+                    "{}={}",
+                    percent_encode_form_component(name),
+                    percent_encode_form_component(value)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        url.query = if query.is_empty() { None } else { Some(query) };
+        url.fragment = None;
+        Some(url)
     }
 
     fn form_ancestor(&self, node: NodeId) -> Option<NodeId> {
@@ -744,4 +912,18 @@ fn resolve_image_key(base: &Url, reference: &str) -> Option<String> {
         return Some(reference.to_string());
     }
     base.join(reference).ok().map(|url| url.as_string())
+}
+
+fn percent_encode_form_component(input: &str) -> String {
+    let mut out = String::new();
+    for byte in input.as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => {
+                out.push(*byte as char);
+            }
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
 }

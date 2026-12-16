@@ -1,48 +1,40 @@
-# Visual fidelity (Phase 14)
+# Visual fidelity (Phase 15)
 
 This report covers the eight headless screenshots in `docs/screenshots/`,
 rendered with the release `vanta-headless` binary at 1024x768, scale 1.
-Every PNG was opened and inspected after the Phase 14 changes.
+Every PNG was opened and inspected after the Phase 15 changes.
 
 ## General fixes behind the screenshots
 
-- **JavaScript syntax and built-ins:** spread/rest, array/object/parameter
-  destructuring, optional chaining, nullish coalescing, template literals,
-  classes (`constructor`, methods, statics, getters/setters, `extends`,
-  `super`, `instanceof`), `for...in`, arrow parameters with destructuring and
-  rest, object shorthand/computed/method/getter/setter literals, regex
-  lookahead/backreferences, regex-aware `String.replace`/`split`, `substr`,
-  `Array.splice`/`unshift`, `Object.freeze`/`isFrozen`/`getOwnPropertyNames`,
-  and a minimal `Symbol()` value.
-- **DOM APIs:** `innerHTML`/`outerHTML` get/set, `insertAdjacentHTML`,
-  `nextElementSibling`/`previousElementSibling`, `dataset`, `attributes`,
-  `createElement`/`createTextNode`/`createComment`, `append`/`prepend`,
-  `querySelector`/`querySelectorAll`, `classList`, live `value`/`checked`/
-  `selected`, `form`/`elements`, `click`/`submit`/`requestSubmit`/`focus`/
-  `blur`, inline `on<type>` handlers, `document.cookie`, and `window`
-  event listener methods.
-- **Script network:** `fetch`, `XMLHttpRequest`, `URL`, `URLSearchParams`,
-  `Headers`, `location`, and `encodeURIComponent`/`decodeURIComponent`/
-  `encodeURI`/`decodeURI`. Requests go through a host trait implemented by
-  `vanta-loader`, which reuses the existing cache, CORS, CSP `connect-src`,
-  mixed-content, Origin, and cookie/credentials rules. The JS engine opens no
-  sockets itself.
-- **Events and timers:** host click/key/input events reach `addEventListener`
-  and inline/`onclick` handlers; `preventDefault` cancels anchor activation
-  and submit default handling; `setTimeout`/`setInterval`/`clearInterval` are
-  supported with deterministic virtual time.
-- **Forms:** text inputs now have an intrinsic layout size, focusable hit
-  boxes, live typed values, Backspace editing, click-to-submit and Enter-to-
-  submit event dispatch. A search form can read its input and update the page
-  from a `submit` handler.
-- **CSS/rendering:** `visibility: hidden|collapse` hides boxes and fragments
-  while keeping layout; UA `noscript { display: none; }` hides raw fallback
-  markup; `data:` URLs decode to image bytes and are keyed correctly for
-  rendering. Form controls use default intrinsic sizes when CSS leaves them
-  `auto`.
-- **BBC first-paint cleanup:** `visibility` and `noscript` handling removed
-  the raw CSS/markup and dark overlay that appeared in the earlier Phase 14
-  render.
+- **CSS grid and sticky:** `display: grid` now lays out tracks (`px`, `%`,
+  `auto`, `fr`, `repeat()`, `minmax()`, `auto-fill`/`auto-fit`), explicit and
+  implicit tracks, spans, gaps, row/column auto-flow, `grid-template-areas`,
+  `grid-column`/`grid-row`, and alignment. Auto tracks use min-content base
+  sizes and max-content growth limits before stretching, which stops text
+  inside narrow grid cells from overflowing into neighboring columns.
+  `position: sticky` applies its inset offset in normal flow; it does not yet
+  clamp to scroll edges. The `UnsupportedDisplayGrid` and
+  `UnsupportedPositionSticky` diagnostics are gone.
+- **In-house lossy WebP:** a first-party RIFF/`WEBP` container parser and
+  lossy VP8 key-frame decoder (including `VP8X` extended files with
+  uncompressed `ALPH` alpha planes and fancy chroma upsampling) now decodes
+  BBC's `.webp` photos. VP8L lossless images and VP8L-compressed alpha planes
+  still return a typed `Unsupported` error.
+- **JavaScript for modern bundles:** `async`/`await` with promises and the
+  event loop, generators (`yield`, `yield*`, `next`/`return`/`throw`,
+  `for...of`), `Map`/`Set` with iteration, `Date` basics, `Array.from`,
+  `flat`/`flatMap`/`findIndex`/`at`, `Object.assign`/`entries`/`values`/
+  `fromEntries`, `padStart`/`padEnd`/`includes`/`startsWith`/`endsWith`/
+  `repeat`, tagged templates, class fields/static blocks, async generators
+  and `for await`, `&&=`/`||=`/`??=`, regex empty-class fixes, and lone
+  surrogate replacement. The parser default nesting depth was lowered to 128
+  to stay clear of debug stack overflow on deeply nested generated bundles.
+- **DOM and interaction:** `insertBefore`, `replaceChild`, `remove`,
+  `cloneNode`, `scrollIntoView` (safe no-op hook), `Node.contains`,
+  `matches`, `closest`, checkbox/radio default toggling with `change` events,
+  form GET navigation with query encoding (unless `submit` is canceled),
+  `MouseEvent`/`KeyboardEvent` constructors with button/modifier fields, and
+  basic `document.write`/`writeln` (appends to `body` after parsing).
 
 ## Screenshot by screenshot
 
@@ -51,8 +43,7 @@ Every PNG was opened and inspected after the Phase 14 changes.
 - Header navigation, language select, gear logo, hero, button, version and
   "Why Rust?" section render without overlap or clipping.
 - `scripts_executed: 4`, `images_loaded: 13`, `fonts_loaded: 45`,
-  `layout_diagnostics: 0`, `page_errors: 0`. The four site scripts that
-  previously produced page errors now run cleanly.
+  `layout_diagnostics: 0`, `page_errors: 0`.
 - **Still wrong:** nothing visible in the 1024x768 viewport; content below the
   fold was not reviewed.
 
@@ -70,49 +61,58 @@ Every PNG was opened and inspected after the Phase 14 changes.
 
 - Paragraph sits at the `25vh` top padding and stays centred with
   `max-width: 26em`; no stretched images, overlap or clipping.
-- `scripts_executed: 1`, `layout_diagnostics: 0`, `page_errors: 0`. The
-  external `s.js` now parses and executes.
-- **Still wrong:** nothing visible in the viewport.
+- `scripts_executed: 1` of 1 script, `images_loaded: 0`,
+  `layout_diagnostics: 0`, `page_errors: 0`.
 
 ### `docs/screenshots/plain-hacker-news.png` — https://news.ycombinator.com/
 
 - Orange header bar, beige background, HN logo, vote arrows, story rows and
   subtext lines render; `submit` and `login` sit at opposite ends.
 - `scripts_executed: 1`, `images_loaded: 3`, `layout_diagnostics: 0`,
-  `page_errors: 0`. The DOM/network APIs that `hn.js` click handlers need
-  (`innerHTML`, `nextElementSibling`, `fetch`, `URL`, `location`,
-  `encodeURIComponent`, etc.) are now present; interactive voting was not
-  clicked through in this screenshot run.
+  `page_errors: 0`.
 - **Still wrong:** table layout remains approximate (no full CSS table
   algorithm, column spanning, or `cellpadding`/`cellspacing`). `scrollIntoView`
-  is still missing.
+  exists as a no-op and voting was not clicked through in this screenshot run.
 
 ### `docs/screenshots/plain-wikipedia-web-browser.png` — https://en.wikipedia.org/wiki/Web_browser
 
 - Article title, site navigation, body paragraphs, infobox text and the lead
   image render in the right order without raw CSS or overlapping blocks.
 - `images_loaded: 23`, `scripts_executed: 4` of 5 scripts, `page_errors: 0`,
-  `layout_diagnostics: 4` (two `UnsupportedBlockInsideInline`, two
-  `UnsupportedPositionSticky`).
-- **Still wrong:** sticky header elements stay in normal flow; a few icons
-  and style blocks are missing; the 4 layout diagnostics are visible only as
-  minor positioning differences, not broken layout.
+  `layout_diagnostics: 2` (both `UnsupportedBlockInsideInline`; the two
+  previous `UnsupportedPositionSticky` diagnostics are gone).
+- **Still wrong:** sticky headers only apply their inset in normal flow (no
+  scroll clamping); a few icons and style blocks are missing; the two layout
+  diagnostics are visible only as minor positioning differences.
 
 ### `docs/screenshots/plain-bbc-news.png` — https://www.bbc.com/news
 
-- Top "Watch Live" row, BBC section navigation, edition bar and the lead
-  headline with its subheading render with correct contrast and no raw
-  fallback markup or dark overlay.
-- `images_loaded: 1`, `scripts_executed: 10` of 58 scripts,
-  `layout_diagnostics: 219` (mostly `UnsupportedDisplayGrid`,
-  `UnsupportedPositionSticky`, `UnsupportedBlockInsideInline`),
-  `page_errors: 66` (43 syntax errors in modern Next.js bundles, 2
-  `ReferenceError`s, and 21 WebP image decode failures).
-- **Still wrong:** the hero/top-story grid is empty and leaves a large blank
-  area because CSS grid layout is unsupported; most images are WebP and are
-  not decoded; the lead headline sits near the viewport edge, and the bottom
-  of the card row is clipped by the status bar. This is an honest first-paint
-  render, not BBC fidelity.
+Before (Phase 14) -> after (Phase 15):
+
+| Metric | Phase 14 | Phase 15 |
+| --- | ---: | ---: |
+| `scripts_total` | 58 | 58 |
+| `scripts_executed` | 10 | 51 |
+| `page_errors` | 66 | 4 |
+| `images_loaded` | 1 | 20 |
+| `layout_diagnostics` | 219 | 55 |
+
+- The top-story grid now lays out as columns: the lead headline wraps inside
+  its narrow left column, the middle column shows the real lead photo decoded
+  from WebP, and the right column shows a second real photo. The raw
+  CSS/markup, dark overlay and overlapping text from Phase 14 are gone.
+- `page_errors: 4`: one `ReferenceError: Function is not defined` from
+  `03~yq9q893hmn.js` and three `ReferenceError: WeakMap is not defined` from
+  tinypass and turbopack chunks. All 55 layout diagnostics are
+  `UnsupportedBlockInsideInline`. Seven scripts did not execute: three have
+  unsupported types (`application/ld+json`, module, `application/json`) and
+  four threw the errors above.
+- **Still wrong:** there is still a large blank vertical band in the header
+  area above the stories (spacing/positioning from CSS not fully modeled),
+  the right-hand card is clipped at the viewport edge, the bottom of the lead
+  headline is clipped by the status bar, and BBC is not pixel-faithful to a
+  mainstream browser. This is an honest first-paint improvement, not full BBC
+  fidelity.
 
 ### `docs/screenshots/error-page.png` — http://127.0.0.1:1/
 
@@ -126,34 +126,37 @@ Every PNG was opened and inspected after the Phase 14 changes.
 
 ## Proof and checks
 
-- `tests/phase14.rs` (3 end-to-end tests against local HTTP servers):
-  a page runs `fetch('/api/data')` and inserts JSON with `innerHTML` (asserts
-  the resulting DOM text and inserted `.loaded` element); a click on a button
-  updates text, `classList` and `dataset`, verified in the document; typing
-  into a search input and clicking submit runs the `submit` handler and
-  updates the page with the typed query.
-- `crates/vanta-js/tests/syntax_phase14.rs` (10 tests) covers each new syntax
-  family, classes, destructuring, spread/rest, optional chaining/nullish,
-  templates, arrows and `for...in`; `dom_phase14.rs` (3 tests) covers DOM,
-  form and event APIs; `web_phase14.rs` (5 tests) covers URL/params/encoding,
-  host `fetch` resolve/reject, sync and async XHR, and timers;
-  `regex_literals.rs` (4 tests) covers regex literals and `RegExp`/`String.match`.
-- `cargo test --workspace`: all test binaries ok (67 `test result: ok`, no
-  failures).
+- `tests/grid_phase15.rs` (6 tests): `fr` columns/gaps, `repeat`/`minmax`/
+  `auto` tracks, rows/spans/auto-placement/grid areas/column flow,
+  `auto-fill`/`auto-fit`/alignment, sticky inset without the diagnostic, and
+  negative grid lines/`fr` rows.
+- `crates/vanta-js/tests/js_phase15.rs` (7 tests): modern bundle syntax,
+  `async`/`await` with promises and timers, generators, `Map`/`Set` iteration,
+  `Date`, array/object/string/symbol-iterator helpers, class fields/static
+  blocks, and `Promise.all`/`race`/`allSettled`.
+- `crates/vanta-js/tests/dom_phase15.rs` (3 tests): mutation/clone/query/
+  `contains`/`matches`/`closest`/`scrollIntoView`, checkbox/radio toggling,
+  and `MouseEvent`/`KeyboardEvent`/`document.write`.
+- `tests/browser_phase15.rs` (3 tests): form GET navigation and
+  `preventDefault`, checkbox click default plus host event fields, and
+  keyboard event fields plus Enter submit.
+- `crates/vanta-renderer/src/webp.rs` unit tests cover lossy VP8 gradient and
+  checker reference pixels, extended `VP8X` + uncompressed `ALPH`, malformed
+  container/truncation rejection, VP8L `Unsupported`, and limits. The full
+  `cargo test -p vanta-renderer` run passed 40 tests.
 - `cargo fmt --all -- --check` and
-  `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- Render summaries: example.com `page_errors: 0`, `layout_diagnostics: 0`;
-  Hacker News `page_errors: 0`, `layout_diagnostics: 0`; rust-lang.org
-  `page_errors: 0`, `images_loaded: 13`, `layout_diagnostics: 0`; GNU mirror
-  `page_errors: 0`, `images_loaded: 6`; Wikipedia `page_errors: 0`,
-  `images_loaded: 23`, `layout_diagnostics: 4`; BBC `page_errors: 66`,
-  `images_loaded: 1`, `layout_diagnostics: 219`.
+  `cargo clippy --workspace --all-targets -- -D warnings`: clean after Phase 15
+  changes.
+- `cargo test --workspace`: all test binaries passed (see final verification
+  in the Phase 15 report).
 
 ## Remaining general gaps
 
-CSS grid layout and sticky positioning, WebP/JPEG/GIF/SVG image decoding,
+Full CSS grid conformance (subgrid, dense packing nuances, `min-content`/
+`max-content`/`fit-content()` keywords, percentage track edge cases), sticky
+scroll clamping, WebP VP8L/animation/compressed alpha, JPEG/GIF/SVG gaps,
 full CSS table layout, modern JavaScript still absent from the subset
-(generators, `async`/`await`, modules, `Map`/`Set`, `Proxy`, `Date`, typed
-arrays, BigInt, `eval`), full live collections, default form GET navigation,
-and the remaining DOM/event/network limits listed in
-`docs/KNOWN_GAPS.md` and `docs/specs/06-javascript.md`.
+(`WeakMap`/`WeakSet`, `Proxy`/`Reflect`, `Intl`, typed arrays, BigInt,
+`Function`/`eval`, ES modules, full live collections), full DOM/event
+default actions, and the limits listed in `docs/KNOWN_GAPS.md` and
+`docs/specs/06-javascript.md`.

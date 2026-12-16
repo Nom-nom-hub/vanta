@@ -431,7 +431,7 @@ fn slightly_less(left: f32, right: f32) {
 }
 
 #[test]
-fn grid_and_sticky_report_diagnostics_with_honest_fallback() {
+fn grid_and_sticky_are_supported_without_fallback_diagnostics() {
     let css = r#"
         html, body { display: block; margin: 0; padding: 0; }
         #grid { display: grid; width: 100px; }
@@ -448,10 +448,10 @@ fn grid_and_sticky_report_diagnostics_with_honest_fallback() {
     )
     .unwrap();
     let kinds: Vec<_> = tree.diagnostics.iter().map(|d| d.kind).collect();
-    assert!(kinds.contains(&vanta::layout::LayoutDiagnosticKind::UnsupportedDisplayGrid));
-    assert!(kinds.contains(&vanta::layout::LayoutDiagnosticKind::UnsupportedPositionSticky));
+    assert!(!kinds.contains(&vanta::layout::LayoutDiagnosticKind::UnsupportedDisplayGrid));
+    assert!(!kinds.contains(&vanta::layout::LayoutDiagnosticKind::UnsupportedPositionSticky));
     let grid = tree.get(box_id(&tree, &document, "grid")).unwrap();
-    assert_eq!(grid.kind, BoxKind::GridFallback);
+    assert_eq!(grid.kind, BoxKind::Grid);
     approx(grid.content_box.height, 10.0);
     let sticky = tree.get(box_id(&tree, &document, "sticky")).unwrap();
     approx(sticky.border_box.y, 10.0);

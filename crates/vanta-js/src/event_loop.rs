@@ -168,7 +168,11 @@ impl Runtime {
 
     /// Resolves `result_data` with `value`, adopting a returned promise's
     /// eventual state so `.then()` chains flatten like ECMAScript promises.
-    fn settle_with_value(&mut self, result_data: &Rc<RefCell<PromiseData>>, value: Value) {
+    pub(crate) fn settle_with_value(
+        &mut self,
+        result_data: &Rc<RefCell<PromiseData>>,
+        value: Value,
+    ) {
         if let Value::Object(object) = &value {
             let source = {
                 let borrow = object.borrow();

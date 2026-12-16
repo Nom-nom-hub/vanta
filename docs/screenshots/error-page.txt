@@ -2,7 +2,7 @@ vanta-headless summary
 requested_url: http://127.0.0.1:1/
 outcome: error
 viewport: 1024x768 scale=1
-elapsed_ms: 37.908
+elapsed_ms: 33.443
 title: This site cannot be reached
 embedded_default_fonts: ready
 page_errors: 0

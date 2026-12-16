@@ -1337,27 +1337,54 @@ impl Runtime {
             ExprKind::Assign { op, target, value } => {
                 let reference = self.eval_reference(doc, target)?;
                 let strict = self.current_strict();
-                let new_value = if *op == AssignOp::Assign {
-                    self.eval_expr(doc, value)?
-                } else {
-                    let old = self.get_reference(doc, &reference)?;
-                    let right = self.eval_expr(doc, value)?;
-                    let binary = match op {
-                        AssignOp::Add => BinaryOp::Add,
-                        AssignOp::Sub => BinaryOp::Sub,
-                        AssignOp::Mul => BinaryOp::Mul,
-                        AssignOp::Div => BinaryOp::Div,
-                        AssignOp::Rem => BinaryOp::Rem,
-                        AssignOp::Pow => BinaryOp::Pow,
-                        AssignOp::Shl => BinaryOp::Shl,
-                        AssignOp::Shr => BinaryOp::Shr,
-                        AssignOp::UShr => BinaryOp::UShr,
-                        AssignOp::BitAnd => BinaryOp::BitAnd,
-                        AssignOp::BitOr => BinaryOp::BitOr,
-                        AssignOp::BitXor => BinaryOp::BitXor,
-                        AssignOp::Assign => unreachable!(),
-                    };
-                    self.apply_binary(doc, binary, &old, &right)?
+                let new_value = match op {
+                    AssignOp::Assign => self.eval_expr(doc, value)?,
+                    AssignOp::And => {
+                        let old = self.get_reference(doc, &reference)?;
+                        if !old.truthy() {
+                            old
+                        } else {
+                            self.eval_expr(doc, value)?
+                        }
+                    }
+                    AssignOp::Or => {
+                        let old = self.get_reference(doc, &reference)?;
+                        if old.truthy() {
+                            old
+                        } else {
+                            self.eval_expr(doc, value)?
+                        }
+                    }
+                    AssignOp::Nullish => {
+                        let old = self.get_reference(doc, &reference)?;
+                        if old.is_nullish() {
+                            self.eval_expr(doc, value)?
+                        } else {
+                            old
+                        }
+                    }
+                    _ => {
+                        let old = self.get_reference(doc, &reference)?;
+                        let right = self.eval_expr(doc, value)?;
+                        let binary = match op {
+                            AssignOp::Add => BinaryOp::Add,
+                            AssignOp::Sub => BinaryOp::Sub,
+                            AssignOp::Mul => BinaryOp::Mul,
+                            AssignOp::Div => BinaryOp::Div,
+                            AssignOp::Rem => BinaryOp::Rem,
+                            AssignOp::Pow => BinaryOp::Pow,
+                            AssignOp::Shl => BinaryOp::Shl,
+                            AssignOp::Shr => BinaryOp::Shr,
+                            AssignOp::UShr => BinaryOp::UShr,
+                            AssignOp::BitAnd => BinaryOp::BitAnd,
+                            AssignOp::BitOr => BinaryOp::BitOr,
+                            AssignOp::BitXor => BinaryOp::BitXor,
+                            AssignOp::Assign | AssignOp::And | AssignOp::Or | AssignOp::Nullish => {
+                                unreachable!()
+                            }
+                        };
+                        self.apply_binary(doc, binary, &old, &right)?
+                    }
                 };
                 self.set_reference(doc, &reference, new_value.clone(), strict)?;
                 Ok(new_value)
@@ -1418,6 +1445,60 @@ impl Runtime {
                 let arg_values = self.eval_arguments(doc, args)?;
                 self.set_span(expr.span);
                 self.construct_value(doc, &constructor, &arg_values)
+            }
+            ExprKind::TaggedTemplate { tag, quasis, exprs } => {
+                let (function, this) = if let ExprKind::Member { object, property } = &tag.kind {
+                    if matches!(object.kind, ExprKind::Super) {
+                        let parent = self.super_prototype()?;
+                        let key = self.eval_member_key(doc, property)?;
+                        let function = self.get_property(doc, &Value::Object(parent), &key)?;
+                        (function, self.current_this())
+                    } else {
+                        let base = self.eval_expr(doc, object)?;
+                        let key = self.eval_member_key(doc, property)?;
+                        let function = self.get_property(doc, &base, &key)?;
+                        (function, base)
+                    }
+                } else {
+                    (self.eval_expr(doc, tag)?, Value::Undefined)
+                };
+                let strings: Vec<Value> = quasis
+                    .iter()
+                    .map(|text| Value::string(text.clone()))
+                    .collect();
+                let strings_array = self.new_array_value(strings.clone());
+                if let Value::Object(object) = &strings_array {
+                    let raw = self.new_array_value(strings);
+                    object.borrow_mut().set_data("raw", raw);
+                }
+                let mut call_args = vec![strings_array];
+                for expr in exprs {
+                    let value = self.eval_expr(doc, expr)?;
+                    call_args.push(value);
+                }
+                self.set_span(expr.span);
+                self.call_value(doc, &function, this, &call_args)
+            }
+            ExprKind::Await(inner) => {
+                let value = self.eval_expr(doc, inner)?;
+                self.await_value(doc, value)
+            }
+            ExprKind::Yield { argument, delegate } => {
+                let value = match argument {
+                    Some(argument) => self.eval_expr(doc, argument)?,
+                    None => Value::Undefined,
+                };
+                let values = if *delegate {
+                    self.iterable_values(doc, &value)?
+                } else {
+                    vec![value]
+                };
+                if let Some(collector) = self.yield_stack.last_mut() {
+                    collector.extend(values);
+                    Ok(Value::Undefined)
+                } else {
+                    Err(self.type_error("yield is only valid inside a generator"))
+                }
             }
             ExprKind::Chain { base, ops } => self.eval_chain(doc, base, ops),
             ExprKind::Sequence(items) => {
@@ -1496,6 +1577,45 @@ impl Runtime {
         parent.ok_or_else(|| self.type_error("super has no prototype"))
     }
 
+    fn eval_field_expr(
+        &mut self,
+        doc: &mut Document,
+        this: ObjRef,
+        expr: &Expr,
+    ) -> Result<Value, JsError> {
+        let source = self
+            .current_source()
+            .unwrap_or_else(|| Rc::new(SourceFile::new("<script>", "")));
+        self.push_frame(None, source, expr.span, Value::Object(this), true);
+        let result = self.eval_expr(doc, expr);
+        self.pop_frame();
+        result
+    }
+
+    fn exec_static_block(
+        &mut self,
+        doc: &mut Document,
+        this: ObjRef,
+        block: &[Stmt],
+    ) -> Result<(), JsError> {
+        let source = self
+            .current_source()
+            .unwrap_or_else(|| Rc::new(SourceFile::new("<script>", "")));
+        let span = block.first().map_or(Span::default(), |stmt| stmt.span);
+        self.push_frame(None, source, span, Value::Object(this), true);
+        let saved_env = self.env.clone();
+        let env = Env::block(saved_env.clone());
+        self.env = env.clone();
+        let result = (|| -> Result<(), JsError> {
+            self.hoist_block(doc, block, &env)?;
+            self.exec_statements(doc, block)?;
+            Ok(())
+        })();
+        self.env = saved_env;
+        self.pop_frame();
+        result
+    }
+
     fn eval_class(&mut self, doc: &mut Document, class: &ClassNode) -> Result<Value, JsError> {
         let source = self
             .current_source()
@@ -1526,7 +1646,7 @@ impl Runtime {
             .methods
             .iter()
             .find(|method| method.kind == MethodKind::Constructor);
-        let ctor_node = if let Some(method) = constructor_method {
+        let mut ctor_node = if let Some(method) = constructor_method {
             method.function.clone()
         } else {
             let span = class.span;
@@ -1562,9 +1682,67 @@ impl Runtime {
                 params: Vec::new(),
                 body,
                 strict: true,
+                is_async: false,
+                is_generator: false,
                 span,
             }
         };
+        let mut field_statements = Vec::new();
+        for field in class.fields.iter().filter(|field| !field.is_static) {
+            let key = if let Some(computed) = &field.computed {
+                let key_value = self.eval_expr(doc, computed)?;
+                self.js_to_string(doc, &key_value)?
+            } else {
+                field.key.clone()
+            };
+            let value = field.value.clone().unwrap_or(Expr {
+                kind: ExprKind::Ident("undefined".to_string()),
+                span: field.span,
+            });
+            let target = Expr {
+                kind: ExprKind::Member {
+                    object: Box::new(Expr {
+                        kind: ExprKind::This,
+                        span: field.span,
+                    }),
+                    property: MemberProperty::Named(key),
+                },
+                span: field.span,
+            };
+            field_statements.push(Stmt {
+                kind: StmtKind::Expr(Expr {
+                    kind: ExprKind::Assign {
+                        op: AssignOp::Assign,
+                        target: Box::new(target),
+                        value: Box::new(value),
+                    },
+                    span: field.span,
+                }),
+                span: field.span,
+            });
+        }
+        if !field_statements.is_empty() {
+            if super_ctor.is_some() {
+                let insert_at = ctor_node
+                    .body
+                    .iter()
+                    .position(|stmt| match &stmt.kind {
+                        StmtKind::Expr(Expr {
+                            kind: ExprKind::Call { callee, .. },
+                            ..
+                        }) => matches!(callee.kind, ExprKind::Super),
+                        _ => false,
+                    })
+                    .map_or(0, |index| index + 1);
+                for (offset, stmt) in field_statements.into_iter().enumerate() {
+                    ctor_node.body.insert(insert_at + offset, stmt);
+                }
+            } else {
+                for (offset, stmt) in field_statements.into_iter().enumerate() {
+                    ctor_node.body.insert(offset, stmt);
+                }
+            }
+        }
         let ctor_value = self.create_function_value(&ctor_node, env.clone(), source.clone());
         let Value::Object(ctor_obj) = ctor_value.clone() else {
             return Err(self.type_error("class constructor creation failed"));
@@ -1640,6 +1818,22 @@ impl Runtime {
                         .define_property(key, Property::data_with(method_value, true, false, true));
                 }
             }
+        }
+        for field in class.fields.iter().filter(|field| field.is_static) {
+            let key = if let Some(computed) = &field.computed {
+                let key_value = self.eval_field_expr(doc, ctor_obj.clone(), computed)?;
+                self.js_to_string(doc, &key_value)?
+            } else {
+                field.key.clone()
+            };
+            let value = match &field.value {
+                Some(expr) => self.eval_field_expr(doc, ctor_obj.clone(), expr)?,
+                None => Value::Undefined,
+            };
+            ctor_obj.borrow_mut().set_data(key, value);
+        }
+        for block in &class.static_blocks {
+            self.exec_static_block(doc, ctor_obj.clone(), block)?;
         }
         Ok(ctor_value)
     }

@@ -1459,9 +1459,24 @@ impl BrowserSession {
         let Some(page) = tab.page.as_mut() else {
             return false;
         };
-        let changed = page.key_down(key);
+        let changed = page.key_down_event(
+            key,
+            modifiers.alt,
+            modifiers.control,
+            modifiers.shift,
+            modifiers.super_key,
+        );
+        let pending = page.take_pending_navigation();
         if changed {
             self.mark_page_damage();
+        }
+        if let Some(url) = pending {
+            let context = self.tabs[active]
+                .current_url
+                .as_deref()
+                .and_then(|url| Url::parse(url).ok())
+                .map(|document| CookieContext::top_level_from(&document, true));
+            self.start_navigation_with_context(active, url, true, context);
         }
         changed
     }

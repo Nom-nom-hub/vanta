@@ -1,10 +1,13 @@
-//! WebP container validation and honest typed rejection.
+//! First-party WebP container parsing and lossy VP8 decoding.
 //!
-//! The RIFF/WEBP container, chunk bounds, padding, VP8X canvas metadata, and
-//! VP8/VP8L header dimensions are validated against [`ImageLimits`]. Actual
-//! VP8/VP8L pixel decoding is **not implemented** in Phase 10; valid images
-//! return [`ImageError::Unsupported`] so callers draw a placeholder instead of
-//! pretending that bytes were decoded.
+//! RIFF/WEBP chunk bounds, padding, VP8X canvas metadata, and VP8/VP8L header
+//! dimensions are validated against [`ImageLimits`]. Lossy VP8 key frames
+//! (including extended VP8X files with uncompressed ALPH alpha planes) are
+//! decoded in-house with fancy 9/3/3/1 chroma upsampling. VP8L lossless images
+//! and VP8L-compressed alpha planes still return a typed `Unsupported` error.
+
+mod tables;
+mod vp8;
 
 use crate::image::{Image, ImageError, ImageLimits};
 
@@ -41,9 +44,6 @@ fn validate_vp8l(data: &[u8], limits: &ImageLimits) -> Result<(u32, u32), ImageE
     let bits = le_u32(data, 1).ok_or(ImageError::Truncated("WebP VP8L dimensions"))?;
     let width = (bits & 0x3fff) + 1;
     let height = ((bits >> 14) & 0x3fff) + 1;
-    if (bits >> 28) & 1 != 0 {
-        // Alpha hint is accepted; no other bits may be set.
-    }
     if (bits >> 29) != 0 {
         return Err(ImageError::InvalidHeader("WebP VP8L reserved bits"));
     }
@@ -80,12 +80,18 @@ fn validate_vp8x(data: &[u8], limits: &ImageLimits) -> Result<(u32, u32), ImageE
     Ok((width, height))
 }
 
-/// Validates the WebP container and returns the logical canvas dimensions.
-///
-/// # Errors
-/// Returns a typed `ImageError` for malformed/truncated containers, missing
-/// image chunks, or configured size/pixel limits.
-pub fn webp_dimensions(bytes: &[u8], limits: &ImageLimits) -> Result<(u32, u32), ImageError> {
+struct ParsedWebp<'a> {
+    dimensions: (u32, u32),
+    vp8: Option<&'a [u8]>,
+    vp8l: Option<&'a [u8]>,
+    alph: Option<&'a [u8]>,
+    alpha_flag: bool,
+}
+
+fn parse_container<'a>(
+    bytes: &'a [u8],
+    limits: &ImageLimits,
+) -> Result<ParsedWebp<'a>, ImageError> {
     if bytes.len() > limits.max_encoded_bytes {
         return Err(ImageError::InputTooLarge);
     }
@@ -108,6 +114,10 @@ pub fn webp_dimensions(bytes: &[u8], limits: &ImageLimits) -> Result<(u32, u32),
     let mut offset = 12usize;
     let mut canvas: Option<(u32, u32)> = None;
     let mut first_image: Option<(u32, u32)> = None;
+    let mut vp8 = None;
+    let mut vp8l = None;
+    let mut alph = None;
+    let mut alpha_flag = false;
     let mut saw_chunk = false;
     while offset < end {
         if end - offset < 8 {
@@ -126,9 +136,19 @@ pub fn webp_dimensions(bytes: &[u8], limits: &ImageLimits) -> Result<(u32, u32),
         let data = &bytes[data_start..data_end];
         saw_chunk = true;
         let dims = match fourcc {
-            b"VP8X" => Some(validate_vp8x(data, limits)?),
+            b"VP8X" => {
+                if data.len() != 10 {
+                    return Err(ImageError::InvalidHeader("WebP VP8X size"));
+                }
+                alpha_flag = data[0] & 0x10 != 0;
+                Some(validate_vp8x(data, limits)?)
+            }
             b"VP8L" => Some(validate_vp8l(data, limits)?),
             b"VP8 " => Some(validate_vp8(data, limits)?),
+            b"ALPH" => {
+                alph = Some(data);
+                None
+            }
             b"ANIM" | b"ANMF" => {
                 if fourcc == b"ANIM" && data.len() < 6 {
                     return Err(ImageError::Truncated("WebP ANIM chunk"));
@@ -140,6 +160,11 @@ pub fn webp_dimensions(bytes: &[u8], limits: &ImageLimits) -> Result<(u32, u32),
             }
             _ => None,
         };
+        if fourcc == b"VP8 " {
+            vp8 = Some(data);
+        } else if fourcc == b"VP8L" {
+            vp8l = Some(data);
+        }
         if let Some(dims) = dims {
             if fourcc == b"VP8X" {
                 canvas = Some(dims);
@@ -164,20 +189,267 @@ pub fn webp_dimensions(bytes: &[u8], limits: &ImageLimits) -> Result<(u32, u32),
         return Err(ImageError::InvalidHeader("WebP missing image chunk"));
     }
     check_dimensions(dims.0, dims.1, limits)?;
-    Ok(dims)
+    Ok(ParsedWebp {
+        dimensions: dims,
+        vp8,
+        vp8l,
+        alph,
+        alpha_flag,
+    })
+}
+
+/// Validates the WebP container and returns the logical canvas dimensions.
+///
+/// # Errors
+/// Returns a typed `ImageError` for malformed/truncated containers, missing
+/// image chunks, or configured size/pixel limits.
+pub fn webp_dimensions(bytes: &[u8], limits: &ImageLimits) -> Result<(u32, u32), ImageError> {
+    parse_container(bytes, limits).map(|parsed| parsed.dimensions)
+}
+
+fn decode_alpha(data: &[u8], width: usize, height: usize) -> Result<Vec<u8>, ImageError> {
+    let header = *data
+        .first()
+        .ok_or(ImageError::Truncated("WebP ALPH header"))?;
+    let method = header & 0x03;
+    let filter = (header >> 2) & 0x03;
+    let preprocessing = (header >> 4) & 0x03;
+    let reserved = (header >> 6) & 0x03;
+    if method > 1 || filter > 3 || preprocessing > 1 || reserved != 0 {
+        return Err(ImageError::InvalidHeader("WebP ALPH header"));
+    }
+    if method == 1 {
+        return Err(ImageError::Unsupported(
+            "WebP lossless-compressed alpha (VP8L) is not implemented",
+        ));
+    }
+    if preprocessing == 1 {
+        return Err(ImageError::Unsupported(
+            "WebP alpha preprocessing is not implemented",
+        ));
+    }
+    let payload = &data[1..];
+    let expected = width
+        .checked_mul(height)
+        .ok_or(ImageError::InvalidDimensions)?;
+    if payload.len() < expected {
+        return Err(ImageError::Truncated("WebP ALPH data"));
+    }
+    let deltas = &payload[..expected];
+    let mut out = vec![0u8; expected];
+    for y in 0..height {
+        for x in 0..width {
+            let index = y * width + x;
+            let predictor = match filter {
+                0 => 0u8,
+                1 => {
+                    if x == 0 {
+                        if y == 0 { 0 } else { out[(y - 1) * width] }
+                    } else {
+                        out[index - 1]
+                    }
+                }
+                2 => {
+                    if y == 0 {
+                        if x == 0 { 0 } else { out[index - 1] }
+                    } else {
+                        out[(y - 1) * width + x]
+                    }
+                }
+                _ => {
+                    if y == 0 {
+                        if x == 0 { 0 } else { out[index - 1] }
+                    } else if x == 0 {
+                        out[(y - 1) * width]
+                    } else {
+                        (i32::from(out[(y - 1) * width + x]) + i32::from(out[index - 1])
+                            - i32::from(out[(y - 1) * width + x - 1]))
+                        .clamp(0, 255) as u8
+                    }
+                }
+            };
+            out[index] = deltas[index].wrapping_add(predictor);
+        }
+    }
+    Ok(out)
+}
+
+fn interpolate_horizontal(row: &[u8], x: usize, width: usize, uv_stride: usize) -> u8 {
+    let last = uv_stride.saturating_sub(1);
+    let sample = |index: usize| row[index.min(last)];
+    if x == 0 {
+        return sample(0);
+    }
+    if width.is_multiple_of(2) && x + 1 == width {
+        return sample(uv_stride - 1);
+    }
+    let k = x.div_ceil(2);
+    let left = sample(k - 1);
+    let right = sample(k);
+    if x % 2 == 1 {
+        ((3 * u16::from(left) + u16::from(right) + 2) >> 2) as u8
+    } else {
+        ((u16::from(left) + 3 * u16::from(right) + 2) >> 2) as u8
+    }
+}
+
+fn interpolate_pair(
+    top: &[u8],
+    bottom: &[u8],
+    x: usize,
+    width: usize,
+    top_weighted: bool,
+    uv_stride: usize,
+) -> u8 {
+    let last = uv_stride.saturating_sub(1);
+    let top_at = |index: usize| u32::from(top[index.min(last)]);
+    let bottom_at = |index: usize| u32::from(bottom[index.min(last)]);
+    if x == 0 {
+        let t = top_at(0);
+        let b = bottom_at(0);
+        return if top_weighted {
+            ((3 * t + b + 2) >> 2) as u8
+        } else {
+            ((3 * b + t + 2) >> 2) as u8
+        };
+    }
+    if width.is_multiple_of(2) && x + 1 == width {
+        let t = top_at(uv_stride - 1);
+        let b = bottom_at(uv_stride - 1);
+        return if top_weighted {
+            ((3 * t + b + 2) >> 2) as u8
+        } else {
+            ((3 * b + t + 2) >> 2) as u8
+        };
+    }
+    let k = x.div_ceil(2);
+    let tl = top_at(k - 1);
+    let t = top_at(k);
+    let l = bottom_at(k - 1);
+    let uv = bottom_at(k);
+    let avg = tl + t + l + uv + 8;
+    let diag_12 = (avg + 2 * (t + l)) >> 3;
+    let diag_03 = (avg + 2 * (tl + uv)) >> 3;
+    let out = match (x % 2 == 1, top_weighted) {
+        (true, true) => (diag_12 + tl) >> 1,
+        (false, true) => (diag_03 + t) >> 1,
+        (true, false) => (diag_03 + l) >> 1,
+        (false, false) => (diag_12 + uv) >> 1,
+    };
+    out.min(255) as u8
+}
+
+fn clip_yuv(value: i32) -> u8 {
+    (value.clamp(0, 16383) >> 6) as u8
+}
+
+fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
+    let y = i32::from(y);
+    let u = i32::from(u);
+    let v = i32::from(v);
+    let scale = |value: i32, coeff: i32| (value * coeff) >> 8;
+    let yy = scale(y, 19077);
+    let r = clip_yuv(yy + scale(v, 26149) - 14234);
+    let g = clip_yuv(yy - scale(u, 6419) - scale(v, 13320) + 8708);
+    let b = clip_yuv(yy + scale(u, 33050) - 17685);
+    [r, g, b]
 }
 
 /// Decodes WebP bytes into an RGBA8 image.
 ///
 /// # Errors
-/// Always returns a typed `ImageError` for valid WebP input because VP8/VP8L
-/// pixel decoding is not implemented. Malformed containers and limit failures
-/// report the same specific errors as [`webp_dimensions`].
+/// Returns a typed `ImageError` for malformed containers, invalid VP8/ALPH
+/// bitstreams, unsupported VP8L/lossless-alpha input, or limit failures.
 pub fn decode_webp(bytes: &[u8], limits: &ImageLimits) -> Result<Image, ImageError> {
-    let _ = webp_dimensions(bytes, limits)?;
-    Err(ImageError::Unsupported(
-        "WebP decoding is not implemented (container validated)",
-    ))
+    let parsed = parse_container(bytes, limits)?;
+    if parsed.vp8l.is_some() {
+        return Err(ImageError::Unsupported(
+            "WebP lossless (VP8L) decoding is not implemented",
+        ));
+    }
+    let vp8 = parsed
+        .vp8
+        .ok_or(ImageError::InvalidHeader("WebP missing VP8 image chunk"))?;
+    let frame = vp8::decode_vp8_frame(vp8, limits)?;
+    let (canvas_w, canvas_h) = parsed.dimensions;
+    if frame.width != canvas_w || frame.height != canvas_h {
+        return Err(ImageError::InvalidHeader("WebP frame/canvas size mismatch"));
+    }
+    if parsed.alpha_flag && parsed.alph.is_none() {
+        return Err(ImageError::InvalidHeader("WebP missing ALPH chunk"));
+    }
+    let width = frame.width as usize;
+    let height = frame.height as usize;
+    let alpha = match parsed.alph {
+        Some(data) => Some(decode_alpha(data, width, height)?),
+        None => None,
+    };
+    let mut pixels = vec![0u8; width * height * 4];
+    let chroma_rows = height.div_ceil(2);
+    let width_is_even = width.is_multiple_of(2);
+    for y in 0..height {
+        // The 2x2 chroma interpolation follows the "fancy" upsampling filter
+        // used by standard WebP decoders: a 9/3/3/1 weighted square of chroma
+        // samples, with horizontal-only interpolation on the first and last
+        // output rows.
+        let (chroma_top, chroma_bottom, top_weighted, horizontal_only) = if y == 0 {
+            (0usize, 0usize, true, true)
+        } else if width_is_even && y + 1 == height {
+            let last = chroma_rows - 1;
+            (last, last, true, true)
+        } else if y % 2 == 1 {
+            let r = (y - 1) / 2;
+            (r, (r + 1).min(chroma_rows - 1), true, false)
+        } else {
+            let r = (y - 2) / 2;
+            (r, (r + 1).min(chroma_rows - 1), false, false)
+        };
+        let top_row = chroma_top * frame.uv_stride;
+        let bottom_row = chroma_bottom * frame.uv_stride;
+        for x in 0..width {
+            let (u_sample, v_sample) = if horizontal_only {
+                let sample = interpolate_horizontal(
+                    &frame.u[top_row..top_row + frame.uv_stride],
+                    x,
+                    width,
+                    frame.uv_stride,
+                );
+                let sample_v = interpolate_horizontal(
+                    &frame.v[top_row..top_row + frame.uv_stride],
+                    x,
+                    width,
+                    frame.uv_stride,
+                );
+                (sample, sample_v)
+            } else {
+                let u_sample = interpolate_pair(
+                    &frame.u[top_row..top_row + frame.uv_stride],
+                    &frame.u[bottom_row..bottom_row + frame.uv_stride],
+                    x,
+                    width,
+                    top_weighted,
+                    frame.uv_stride,
+                );
+                let v_sample = interpolate_pair(
+                    &frame.v[top_row..top_row + frame.uv_stride],
+                    &frame.v[bottom_row..bottom_row + frame.uv_stride],
+                    x,
+                    width,
+                    top_weighted,
+                    frame.uv_stride,
+                );
+                (u_sample, v_sample)
+            };
+            let y_sample = frame.y[y * frame.y_stride + x];
+            let rgb = yuv_to_rgb(y_sample, u_sample, v_sample);
+            let out = (y * width + x) * 4;
+            pixels[out] = rgb[0];
+            pixels[out + 1] = rgb[1];
+            pixels[out + 2] = rgb[2];
+            pixels[out + 3] = alpha.as_ref().map_or(255, |plane| plane[y * width + x]);
+        }
+    }
+    Image::from_rgba8(frame.width, frame.height, pixels)
 }
 
 #[cfg(test)]
@@ -271,6 +543,164 @@ mod tests {
         assert!(matches!(
             decode_webp(&bytes, &limits),
             Err(ImageError::InputTooLarge)
+        ));
+    }
+    fn from_hex(text: &str) -> Vec<u8> {
+        let bytes = text.as_bytes();
+        assert_eq!(bytes.len() % 2, 0);
+        bytes
+            .chunks(2)
+            .map(|pair| {
+                let digit = |b: u8| -> u8 {
+                    match b {
+                        b'0'..=b'9' => b - b'0',
+                        b'a'..=b'f' => b - b'a' + 10,
+                        b'A'..=b'F' => b - b'A' + 10,
+                        _ => panic!("invalid hex digit"),
+                    }
+                };
+                (digit(pair[0]) << 4) | digit(pair[1])
+            })
+            .collect()
+    }
+
+    fn image_chunk<'a>(bytes: &'a [u8], wanted: &[u8; 4]) -> &'a [u8] {
+        let end = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize + 8;
+        let mut offset = 12;
+        while offset + 8 <= end {
+            let kind = &bytes[offset..offset + 4];
+            let size = u32::from_le_bytes([
+                bytes[offset + 4],
+                bytes[offset + 5],
+                bytes[offset + 6],
+                bytes[offset + 7],
+            ]) as usize;
+            let data = &bytes[offset + 8..offset + 8 + size];
+            if kind == wanted {
+                return data;
+            }
+            offset += 8 + size + (size & 1);
+        }
+        panic!("missing chunk");
+    }
+
+    // 64x48 lossy VP8 gradient fixture (254 bytes).
+    const GRADIENT_WEBP: &str = "52494646f60000005745425056503820ea0000007009009d012a400030003e31128842a221211bfaac00200304b5005d99bb5f1bc5bf0bff273a82f64bba592efc81643ba2c0c7f91caee40ae74bfdb2b49a48d73aa2711755b51e7ac78ba502d5640a0dcdd88a0000feff2d08a15cfd2586c05e32fffbc00eb61900d9e25da383a7fe858dfab8b9d70ebafef2cfca203868f57b96f100deeddce1db66614c2b0701502f2c8dc6e7262f6f34cda191c1189fe1bec9aaea1fa8ae97bb0ad55586d45cccb9994b522a4e6ea616c11d225a848e7a15faa4104b60bdecddf8416a5701126d5cbef2ad24cba5626a983e8d7e551b7be954e09011a4fb53400000";
+    // 64x48 lossy VP8 checker fixture with sharp chroma edges (172 bytes).
+    const CHECKER_WEBP: &str = "52494646a4000000574542505650382098000000f006009d012a4000300000c01225a00ec0f3ffcd01f807f00fc009ee9813e01f801b003c03f003f57bfaf73866817603f503fa067fd88fd923beba2c14ffb24000fef55c7e2e3e1c40b9b090587aa336d2691bb521f58a9c293923667e1688afa458a733c787caba2f0d0e008546426f5da7826cce52b96ce4a4b6ecb13e2d8b4d27d1bf9c82b71a235d61aa6f7748f28c95051dcf000000";
+
+    #[test]
+    fn should_decode_lossy_vp8_gradient_with_reference_pixels() {
+        let bytes = from_hex(GRADIENT_WEBP);
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode gradient");
+        assert_eq!((image.width(), image.height()), (64, 48));
+        for (x, y, expected) in [
+            (0, 0, [4, 2, 253, 255]),
+            (1, 0, [6, 2, 251, 255]),
+            (32, 24, [130, 119, 159, 255]),
+            (16, 12, [65, 60, 205, 255]),
+            (62, 46, [245, 233, 70, 255]),
+            (63, 47, [247, 236, 69, 255]),
+        ] {
+            assert_eq!(image.pixel(x, y), Some(expected), "pixel ({x},{y})");
+        }
+    }
+
+    #[test]
+    fn should_decode_lossy_vp8_checker_with_fancy_chroma_upsampling() {
+        let bytes = from_hex(CHECKER_WEBP);
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode checker");
+        assert_eq!((image.width(), image.height()), (64, 48));
+        for (x, y, expected) in [
+            (0, 0, [0, 60, 179, 255]),
+            (16, 12, [211, 78, 198, 255]),
+            (32, 24, [187, 88, 208, 255]),
+            (61, 1, [254, 60, 180, 255]),
+            (63, 47, [0, 60, 179, 255]),
+        ] {
+            assert_eq!(image.pixel(x, y), Some(expected), "pixel ({x},{y})");
+        }
+    }
+
+    fn extended_alpha_fixture(alpha_header: u8, alpha_bytes: &[u8]) -> Vec<u8> {
+        let gradient = from_hex(GRADIENT_WEBP);
+        let vp8 = image_chunk(&gradient, b"VP8 ");
+        let mut vp8x = vec![0u8; 10];
+        vp8x[0] = 0x10; // alpha flag
+        vp8x[4] = 63;
+        vp8x[7] = 47;
+        let mut alph = vec![alpha_header];
+        alph.extend_from_slice(alpha_bytes);
+        riff(&[(b"VP8X", &vp8x), (b"ALPH", &alph), (b"VP8 ", vp8)])
+    }
+
+    #[test]
+    fn should_decode_extended_vp8x_with_uncompressed_alpha() {
+        let mut alpha = Vec::with_capacity(64 * 48);
+        for y in 0..48u32 {
+            for x in 0..64u32 {
+                alpha.push(((x * 4 + y) & 0xff) as u8);
+            }
+        }
+        let bytes = extended_alpha_fixture(0x00, &alpha);
+        assert_eq!(
+            webp_dimensions(&bytes, &ImageLimits::default()).expect("dims"),
+            (64, 48)
+        );
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode alpha");
+        assert_eq!(image.pixel(0, 0), Some([4, 2, 253, 0]));
+        assert_eq!(
+            image.pixel(10, 20),
+            Some([36, 100, 225, ((40 + 20) & 0xff) as u8])
+        );
+        assert_eq!(
+            image.pixel(63, 47),
+            Some([247, 236, 69, ((63 * 4 + 47) & 0xff) as u8])
+        );
+    }
+
+    #[test]
+    fn should_reject_lossless_alpha_and_bad_alpha_header() {
+        let mut alpha = vec![0u8; 64 * 48];
+        alpha[0] = 7;
+        let unsupported = extended_alpha_fixture(0x01, &alpha);
+        assert!(matches!(
+            decode_webp(&unsupported, &ImageLimits::default()),
+            Err(ImageError::Unsupported(_))
+        ));
+        let malformed = extended_alpha_fixture(0xff, &alpha);
+        assert!(matches!(
+            decode_webp(&malformed, &ImageLimits::default()),
+            Err(ImageError::InvalidHeader(_))
+        ));
+    }
+
+    #[test]
+    fn should_reject_truncated_and_malformed_lossy_vp8_streams() {
+        let gradient = from_hex(GRADIENT_WEBP);
+        for length in [0usize, 4, 11, 20, 40, 100, gradient.len() - 1] {
+            assert!(
+                matches!(
+                    decode_webp(&gradient[..length], &ImageLimits::default()),
+                    Err(ImageError::Truncated(_))
+                ),
+                "truncation at {length} must fail"
+            );
+        }
+        let mut bad_signature = gradient.clone();
+        bad_signature[23] = 0;
+        assert!(matches!(
+            decode_webp(&bad_signature, &ImageLimits::default()),
+            Err(ImageError::InvalidHeader(_))
+        ));
+        let mut bad_chunk = gradient.clone();
+        bad_chunk[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_webp(&bad_chunk, &ImageLimits::default()).is_err());
+        // Valid key-frame container header with an empty first partition.
+        let empty_vp8 = riff(&[(b"VP8 ", &[0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 16, 0, 8, 0])]);
+        assert!(matches!(
+            decode_webp(&empty_vp8, &ImageLimits::default()),
+            Err(ImageError::Truncated(_))
         ));
     }
 }
