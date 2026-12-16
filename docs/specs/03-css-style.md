@@ -34,15 +34,19 @@ Implemented Phase 3 scope:
 - `@media` subset and `@media` flattening; all other at-rules parsed by the
   syntax layer and skipped by the style parser with `UnsupportedAtRule`.
 - Cascade origins/importance, inline styles, specificity, source order,
-  `inherit`/`initial`/`unset`, and computed values for 53 longhands and the
-  documented shorthands (ADR-0016, ADR-0017 as amended in Phase 4). The
-  original Phase 3 baseline had 30 longhands; Phase 4 added layout-needed
-  properties: `box-sizing`, `position`, `top`/`right`/`bottom`/`left`,
-  `overflow-x`/`overflow-y`, `flex-direction`, `flex-wrap`,
+  `inherit`/`initial`/`unset`, and computed values for 65 longhands and the
+  documented shorthands (ADR-0016, ADR-0017 as amended in Phase 4 and
+  Phase 13). The original Phase 3 baseline had 30 longhands; Phase 4 added
+  layout-needed properties: `box-sizing`, `position`, `top`/`right`/`bottom`/
+  `left`, `overflow-x`/`overflow-y`, `flex-direction`, `flex-wrap`,
   `justify-content`, `align-items`, `align-self`, `align-content`,
   `flex-grow`, `flex-shrink`, `flex-basis`, `order`, `row-gap`,
   `column-gap`, `z-index`, `white-space`, `line-height`, plus shorthands
-  `inset`, `overflow`, `flex`, `flex-flow`, and `gap`.
+  `inset`, `overflow`, `flex`, `flex-flow`, and `gap`. Phase 13 adds `float`,
+  `clear`, `vertical-align`, multi-layer background lists,
+  `linear-gradient()`/`radial-gradient()`, explicit `background-size`
+  lengths, `vh`/`vw` units, and legacy `bgcolor` mapping on
+  `body`/`table`/`tr`/`td`/`th` when CSS does not set `background-color`.
 - Optional user-agent stylesheet as data, `display: none` layout-exclusion
   markers, iterative connected-tree style computation, and automatic style
   recomputation after DOM mutation (no invalidation cache).
@@ -56,7 +60,7 @@ Non-goals and unsupported features:
   `revert-layer`, `calc()`/`min()`/`max()`/`clamp()`, full CSS Color 4/5
   functions and full named-color table.
 - Any script API (`querySelector`), CSS Grid placement/track properties,
-  transforms, and layout properties beyond the documented 53-longhand set.
+  transforms, and layout properties beyond the documented 65-longhand set.
 - Byte/streaming CSS input, resource fetching, and `@import` resolution.
 
 ## 3. Inputs, outputs, and interfaces

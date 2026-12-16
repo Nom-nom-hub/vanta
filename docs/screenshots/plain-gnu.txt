@@ -2,7 +2,7 @@ vanta-headless summary
 requested_url: http://127.0.0.1:8765/gnu.html
 outcome: ok
 viewport: 1024x768 scale=1
-elapsed_ms: 147.606
+elapsed_ms: 139.785
 final_url: http://127.0.0.1:8765/gnu.html
 http_status: 200
 title: Software - GNU Project - Free Software Foundation
@@ -10,17 +10,17 @@ dom_node_count: 3134
 dom_arena_slots: 3134
 body_bytes: 56143
 timing_dns_ms: 0.000
-timing_connect_ms: 0.091
+timing_connect_ms: 0.086
 timing_tls_ms: 0.000
-timing_write_ms: 0.017
-timing_read_ms: 0.702
-timing_request_total_ms: 0.908
+timing_write_ms: 0.013
+timing_read_ms: 0.603
+timing_request_total_ms: 0.792
 author_stylesheets_fetched: 3
 page_stylesheets_total: 8 (user-agent + inline + fetched)
 images_loaded: 6
 fonts_loaded: 0
 embedded_default_fonts: ready
-css_diagnostics: 90
+css_diagnostics: 60
 layout_diagnostics: 0
 scripts_total: 0
 scripts_executed: 0
@@ -29,7 +29,7 @@ html_errors: 0 (dropped=0)
 console_entries: 0
 uncaught_errors: 0
 render: painted=true full=true damage_rects=1 canvas=1024x768
-render_pixels_written: 4335449
+render_pixels_written: 4337844
 png_path: docs/screenshots/plain-gnu.png
 png_dimensions: 1024x768
 png_bytes: 3146804

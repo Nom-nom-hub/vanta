@@ -9,7 +9,7 @@ use vanta_layout::{Edges, Rect};
 use vanta_style::{Color, FontFamily};
 
 use crate::dirty::DirtyRegion;
-use crate::display_list::{DisplayList, DrawCommand, ImageId};
+use crate::display_list::{DisplayList, DrawCommand, GradientKind, ImageId, gradient_color_at};
 use crate::font::{BuiltInFont, FontStore};
 use crate::image::ImageStore;
 
@@ -473,6 +473,16 @@ impl<'a> PaintState<'a> {
                         *font_italic,
                     );
                 }
+                DrawCommand::Gradient { rect, kind, stops } => {
+                    self.stats.fills += 1;
+                    let Some(pixel) = pixel_rect(*rect, self.scale, canvas) else {
+                        continue;
+                    };
+                    let Some(clipped) = pixel.intersect(self.active_clip()) else {
+                        continue;
+                    };
+                    self.draw_gradient(*rect, *kind, stops, clipped);
+                }
                 DrawCommand::Image { rect, image } => {
                     self.draw_image(*rect, *image, canvas);
                 }
@@ -503,6 +513,33 @@ impl<'a> PaintState<'a> {
                 }
             }
         }
+    }
+
+    fn draw_gradient(
+        &mut self,
+        rect: Rect,
+        kind: GradientKind,
+        stops: &[vanta_style::GradientStop],
+        clipped: PixelRect,
+    ) {
+        let scale = self.scale.max(f32::EPSILON);
+        let width = self.canvas.width as usize;
+        let pixels = &mut self.canvas.pixels;
+        let mut written = 0u64;
+        for y in clipped.y0..clipped.y1 {
+            let row = y as usize * width * 4;
+            let py = (y as f32 + 0.5) / scale;
+            for x in clipped.x0..clipped.x1 {
+                let index = row + x as usize * 4;
+                let px = (x as f32 + 0.5) / scale;
+                if let Some(pixel) = pixels.get_mut(index..index + 4) {
+                    let color = gradient_color_at(kind, stops, rect, px, py);
+                    paint_pixel(pixel, color_to_rgba8(color));
+                    written += 1;
+                }
+            }
+        }
+        self.stats.pixels_written += written;
     }
 
     fn fill_pixel_rect(&mut self, clipped: PixelRect, rgba: [u8; 4]) {

@@ -316,6 +316,11 @@ fn draw_page(commands: &mut Vec<DrawCommand>, content: Rect, page: &DisplayList,
                 font_weight: *font_weight,
                 font_italic: *font_italic,
             }),
+            DrawCommand::Gradient { rect, kind, stops } => commands.push(DrawCommand::Gradient {
+                rect: translate(*rect, dx, dy),
+                kind: *kind,
+                stops: stops.clone(),
+            }),
             DrawCommand::Image { rect, image } => commands.push(DrawCommand::Image {
                 rect: translate(*rect, dx, dy),
                 image: *image,

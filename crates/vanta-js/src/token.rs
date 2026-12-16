@@ -119,6 +119,13 @@ pub enum TokenKind {
     Number(f64),
     /// String literal value.
     String(String),
+    /// Regular-expression literal pattern and flags.
+    RegExp {
+        /// Pattern source between the slashes.
+        pattern: String,
+        /// Flag letters after the closing slash.
+        flags: String,
+    },
     /// Reserved word.
     Keyword(Keyword),
     /// Punctuator.
@@ -165,6 +172,8 @@ struct Lexer<'a> {
     text: &'a str,
     pos: usize,
     tokens: Vec<Token>,
+    paren_stack: Vec<bool>,
+    last_rparen_allows_regex: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -174,6 +183,8 @@ impl<'a> Lexer<'a> {
             text: source.text(),
             pos: 0,
             tokens: Vec::new(),
+            paren_stack: Vec::new(),
+            last_rparen_allows_regex: false,
         }
     }
 
@@ -230,6 +241,8 @@ impl<'a> Lexer<'a> {
                     start,
                     start + 1,
                 ));
+            } else if ch == '/' && self.regex_allowed() {
+                self.lex_regex()?
             } else {
                 self.lex_punct()?
             };
@@ -599,6 +612,75 @@ impl<'a> Lexer<'a> {
             .ok_or_else(|| self.error("invalid unicode escape", string_start, self.pos))
     }
 
+    fn regex_allowed(&self) -> bool {
+        match self.tokens.last().map(|token| &token.kind) {
+            None => true,
+            Some(TokenKind::Eof) => false,
+            Some(TokenKind::Number(_) | TokenKind::String(_) | TokenKind::RegExp { .. }) => false,
+            Some(TokenKind::Ident(_)) => false,
+            Some(TokenKind::Keyword(keyword)) => !matches!(
+                keyword,
+                Keyword::This | Keyword::True | Keyword::False | Keyword::Null
+            ),
+            Some(TokenKind::Punct(punct)) => match punct {
+                Punct::RParen => self.last_rparen_allows_regex,
+                Punct::RBracket | Punct::PlusPlus | Punct::MinusMinus => false,
+                _ => true,
+            },
+        }
+    }
+
+    fn lex_regex(&mut self) -> Result<TokenKind, ParseError> {
+        let start = self.pos;
+        self.bump();
+        let mut pattern = String::new();
+        let mut in_class = false;
+        let mut escaped = false;
+        loop {
+            let Some(ch) = self.bump() else {
+                return Err(self.error("unterminated regular expression literal", start, self.pos));
+            };
+            if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                return Err(self.error("unterminated regular expression literal", start, self.pos));
+            }
+            if escaped {
+                pattern.push('\\');
+                pattern.push(ch);
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\\' => escaped = true,
+                '[' => {
+                    in_class = true;
+                    pattern.push(ch);
+                }
+                ']' => {
+                    in_class = false;
+                    pattern.push(ch);
+                }
+                '/' if !in_class => break,
+                _ => pattern.push(ch),
+            }
+        }
+        let flags_start = self.pos;
+        while let Some(ch) = self.peek() {
+            if ch.is_ascii_alphabetic() {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        let flags = &self.text[flags_start..self.pos];
+        if let Err(error) = crate::regex::compile(&pattern, flags) {
+            return Err(self.error(error.message(), start, self.pos));
+        }
+        Ok(TokenKind::RegExp {
+            pattern,
+            flags: flags.to_string(),
+        })
+    }
+
     fn lex_punct(&mut self) -> Result<TokenKind, ParseError> {
         let start = self.pos;
         let rest = self.rest();
@@ -663,6 +745,22 @@ impl<'a> Lexer<'a> {
         ];
         for (text, punct) in table {
             if rest.starts_with(text) {
+                if *text == "(" {
+                    let control = matches!(
+                        self.tokens.last().map(|token| &token.kind),
+                        Some(TokenKind::Keyword(
+                            Keyword::If
+                                | Keyword::While
+                                | Keyword::For
+                                | Keyword::With
+                                | Keyword::Switch
+                                | Keyword::Catch
+                        ))
+                    );
+                    self.paren_stack.push(control);
+                } else if *text == ")" {
+                    self.last_rparen_allows_regex = self.paren_stack.pop().unwrap_or(false);
+                }
                 self.pos += text.len();
                 return Ok(TokenKind::Punct(*punct));
             }

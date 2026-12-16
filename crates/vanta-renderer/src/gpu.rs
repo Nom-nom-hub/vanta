@@ -928,6 +928,17 @@ fn build_vertices(
                     atlas,
                 );
             }
+            DrawCommand::Gradient { rect, kind, stops } => {
+                let color = crate::display_list::gradient_average_color(*kind, stops);
+                push_quad(
+                    &mut vertices,
+                    *rect,
+                    atlas.white_uv,
+                    color_linear(color),
+                    clip,
+                    scale,
+                );
+            }
             DrawCommand::Image { rect, image } => match image.and_then(|id| {
                 images
                     .get(id)

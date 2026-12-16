@@ -11,8 +11,9 @@ use std::collections::{HashMap, HashSet};
 use vanta_dom::NodeId;
 use vanta_layout::{BoxId, BoxKind, LayoutBox, LayoutTree, Rect, Size};
 use vanta_style::{
-    BackgroundPosition, BackgroundRepeat, BackgroundSize, Color, ComputedLengthPercentage,
-    FontFamily, ObjectFit,
+    BackgroundLayer, BackgroundPosition, BackgroundRepeat, BackgroundSize, Color,
+    ComputedBackgroundImage, ComputedLengthPercentage, FontFamily, GradientStop, ObjectFit,
+    RadialShape,
 };
 
 /// Index of an image in an [`crate::ImageStore`].
@@ -81,6 +82,15 @@ pub enum DrawCommand {
         /// Optional decoded image resource.
         image: Option<ImageId>,
     },
+    /// A CSS linear or radial gradient filling `rect`.
+    Gradient {
+        /// Rectangle in CSS pixels.
+        rect: Rect,
+        /// Gradient geometry.
+        kind: GradientKind,
+        /// Color stops with positions in percent (`0..=100`).
+        stops: Vec<GradientStop>,
+    },
     /// Clips subsequent commands to `rect` (intersected with outer clips).
     PushClip {
         /// Clip rectangle in CSS pixels.
@@ -88,6 +98,216 @@ pub enum DrawCommand {
     },
     /// Restores the clipping region before the matching `PushClip`.
     PopClip,
+}
+
+/// Geometry of a CSS gradient.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GradientKind {
+    /// Linear gradient at an angle in degrees (0 = up, 90 = right).
+    Linear {
+        /// Angle in degrees.
+        angle_deg: f32,
+    },
+    /// Radial gradient centered at percentages of the box.
+    Radial {
+        /// Circle or ellipse.
+        shape: RadialShape,
+        /// Center x in percent.
+        center_x: f32,
+        /// Center y in percent.
+        center_y: f32,
+    },
+}
+
+fn resolved_gradient_stops(stops: &[GradientStop]) -> Vec<(f32, [f32; 4])> {
+    if stops.is_empty() {
+        return Vec::new();
+    }
+    let mut positions: Vec<Option<f32>> = stops
+        .iter()
+        .map(|stop| {
+            stop.position
+                .map(|percent| (percent / 100.0).clamp(0.0, 1.0))
+        })
+        .collect();
+    if positions.first().is_some_and(Option::is_none) {
+        positions[0] = Some(0.0);
+    }
+    if positions.last().is_some_and(Option::is_none) {
+        let last = positions.len() - 1;
+        positions[last] = Some(1.0);
+    }
+    let mut index = 0;
+    while index < positions.len() {
+        if positions[index].is_none() {
+            let start = index.saturating_sub(1);
+            let start_pos = positions[start].unwrap_or(0.0);
+            let mut end = index;
+            while end < positions.len() && positions[end].is_none() {
+                end += 1;
+            }
+            let end_pos = positions.get(end).and_then(|value| *value).unwrap_or(1.0);
+            let count = (end - start) as f32;
+            for offset in 1..(end - start) {
+                let fraction = offset as f32 / count;
+                positions[start + offset] = Some(start_pos + (end_pos - start_pos) * fraction);
+            }
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    let mut out = Vec::with_capacity(stops.len());
+    let mut previous = 0.0f32;
+    for (stop, position) in stops.iter().zip(positions) {
+        let position = position.unwrap_or(previous).max(previous).clamp(0.0, 1.0);
+        previous = position;
+        let color = stop.color;
+        out.push((
+            position,
+            [
+                f32::from(color.red) / 255.0,
+                f32::from(color.green) / 255.0,
+                f32::from(color.blue) / 255.0,
+                color.alpha.clamp(0.0, 1.0),
+            ],
+        ));
+    }
+    out
+}
+
+/// Samples a CSS gradient at a CSS-pixel position inside `rect`.
+#[must_use]
+pub(crate) fn gradient_color_at(
+    kind: GradientKind,
+    stops: &[GradientStop],
+    rect: Rect,
+    px: f32,
+    py: f32,
+) -> Color {
+    let resolved = resolved_gradient_stops(stops);
+    if resolved.is_empty() {
+        return Color::rgba(0, 0, 0, 0.0);
+    }
+    let width = rect.width.max(1.0);
+    let height = rect.height.max(1.0);
+    let u = ((px - rect.x) / width).clamp(0.0, 1.0);
+    let v = ((py - rect.y) / height).clamp(0.0, 1.0);
+    let t = match kind {
+        GradientKind::Linear { angle_deg } => {
+            let radians = angle_deg.to_radians();
+            let sin = radians.sin();
+            let cos = radians.cos();
+            let length = (width * sin).abs() + (height * cos).abs();
+            if length <= f32::EPSILON {
+                0.5
+            } else {
+                let dx = (u - 0.5) * width;
+                let dy = (v - 0.5) * height;
+                0.5 + (dx * sin - dy * cos) / length
+            }
+        }
+        GradientKind::Radial {
+            shape,
+            center_x,
+            center_y,
+        } => {
+            let cx = rect.x + width * center_x / 100.0;
+            let cy = rect.y + height * center_y / 100.0;
+            match shape {
+                RadialShape::Circle => {
+                    let radius = [
+                        (rect.x - cx).hypot(rect.y - cy),
+                        (rect.right() - cx).hypot(rect.y - cy),
+                        (rect.x - cx).hypot(rect.bottom() - cy),
+                        (rect.right() - cx).hypot(rect.bottom() - cy),
+                    ]
+                    .into_iter()
+                    .fold(0.0f32, f32::max)
+                    .max(f32::EPSILON);
+                    (px - cx).hypot(py - cy) / radius
+                }
+                RadialShape::Ellipse => {
+                    let nx = (px - cx) / (width * 0.5);
+                    let ny = (py - cy) / (height * 0.5);
+                    (nx * nx + ny * ny).sqrt() / std::f32::consts::SQRT_2
+                }
+            }
+        }
+    };
+    let t = t.clamp(0.0, 1.0);
+    let mut rgba = resolved[0].1;
+    if t >= resolved[resolved.len() - 1].0 {
+        rgba = resolved[resolved.len() - 1].1;
+    } else {
+        for pair in resolved.windows(2) {
+            let (start_t, start_color) = pair[0];
+            let (end_t, end_color) = pair[1];
+            if t >= start_t && t <= end_t {
+                let range = end_t - start_t;
+                let fraction = if range <= f32::EPSILON {
+                    0.0
+                } else {
+                    (t - start_t) / range
+                };
+                for channel in 0..4 {
+                    rgba[channel] = start_color[channel]
+                        + (end_color[channel] - start_color[channel]) * fraction;
+                }
+                break;
+            }
+        }
+    }
+    let to_u8 = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color::rgba(to_u8(rgba[0]), to_u8(rgba[1]), to_u8(rgba[2]), rgba[3])
+}
+
+/// Average color of a gradient, used by the approximate GPU path.
+#[must_use]
+pub(crate) fn gradient_average_color(kind: GradientKind, stops: &[GradientStop]) -> Color {
+    let resolved = resolved_gradient_stops(stops);
+    if resolved.is_empty() {
+        return Color::rgba(0, 0, 0, 0.0);
+    }
+    let mut sum = [0.0f32; 4];
+    let samples = 16usize;
+    for sample in 0..samples {
+        let t = (sample as f32 + 0.5) / samples as f32;
+        let mut color = resolved[0].1;
+        if t >= resolved[resolved.len() - 1].0 {
+            color = resolved[resolved.len() - 1].1;
+        } else {
+            for pair in resolved.windows(2) {
+                let (start_t, start_color) = pair[0];
+                let (end_t, end_color) = pair[1];
+                if t >= start_t && t <= end_t {
+                    let range = end_t - start_t;
+                    let fraction = if range <= f32::EPSILON {
+                        0.0
+                    } else {
+                        (t - start_t) / range
+                    };
+                    for channel in 0..4 {
+                        color[channel] = start_color[channel]
+                            + (end_color[channel] - start_color[channel]) * fraction;
+                    }
+                    break;
+                }
+            }
+        }
+        for channel in 0..4 {
+            sum[channel] += color[channel];
+        }
+    }
+    let _ = kind;
+    let average = sum.map(|value| value / samples as f32);
+    let to_u8 = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color::rgba(
+        to_u8(average[0]),
+        to_u8(average[1]),
+        to_u8(average[2]),
+        average[3],
+    )
 }
 
 /// Kind of display-list diagnostic.
@@ -124,7 +344,7 @@ pub struct DisplayListDiagnostic {
 pub struct ImageTable {
     entries: HashMap<NodeId, ImageId>,
     sizes: HashMap<ImageId, (u32, u32)>,
-    backgrounds: HashMap<NodeId, (ImageId, u32, u32)>,
+    backgrounds: HashMap<NodeId, HashMap<usize, (ImageId, u32, u32)>>,
 }
 
 impl ImageTable {
@@ -145,9 +365,24 @@ impl ImageTable {
         self.sizes.insert(image, (width, height));
     }
 
-    /// Associates a CSS background image with an element node.
+    /// Associates a CSS background image with layer 0 of an element node.
     pub fn insert_background(&mut self, node: NodeId, image: ImageId, width: u32, height: u32) {
-        self.backgrounds.insert(node, (image, width, height));
+        self.insert_background_layer(node, 0, image, width, height);
+    }
+
+    /// Associates a CSS background image with one layer of an element node.
+    pub fn insert_background_layer(
+        &mut self,
+        node: NodeId,
+        layer: usize,
+        image: ImageId,
+        width: u32,
+        height: u32,
+    ) {
+        self.backgrounds
+            .entry(node)
+            .or_default()
+            .insert(layer, (image, width, height));
         self.sizes.insert(image, (width, height));
     }
 
@@ -163,10 +398,16 @@ impl ImageTable {
         self.sizes.get(&image).copied()
     }
 
-    /// Returns the background image and intrinsic size for an element node.
+    /// Returns the layer-0 background image and intrinsic size for an element node.
     #[must_use]
     pub fn background(&self, node: NodeId) -> Option<(ImageId, u32, u32)> {
-        self.backgrounds.get(&node).copied()
+        self.background_layer(node, 0)
+    }
+
+    /// Returns the background image and intrinsic size for one layer.
+    #[must_use]
+    pub fn background_layer(&self, node: NodeId, layer: usize) -> Option<(ImageId, u32, u32)> {
+        self.backgrounds.get(&node)?.get(&layer).copied()
     }
 
     /// Returns the number of registered images.
@@ -480,20 +721,66 @@ fn paint_decoration(commands: &mut Vec<DrawCommand>, layout_box: &LayoutBox, ima
             color: background_color,
         });
     }
-    if let Some(node) = layout_box.node
-        && layout_box.style.background_image.is_some()
-        && let Some((image, img_w, img_h)) = images.background(node)
-    {
-        push_background_image(
-            commands,
-            layout_box.border_box,
-            image,
-            img_w,
-            img_h,
-            layout_box.style.background_size,
-            layout_box.style.background_repeat,
-            layout_box.style.background_position,
-        );
+    if let Some(node) = layout_box.node {
+        let mut layers = layout_box.style.background_layers.clone();
+        if layers.is_empty()
+            && let Some(background) = &layout_box.style.background_image
+        {
+            layers.push(BackgroundLayer {
+                image: ComputedBackgroundImage::Url(background.clone()),
+                size: layout_box.style.background_size,
+                repeat: layout_box.style.background_repeat,
+                position: layout_box.style.background_position,
+            });
+        }
+        for (layer_index, layer) in layers.iter().enumerate().rev() {
+            match &layer.image {
+                ComputedBackgroundImage::Url(_) => {
+                    if let Some((image, img_w, img_h)) = images.background_layer(node, layer_index)
+                    {
+                        push_background_image(
+                            commands,
+                            layout_box.border_box,
+                            image,
+                            img_w,
+                            img_h,
+                            layer.size,
+                            layer.repeat,
+                            layer.position,
+                        );
+                    }
+                }
+                ComputedBackgroundImage::LinearGradient(gradient) => {
+                    push_background_gradient(
+                        commands,
+                        layout_box.border_box,
+                        GradientKind::Linear {
+                            angle_deg: gradient.angle_deg,
+                        },
+                        gradient.stops.clone(),
+                        layer.size,
+                        layer.repeat,
+                        layer.position,
+                    );
+                }
+                ComputedBackgroundImage::RadialGradient(gradient) => {
+                    push_background_gradient(
+                        commands,
+                        layout_box.border_box,
+                        GradientKind::Radial {
+                            shape: gradient.shape,
+                            center_x: gradient.center_x,
+                            center_y: gradient.center_y,
+                        },
+                        gradient.stops.clone(),
+                        layer.size,
+                        layer.repeat,
+                        layer.position,
+                    );
+                }
+                ComputedBackgroundImage::None => {}
+            }
+        }
     }
     let border_colors = BorderColors {
         top: layout_box.style.border.top.color,
@@ -541,17 +828,7 @@ fn push_background_image(
     }
     let iw = img_w as f32;
     let ih = img_h as f32;
-    let (tile_w, tile_h) = match size {
-        BackgroundSize::Auto => (iw, ih),
-        BackgroundSize::Cover => {
-            let scale = (box_rect.width / iw).max(box_rect.height / ih);
-            (iw * scale, ih * scale)
-        }
-        BackgroundSize::Contain => {
-            let scale = (box_rect.width / iw).min(box_rect.height / ih);
-            (iw * scale, ih * scale)
-        }
-    };
+    let (tile_w, tile_h) = resolve_background_tile(size, box_rect, iw, ih);
     if tile_w <= 0.0 || tile_h <= 0.0 || !tile_w.is_finite() || !tile_h.is_finite() {
         return;
     }
@@ -594,6 +871,104 @@ fn push_background_image(
             commands.push(DrawCommand::Image {
                 rect: dest,
                 image: Some(image),
+            });
+            total += 1;
+        }
+    }
+    commands.push(DrawCommand::PopClip);
+}
+
+fn resolve_background_tile(
+    size: BackgroundSize,
+    box_rect: Rect,
+    intrinsic_w: f32,
+    intrinsic_h: f32,
+) -> (f32, f32) {
+    match size {
+        BackgroundSize::Auto => (intrinsic_w, intrinsic_h),
+        BackgroundSize::Cover => {
+            let scale = (box_rect.width / intrinsic_w).max(box_rect.height / intrinsic_h);
+            (intrinsic_w * scale, intrinsic_h * scale)
+        }
+        BackgroundSize::Contain => {
+            let scale = (box_rect.width / intrinsic_w).min(box_rect.height / intrinsic_h);
+            (intrinsic_w * scale, intrinsic_h * scale)
+        }
+        BackgroundSize::Explicit { width, height } => {
+            let resolve = |value: Option<ComputedLengthPercentage>, area: f32| match value {
+                Some(ComputedLengthPercentage::Px(px)) => Some(px),
+                Some(ComputedLengthPercentage::Percent(percent)) => Some(area * percent / 100.0),
+                None => None,
+            };
+            let width = resolve(width, box_rect.width);
+            let height = resolve(height, box_rect.height);
+            match (width, height) {
+                (Some(width), Some(height)) => (width, height),
+                (Some(width), None) => (width, width * intrinsic_h / intrinsic_w),
+                (None, Some(height)) => (height * intrinsic_w / intrinsic_h, height),
+                (None, None) => (intrinsic_w, intrinsic_h),
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_background_gradient(
+    commands: &mut Vec<DrawCommand>,
+    box_rect: Rect,
+    kind: GradientKind,
+    stops: Vec<GradientStop>,
+    size: BackgroundSize,
+    repeat: BackgroundRepeat,
+    position: BackgroundPosition,
+) {
+    if box_rect.width <= 0.0 || box_rect.height <= 0.0 || stops.len() < 2 {
+        return;
+    }
+    let (tile_w, tile_h) = resolve_background_tile(size, box_rect, box_rect.width, box_rect.height);
+    if tile_w <= 0.0 || tile_h <= 0.0 || !tile_w.is_finite() || !tile_h.is_finite() {
+        return;
+    }
+    let offset_x = background_axis_offset(position.x, box_rect.width, tile_w);
+    let offset_y = background_axis_offset(position.y, box_rect.height, tile_h);
+    let origin_x = box_rect.x + offset_x;
+    let origin_y = box_rect.y + offset_y;
+    let (repeat_x, repeat_y) = match repeat {
+        BackgroundRepeat::Repeat => (true, true),
+        BackgroundRepeat::RepeatX => (true, false),
+        BackgroundRepeat::RepeatY => (false, true),
+        BackgroundRepeat::NoRepeat => (false, false),
+    };
+    let xs = if repeat_x {
+        repeat_tiles_tiled(origin_x, box_rect.x, box_rect.right(), tile_w)
+    } else {
+        vec![origin_x]
+    };
+    let ys = if repeat_y {
+        repeat_tiles_tiled(origin_y, box_rect.y, box_rect.bottom(), tile_h)
+    } else {
+        vec![origin_y]
+    };
+    let max_tiles = 64usize;
+    let mut total = 0usize;
+    commands.push(DrawCommand::PushClip { rect: box_rect });
+    for y in &ys {
+        for x in &xs {
+            if total >= max_tiles {
+                break;
+            }
+            let dest = Rect::new(*x, *y, tile_w, tile_h);
+            if dest.right() <= box_rect.x
+                || dest.x >= box_rect.right()
+                || dest.bottom() <= box_rect.y
+                || dest.y >= box_rect.bottom()
+            {
+                continue;
+            }
+            commands.push(DrawCommand::Gradient {
+                rect: dest,
+                kind,
+                stops: stops.clone(),
             });
             total += 1;
         }

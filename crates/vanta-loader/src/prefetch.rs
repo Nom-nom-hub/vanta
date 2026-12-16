@@ -12,7 +12,10 @@ use vanta_security::{
     CorsCredentials, CorsMode, CspPolicyList, CspResource, MixedContentKind, check_cors_response,
     check_mixed_content, parse_csp_header, secure_context,
 };
-use vanta_style::{LonghandProperty, Origin, SpecifiedValue, parse_inline_style, parse_stylesheet};
+use vanta_style::{
+    LonghandProperty, Origin, SpecifiedBackgroundImage, SpecifiedValue, parse_inline_style,
+    parse_stylesheet,
+};
 
 use crate::{
     LoadedPage, LoadedScript, LoadedStylesheet, PageError, PageLoadOptions, WebStorageSetup,
@@ -497,13 +500,18 @@ fn collect_images(document: &Document, errors: &mut Vec<PageError>) -> Vec<Image
             let parsed = parse_inline_style(&style);
             for declaration in parsed.declarations {
                 if declaration.property == LonghandProperty::BackgroundImage
-                    && let SpecifiedValue::BackgroundImage(Some(url)) = declaration.value
-                    && !url.trim().is_empty()
+                    && let SpecifiedValue::BackgroundImage(images) = declaration.value
                 {
-                    refs.push(ImageRef {
-                        src: url.trim().to_string(),
-                        crossorigin: None,
-                    });
+                    for image in images {
+                        if let SpecifiedBackgroundImage::Url(url) = image
+                            && !url.trim().is_empty()
+                        {
+                            refs.push(ImageRef {
+                                src: url.trim().to_string(),
+                                crossorigin: None,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -598,10 +606,15 @@ fn collect_css_background_urls(stylesheet: &vanta_style::Stylesheet) -> Vec<Stri
     for rule in &stylesheet.rules {
         for declaration in &rule.declarations {
             if declaration.property == LonghandProperty::BackgroundImage
-                && let SpecifiedValue::BackgroundImage(Some(url)) = &declaration.value
-                && !url.trim().is_empty()
+                && let SpecifiedValue::BackgroundImage(images) = &declaration.value
             {
-                urls.push(url.trim().to_string());
+                for image in images {
+                    if let SpecifiedBackgroundImage::Url(url) = image
+                        && !url.trim().is_empty()
+                    {
+                        urls.push(url.trim().to_string());
+                    }
+                }
             }
         }
     }

@@ -195,6 +195,11 @@ impl Runtime {
         let event_proto = Rc::new(RefCell::new(Object::new(Some(object_proto.clone()))));
         let node_proto = Rc::new(RefCell::new(Object::new(Some(object_proto.clone()))));
         let document_proto = Rc::new(RefCell::new(Object::new(Some(object_proto.clone()))));
+        let regexp_proto = Rc::new(RefCell::new({
+            let mut obj = Object::new(Some(object_proto.clone()));
+            obj.class = "RegExp".to_string();
+            obj
+        }));
         let global = Rc::new(RefCell::new({
             let mut obj = Object::new(Some(object_proto.clone()));
             obj.class = "Window".to_string();
@@ -218,6 +223,7 @@ impl Runtime {
             event_proto,
             node_proto,
             document_proto,
+            regexp_proto,
         };
         let global_env = Env::global(global.clone());
         let mut runtime = Self {
@@ -668,6 +674,20 @@ impl Runtime {
 
     pub(crate) fn new_object_with_proto(&self, proto: Option<ObjRef>) -> ObjRef {
         Rc::new(RefCell::new(Object::new(proto)))
+    }
+
+    pub(crate) fn new_regexp_object(&self, source: &str, flags: &str) -> ObjRef {
+        let mut object = Object::new(Some(self.intrinsics.regexp_proto.clone()));
+        object.class = "RegExp".to_string();
+        object.set_data("source", Value::string(source));
+        object.set_data("flags", Value::string(flags));
+        object.set_data("global", Value::Bool(flags.contains('g')));
+        object.set_data("ignoreCase", Value::Bool(flags.contains('i')));
+        object.set_data("multiline", Value::Bool(flags.contains('m')));
+        object.set_data("dotAll", Value::Bool(flags.contains('s')));
+        object.set_data("sticky", Value::Bool(flags.contains('y')));
+        object.set_data("lastIndex", Value::Number(0.0));
+        Rc::new(RefCell::new(object))
     }
 
     pub(crate) fn new_array(&self, items: Vec<Value>) -> ObjRef {

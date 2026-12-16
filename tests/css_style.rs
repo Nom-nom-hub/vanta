@@ -1041,8 +1041,17 @@ fn should_parse_image_and_object_fit_properties() {
     assert_eq!(initial.background_repeat, BackgroundRepeat::Repeat);
     assert_eq!(initial.object_fit, ObjectFit::Fill);
 
+    let explicit = styled(&document, "#bg { background-size: 10px 20px; }", "bg");
+    assert_eq!(
+        explicit.background_size,
+        BackgroundSize::Explicit {
+            width: Some(ComputedLengthPercentage::Px(10.0)),
+            height: Some(ComputedLengthPercentage::Px(20.0)),
+        }
+    );
+
     let invalid = parse_stylesheet(
-        "#bg { background-image: url(); object-fit: stretch; background-size: 10px; }",
+        "#bg { background-image: url(); object-fit: stretch; }",
         Origin::Author,
     );
     assert_eq!(
@@ -1051,6 +1060,6 @@ fn should_parse_image_and_object_fit_properties() {
             .iter()
             .filter(|diagnostic| diagnostic.kind == CssErrorKind::InvalidValue)
             .count(),
-        3
+        2
     );
 }

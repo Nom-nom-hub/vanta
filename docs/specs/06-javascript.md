@@ -26,7 +26,8 @@ The browser shell is not wired to it in Phase 6; callers invoke
 | File | Responsibility |
 | --- | --- |
 | `src/source.rs` | `SourceFile`, byte spans, line/column lookup, `ParseError` (`Syntax` vs `Early`). |
-| `src/token.rs` | Hand-written tokenizer. |
+| `src/token.rs` | Hand-written tokenizer, including `/` division vs regex-literal disambiguation. |
+| `src/regex.rs` | First-party regex parser and matcher for regex literals and `RegExp`. |
 | `src/ast.rs` | AST node and operator definitions with spans. |
 | `src/parser.rs` | Recursive-descent parser, ASI, strict directive, early errors, depth limit. |
 | `src/value.rs` | `Value`, `Object`, property descriptors, function/promise/host kinds, number formatting. |
@@ -65,8 +66,15 @@ Design decisions are recorded in
   (`== != === !== < <= > >=`), logical (`&& || ??`), bitwise (`& | ^ ~ << >> >>>`),
   unary/postfix `++ --`, `**`, `=>`, `.`, `?.` rejected explicitly, comma,
   `? :`, `() [] {} ;`, `...` rejected explicitly.
-- **Not lexed / parsed:** template literals, regular-expression literals,
-  BigInt literals, private names, decorators, shebang.
+- **Regular-expression literals:** `/pattern/flags` is lexed and parsed with
+  `/` division disambiguation (including control-condition parentheses).
+  Flags `g i m s u y` are supported. Patterns support literals, `.`, anchors
+  (`^ $`), `\d \w \s` and negated forms, character classes/ranges, capturing
+  and non-capturing groups, alternation, and greedy/lazy quantifiers.
+  Lookaround, named groups, backreferences, and invalid ranges are rejected
+  with `SyntaxError`.
+- **Not lexed / parsed:** template literals, BigInt literals, private names,
+  decorators, shebang.
 
 ### 3.2 Statements and declarations
 
@@ -180,8 +188,9 @@ non-loop label; invalid assignment/update targets; `delete` of an identifier
 in strict mode; duplicate `default` clause in `switch`; assignment/binding to
 `eval`/`arguments` where forbidden in strict mode; duplicate labels;
 `with`, classes, generators, async/await, destructuring, spread, rest,
-optional chaining, `for...in`, template and regex literals and imports/exports
-are rejected with explicit messages.
+optional chaining, `for...in`, template literals and imports/exports
+are rejected with explicit messages. Invalid regex patterns and unsupported
+regex features are rejected with `SyntaxError`.
 
 Limits: parser nesting depth defaults to **64** (`ParserOptions::max_depth`;
 guards assignment/unary/grouping/statement/function nesting); call depth cap
@@ -208,11 +217,17 @@ walk guard is 10,000 links.
   `valueOf`, `charAt`, `charCodeAt`, `codePointAt`, `at`, `indexOf`,
   `lastIndexOf`, `includes`, `startsWith`, `endsWith`, `slice`, `substring`,
   `toUpperCase`, `toLowerCase`, `trim`, `trimStart`, `trimEnd`, `concat`,
-  `repeat`, `split`, `replace`, `replaceAll`, `padStart`, `padEnd`.
-  `replace`/`replaceAll` accept a string pattern (not a regex) and a string or
-  function replacement (`$$`, `$&` supported). `split` accepts a string or
-  `undefined` separator. No `match`, `search`, `localeCompare`, `normalize`,
-  `substr`, or UTF-16 methods; string iterator protocol is not implemented.
+  `repeat`, `split`, `replace`, `replaceAll`, `padStart`, `padEnd`, `match`.
+  `match` accepts a regex or string pattern and returns a match array (with
+  `index`/`input`) or `null`. `replace`/`replaceAll` accept a string pattern
+  (not a regex) and a string or function replacement (`$$`, `$&` supported).
+  `split` accepts a string or `undefined` separator. No `search`,
+  `localeCompare`, `normalize`, `substr`, or UTF-16 methods; string iterator
+  protocol is not implemented.
+- **`RegExp`**: constructor (`new RegExp(pattern, flags)`), prototype `test`,
+  `exec`, `toString`; regex literals evaluate to `RegExp` values. No
+  `lastIndex` mutation semantics, `replace`/`split`/`search` regex-aware
+  overloads, or `Symbol.match`/`Symbol.replace`.
 - **`Number`**: constructor, constants (`MAX_VALUE`, `MIN_VALUE`, `NaN`,
   `POSITIVE_INFINITY`, `NEGATIVE_INFINITY`, `MAX_SAFE_INTEGER`,
   `MIN_SAFE_INTEGER`, `EPSILON`), statics `isNaN`, `isFinite`, `isInteger`,
@@ -245,7 +260,7 @@ walk guard is 10,000 links.
   `Infinity`, `undefined`, `window`, `self`, `globalThis`, `document`
   (lazy getter for the document passed to the runtime call), `Event`.
 - **Omitted built-ins:** `Map`, `Set`, `WeakMap`, `WeakSet`, `Symbol`, `Date`,
-  `RegExp`, `Function` constructor, `eval`, `Proxy`, `Reflect`, `Intl`,
+  `Function` constructor, `eval`, `Proxy`, `Reflect`, `Intl`,
   `Atomics`, `TypedArray`/`ArrayBuffer`/`DataView`, `BigInt`, `WeakRef`,
   `FinalizationRegistry`, `Iterator` helpers, `encodeURI`/`decodeURI`/
   `encodeURIComponent`/`decodeURIComponent`/`escape`/`unescape`, `setInterval`/
@@ -273,7 +288,8 @@ subsequent `compute_styles` and `layout_document` calls see the mutation.
   `lastChild`, `nextSibling`, `previousSibling`, `children`, `childNodes`,
   `style`, `classList`; methods `getAttribute`, `hasAttribute`,
   `setAttribute`, `removeAttribute`, `appendChild`, `removeChild`, `append`
-  (nodes or strings), `querySelector`, `querySelectorAll`, `addEventListener`,
+  (nodes or strings), `getElementsByClassName`, `getElementsByTagName`,
+  `querySelector`, `querySelectorAll`, `addEventListener`,
   `removeEventListener`, `dispatchEvent`. `querySelector`/`querySelectorAll`
   search descendants only (not the scope element itself) using the Phase 3
   CSS selector subset via `vanta_css::parse_selector_list` and
@@ -313,9 +329,12 @@ subsequent `compute_styles` and `layout_document` calls see the mutation.
   DOM retargeting, and `window` is not an event target.
 - Wrappers are not exposed as constructors except `Event`; `instanceof` checks
   against `Node`/`Element`/`Document` constructors do not exist. There is no
-  `innerHTML`, `outerHTML`, `style.cssText`, `dataset`, `children` live
-  collection, `getElementsByClassName`/`TagName`, `closest`, `matches`, or
-  `contains`.
+  `innerHTML`, `outerHTML`, `nextElementSibling`, `insertAdjacentHTML`,
+  `style.cssText`, `dataset`, live `children` collection, `closest`, `matches`,
+  or `contains`. There is no `fetch`, `XMLHttpRequest`, `URL`,
+  `URLSearchParams`, `location`, `encodeURIComponent`, or `scrollIntoView`.
+  `hn.js` top-level code runs, but its click handlers that use these APIs do
+  not work yet.
 
 ## 6. Event loop and scheduling
 

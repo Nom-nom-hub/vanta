@@ -27,7 +27,7 @@ pub mod window;
 pub use dirty::{DamageTracker, DirtyRegion};
 pub use display_list::{
     BorderColors, DisplayList, DisplayListDiagnostic, DisplayListDiagnosticKind, DrawCommand,
-    ImageId, ImageTable, build_display_list,
+    GradientKind, ImageId, ImageTable, build_display_list,
 };
 pub use font::{BuiltInFont, FontStore, GLYPH_HEIGHT, GLYPH_WIDTH};
 pub use gif::decode_gif;

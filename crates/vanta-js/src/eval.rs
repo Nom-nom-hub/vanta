@@ -689,6 +689,12 @@ impl Runtime {
         match &expr.kind {
             ExprKind::Number(value) => Ok(Value::Number(*value)),
             ExprKind::String(value) => Ok(Value::string(value.clone())),
+            ExprKind::RegExp { pattern, flags } => {
+                if let Err(error) = crate::regex::compile(pattern, flags) {
+                    return Err(self.syntax_error(error.message()));
+                }
+                Ok(Value::Object(self.new_regexp_object(pattern, flags)))
+            }
             ExprKind::Bool(value) => Ok(Value::Bool(*value)),
             ExprKind::Null => Ok(Value::Null),
             ExprKind::This => Ok(self.current_this()),

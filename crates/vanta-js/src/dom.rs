@@ -741,6 +741,53 @@ fn install_node_proto(rt: &mut Runtime) {
     define_method(
         rt,
         &proto,
+        "getElementsByClassName",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let wanted = text_from_value(rt, doc, &value)?;
+            let tokens: Vec<&str> = wanted.split_whitespace().collect();
+            let nodes: Vec<Value> = doc
+                .descendants(id)
+                .filter(|node| {
+                    doc.element_node(*node).is_some_and(|element| {
+                        let class = element.get_attribute("class").unwrap_or_default();
+                        !tokens.is_empty()
+                            && tokens
+                                .iter()
+                                .all(|token| class.split_whitespace().any(|name| name == *token))
+                    })
+                })
+                .map(|node| Value::Object(node_wrapper_rc(rt, node)))
+                .collect();
+            Ok(rt.new_array_value(nodes))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "getElementsByTagName",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let wanted = text_from_value(rt, doc, &value)?.to_ascii_lowercase();
+            let nodes: Vec<Value> = doc
+                .descendants(id)
+                .filter(|node| {
+                    doc.element_node(*node).is_some_and(|element| {
+                        wanted == "*" || element.local_name().eq_ignore_ascii_case(&wanted)
+                    })
+                })
+                .map(|node| Value::Object(node_wrapper_rc(rt, node)))
+                .collect();
+            Ok(rt.new_array_value(nodes))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
         "querySelector",
         1,
         Rc::new(|rt, doc, this, args| {
@@ -891,6 +938,53 @@ fn install_document_proto(rt: &mut Runtime) {
                 Some(node) => Ok(Value::Object(node_wrapper_rc(rt, node))),
                 None => Ok(Value::Null),
             }
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "getElementsByClassName",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            validate_document_receiver(rt, doc, &this)?;
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let wanted = text_from_value(rt, doc, &value)?;
+            let tokens: Vec<&str> = wanted.split_whitespace().collect();
+            let nodes: Vec<Value> = doc
+                .descendants(doc.root())
+                .filter(|node| {
+                    doc.element_node(*node).is_some_and(|element| {
+                        let class = element.get_attribute("class").unwrap_or_default();
+                        !tokens.is_empty()
+                            && tokens
+                                .iter()
+                                .all(|token| class.split_whitespace().any(|name| name == *token))
+                    })
+                })
+                .map(|node| Value::Object(node_wrapper_rc(rt, node)))
+                .collect();
+            Ok(rt.new_array_value(nodes))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "getElementsByTagName",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            validate_document_receiver(rt, doc, &this)?;
+            let value = args.first().cloned().unwrap_or(Value::Undefined);
+            let wanted = text_from_value(rt, doc, &value)?.to_ascii_lowercase();
+            let nodes: Vec<Value> = doc
+                .descendants(doc.root())
+                .filter(|node| {
+                    doc.element_node(*node).is_some_and(|element| {
+                        wanted == "*" || element.local_name().eq_ignore_ascii_case(&wanted)
+                    })
+                })
+                .map(|node| Value::Object(node_wrapper_rc(rt, node)))
+                .collect();
+            Ok(rt.new_array_value(nodes))
         }),
     );
     define_method(

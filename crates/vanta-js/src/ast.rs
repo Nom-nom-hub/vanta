@@ -214,6 +214,13 @@ pub enum ExprKind {
     Number(f64),
     /// String literal.
     String(String),
+    /// Regular-expression literal.
+    RegExp {
+        /// Pattern source.
+        pattern: String,
+        /// Flag letters.
+        flags: String,
+    },
     /// Boolean literal.
     Bool(bool),
     /// `null` literal.

@@ -1,4 +1,4 @@
-# Known Gaps — Phase 11 with Phases 1–10
+# Known Gaps — Phase 13 with Phases 1–12
 
 Status date: 2026-12-16. This file lists what the Phase 7–9 networking stack,
 loader, security layer, browser shell/storage, Phase 6 JavaScript engine, Phase
@@ -43,8 +43,8 @@ decisions are in ADR-0014 through ADR-0040.
 | Grid layout | `display: grid` is parsed/computed and builds a `GridFallback` box, but there are no grid tracks, placement, spanning, gaps, alignment, or track sizing. `UnsupportedDisplayGrid` is reported. | Grid containers are laid out as normal block containers; never claim grid layout. |
 | Sticky positioning | `position: sticky` is parsed/computed, but layout leaves the box in normal flow and reports `UnsupportedPositionSticky`. No inset/sticky constraints or scroll-edge behavior. | Sticky elements do not stick. |
 | Flexbox beyond supported properties | Flexbox implements all flex properties in `vanta-style`, but has no min/max sizes, `aspect-ratio`, `flex-basis: content`, percentage gaps, baseline alignment, `safe`/`unsafe` overflow alignment, or column wrapping when container height is auto. Shrink redistribution is an iterative clamp loop capped at 8 passes. | Core flexbox cases are tested; full CSS Flexbox conformance is not claimed. |
-| Inline formatting | No bidi, shaping, kerning, text-decoration, vertical-align/baseline alignment, break-word/hyphenation, floats, replaced elements/images, or full white-space segment rules. Greedy wrapping breaks only at collapsible spaces; preserved spaces in `pre`/`pre-wrap` are not break opportunities in the same way as browsers. Inline elements contribute horizontal margin/padding/border edges only; vertical inline edges are excluded from line height. `text-align: justify` falls back to start with `UnsupportedTextAlignJustify`. | Text geometry approximates simple Latin inline flow; complex scripts and inline vertical boxes are not accurate. |
-| Block formatting | No floats, clearance, `min-*`/`max-*` sizes (not in style set), or writing modes. Margin collapsing covers sibling, parent/first/last-child, and empty-block collapse-through cases; other CSS margin-collapse exception combinations are not exhaustively implemented. | Normal block pages work; floats and advanced sizing are unsupported. |
+| Inline formatting | No bidi, shaping, kerning, text-decoration, break-word/hyphenation, or full white-space segment rules. Greedy wrapping breaks only at collapsible spaces; preserved spaces in `pre`/`pre-wrap` are not break opportunities in the same way as browsers. Inline elements contribute horizontal margin/padding/border edges only; vertical inline edges are excluded from line height. `vertical-align` supports baseline/top/middle/bottom/text-top/text-bottom/sub/super and length/percentage shifts with approximate x-height and line-box centring. `text-align: justify` falls back to start with `UnsupportedTextAlignJustify`. | Text geometry approximates simple Latin inline flow; complex scripts and inline vertical boxes are not accurate. |
+| Block formatting | Floats (`left`/`right`) and `clear` (`left`/`right`/`both`) are implemented with simplified placement, per-BFC float tracking, line-box shortening, and float height contribution. No full CSS float avoidance/clearance edge cases, shape-outside, writing modes, or full CSS table layout (column spanning, `cellpadding`/`cellspacing`, complex row/column sizing). Margin collapsing covers sibling, parent/first/last-child, and empty-block collapse-through cases; other CSS margin-collapse exception combinations are not exhaustively implemented. | Normal block pages and common float layouts work; complex float/table interactions remain approximate. |
 | Positioning | Absolute/fixed auto margins are treated as zero (not distributed); static position for unusual inline out-of-flow cases is approximate; over-constrained insets use left/top precedence; percentage heights require a definite containing block; no transforms, `inset` logical writing modes, or `z-index` beyond basic stacking contexts. | Basic absolute/fixed/relative cases work; edge-case CSS positioning is approximate. |
 | Overflow and scrolling | Scrollable overflow is the union of boxes with fixed subtrees excluded; negative overflow is not scrollable, scrollbars do not consume layout space, `hidden`/`clip` boxes cannot be programmatically scrolled by offsets, and nested clip propagation is simplified. | Simple scroll extents/clipping work; full CSS Overflow is not implemented. |
 | Paint order | Basic stacking contexts from root, positioned/flex items with numeric `z-index`; no complete CSS stacking order for all in-flow/inline layers, opacity, transforms, or blend modes. | Only basic z-order tests are supported; Phase 5 must not treat this as full compositing order. |
@@ -130,15 +130,24 @@ decisions are in ADR-0014 through ADR-0040.
 - **Cascade layers and animations:** no cascade layers, transitions,
   animations, or animation origin. `@layer` is skipped. There is no custom
   property (`--*`) support or `var()`.
-- **Unsupported properties:** properties outside the documented 53 longhands
+- **Unsupported properties:** properties outside the documented 65 longhands
   and listed shorthands produce `UnsupportedProperty` diagnostics and are
   ignored. Phase 3 originally shipped 30 longhands; Phase 4 added layout-needed
   properties (`box-sizing`, `position`, `top`/`right`/`bottom`/`left`,
   `overflow-x`/`overflow-y`, `flex-*`, `justify-content`, `align-*`, `order`,
   `row-gap`/`column-gap`, `z-index`, `white-space`, `line-height`) and
-  shorthands `inset`, `overflow`, `flex`, `flex-flow`, `gap`. `display`
-  computes `none`/`inline`/`block`/`inline-block`/`flex`/`grid`; `grid` layout
-  is a known gap above, and only `display: none` marks `layout_excluded`.
+  shorthands `inset`, `overflow`, `flex`, `flex-flow`, `gap`. Phase 13 adds
+  `float`, `clear`, `vertical-align`, multi-layer background longhands,
+  `linear-gradient()`/`radial-gradient()`, explicit `background-size`
+  lengths, and `vh`/`vw` units. `display` computes
+  `none`/`inline`/`block`/`inline-block`/`flex`/`grid`; `grid` layout is a
+  known gap above, and only `display: none` marks `layout_excluded`.
+- **Background and legacy attributes:** background layers paint last-to-first;
+  gradients use CPU per-pixel interpolation (GPU uses an average colour). No
+  `background-clip`/`background-origin`/`background-attachment`, repeating
+  gradients, gradient colour interpolation spaces, or `vmin`/`vmax`. Legacy
+  `bgcolor` is mapped on `body`/`table`/`tr`/`td`/`th` only when CSS does not
+  set `background-color`; other legacy presentation attributes are not mapped.
 - **Initial values:** width/height are `auto`, margins/paddings are 0, borders
   initial to `medium none currentColor` which computes width 0 and black.
 - **Invalid declarations:** dropped with a span-level diagnostic; the rest of
@@ -368,14 +377,14 @@ Summary of what is not implemented or limited:
 
 | Area | Gap | Effect |
 | --- | --- | --- |
-| Unsupported syntax | No classes, `extends`/`super`, generators/`yield`, `async`/`await`, template literals, regular-expression literals, BigInt literals, destructuring (params/declarations/assignment), spread/rest, `for...in`, optional chaining (`?.`), object literal shorthand/computed keys/methods/getters/setters, `with`, `import`/`export`, HTML comments, line-continuation escapes, or `Function` constructor/`eval`. These are rejected with syntax errors (regex literal is rejected as an unexpected `/` token). | Scripts using these constructs fail to parse. |
-| Built-ins | Missing `Map`, `Set`, `WeakMap`, `WeakSet`, `Symbol`, `Date`, `RegExp`, `Proxy`, `Reflect`, `Intl`, typed arrays/`ArrayBuffer`, `BigInt`, URI encode/decode functions, `setInterval`/`clearInterval`, `encodeURI` family, `performance`, `location`, `navigator`, `history`, `localStorage`. Partial `Array` (no `splice`, `unshift`, `flat`, `flatMap`, `fill`, `findIndex`, `reduceRight`, iterators), partial `String` (string-pattern `replace` only; no `match`/`search`/`substr`), partial `Number`/`Math`, no primitive wrapper internal slots (`new String/Number/Boolean` objects fail prototype methods). | Many real pages and libraries will not run; see the spec for exact lists. |
+| Unsupported syntax | No classes, `extends`/`super`, generators/`yield`, `async`/`await`, template literals, BigInt literals, destructuring (params/declarations/assignment), spread/rest, `for...in`, optional chaining (`?.`), object literal shorthand/computed keys/methods/getters/setters, `with`, `import`/`export`, HTML comments, line-continuation escapes, or `Function` constructor/`eval`. Regular-expression literals are supported (flags `g i m s u y`, literals, anchors, classes, groups, alternation, greedy/lazy quantifiers); lookaround, named groups, backreferences, and invalid ranges are rejected with syntax errors. | Scripts using the remaining constructs fail to parse; `hn.js` now parses and runs top-level code. |
+| Built-ins | Missing `Map`, `Set`, `WeakMap`, `WeakSet`, `Symbol`, `Date`, `Proxy`, `Reflect`, `Intl`, typed arrays/`ArrayBuffer`, `BigInt`, URI encode/decode functions, `setInterval`/`clearInterval`, `encodeURI` family, `performance`, `location`, `navigator`, `history`, `localStorage`. Partial `Array` (no `splice`, `unshift`, `flat`, `flatMap`, `fill`, `findIndex`, `reduceRight`, iterators), partial `String` (`match` is regex-aware; `replace`/`replaceAll`/`split`/`search` still accept string patterns only; no `substr`), partial `Number`/`Math`, no primitive wrapper internal slots (`new String/Number/Boolean` objects fail prototype methods). `RegExp` constructor and prototype `test`/`exec`/`toString` exist. | Many real pages and libraries will not run; see the spec for exact lists. |
 | Semantics gaps | No `Symbol` keys/properties, no property descriptors invariants beyond basic flags, no `Object.freeze`/`seal`/`preventExtensions`, no getters/setters in object literals, no `Object.prototype.__proto__`, no `Proxy` traps, no proper `Array.prototype` hole handling in all helpers, no `class` fields, no lexical `super`. `Object.prototype.toString` and `console` formatting are approximate. | Some ES behavior differs from ECMAScript on edge cases. |
 | Strings | UTF-8 scalar-value length/indexing/slicing instead of UTF-16 code units; no surrogate values. | Results differ for astral-plane (non-BMP) characters and UTF-16 code-unit idioms. |
 | Memory model | `Rc`/`RefCell` reference counting with no GC; cyclic objects, closures, and prototype references leak until the whole `Runtime` is dropped. No heap quota, object count, or allocation accounting. `arguments`, wrapper caches, and timers can hold references alive. | Long-lived runtimes with cyclic object graphs grow without bound; no measured memory per object. |
 | Parser/interpreter limits | Parser nesting cap 64, call depth 256, JSON depth 256, prototype guard 10,000, array helper iteration cap 10,000,000, string repeat/pad cap 1,000,000; `run_event_loop` cap 10,000 timer tasks, microtask cap 10,000 per checkpoint. No bytecode/JIT; tree-walking with per-call AST cloning is slow. | Deeply nested legitimate scripts fail early; infinite timers/microtasks end with a recorded `RangeError`; performance is benchmark-baseline only. |
 | Promises/event loop | Promise constructor/`then`/`catch`/`finally` only; no thenable adoption (resolving with a promise stores it as a value), no `all`/`race`/`allSettled`/`any`, no async/await, no unhandled-rejection reporting. Virtual clock has no HTML timer nesting clamp, no real wall-clock scheduling, no intervals, no worker/network task sources, no rendering integration. | Promise interop differs from browsers; timers only advance when the host calls `advance_time` or `run_event_loop`; unhandled rejections are silent. |
-| DOM bindings | No `innerHTML`/`outerHTML`, `style.cssText`, `dataset`, `children` live collections, `getElementsByClassName`/`TagName`, `closest`, `matches`, `contains`, `insertBefore`/`replaceChild` (JS wrappers expose `appendChild`/`removeChild`/`append`), `remove()`, `cloneNode`, `DocumentFragment`, `Text`/`Comment` constructors, or `window` sizing/location APIs. `style` supports only 16 camelCase properties plus three methods; values are not CSS-validated. `querySelectorAll` returns a snapshot array. `classList` invalid-token errors are mapped to `TypeError` rather than `DOMException`. No `NodeList`/`HTMLCollection`/`DOMException` classes. | Scripts using broader DOM APIs fail with `TypeError`/`undefined`; CSS validity and style errors only surface at re-style time. |
+| DOM bindings | `getElementsByClassName`/`getElementsByTagName` exist on document/element wrappers. Still missing: `innerHTML`/`outerHTML`, `nextElementSibling`, `insertAdjacentHTML`, `style.cssText`, `dataset`, live `children` collections, `closest`, `matches`, `contains`, `insertBefore`/`replaceChild` (JS wrappers expose `appendChild`/`removeChild`/`append`), `remove()`, `cloneNode`, `DocumentFragment`, `Text`/`Comment` constructors, `fetch`, `XMLHttpRequest`, `URL`, `URLSearchParams`, `location`, `encodeURIComponent`, `scrollIntoView`, or `window` sizing/location APIs. `style` supports only 16 camelCase properties plus three methods; values are not CSS-validated. `querySelectorAll` returns a snapshot array. `classList` invalid-token errors are mapped to `TypeError` rather than `DOMException`. No `NodeList`/`HTMLCollection`/`DOMException` classes. | Scripts using broader DOM/network APIs fail with `TypeError`/`undefined`; `hn.js` top-level runs, but click handlers that call these APIs do not work. CSS validity and style errors only surface at re-style time. |
 | Events | Only `Event` (no `MouseEvent`, `KeyboardEvent`, `CustomEvent`, input events, `DOMContentLoaded`, `load`), no event classes hierarchy/`instanceof`, no inline `onclick` attributes, no default actions, no window event target, no shadow retargeting, no listener on non-Element/Document targets. JS listeners are separate from Phase 2 Rust listeners and host/preventDefault/passive details are minimal (no `inPassiveListener` beyond passive cancel block, no full signature/duplicate-callback edge cases with object listeners). `Event` created by host dispatch has no `isTrusted` distinction. | Real page interaction and Rust↔JS event interop are limited; tests dispatch synthetic events explicitly. |
 | Testing and integration | No test262 harness/score, no fuzzing/property suite, no real-page corpus, no `document.currentScript`, no ES modules, no source maps, no Node differential beyond one fixture (used only as test expectation, never a dependency), no browser/render loop integration. Phase 7 `PageLoader` adds page-load classic `<script>` execution after parsing, but not parser-integrated scheduling or module scripts. | No ECMAScript conformance percentage or real-website compatibility claim; The Phase 8 shell executes page-load scripts through `PageLoader` only and does not pump JS timers/microtasks on wall-clock schedules while idle; DOM/JS event classes and default actions remain a narrow subset. |
 
@@ -564,3 +573,31 @@ startup, memory-per-tab, or binary-size measurement was taken.
   with the embedded default. No pixel comparison with another browser exists.
 - **PNG size:** `vanta-headless` still writes uncompressed stored-DEFLATE PNGs
   (3,146,804 bytes per 1024×768 frame); no optimization was added in Phase 11.
+
+## Phase 13 visual-fidelity gaps (2026-12-16)
+
+- **Floats and clearing:** basic `float: left|right` and
+  `clear: left|right|both` work, including line-box shortening and float
+  height contribution. Full CSS float avoidance/clearance edge cases,
+  shape-outside, and complex interactions with tables/flex are approximate.
+- **Backgrounds and gradients:** multiple layers, linear/radial gradients,
+  and explicit `background-size` lengths are implemented. No
+  `background-clip`/`background-origin`/`background-attachment`, repeating
+  gradients, gradient colour interpolation spaces, or GPU per-pixel
+  gradients (the GPU path uses an average colour).
+- **Viewport units:** `vh` and `vw` resolve against the media viewport;
+  `vmin`/`vmax` and viewport units inside media queries are not supported.
+- **Legacy colour attributes:** `bgcolor` is mapped on `body`/`table`/`tr`/
+  `td`/`th` only when CSS does not set `background-color`; other legacy
+  presentation attributes (`width`, `height`, `align`, `valign`, `cellpadding`,
+  `cellspacing`) are not mapped.
+- **Table layout:** table-cell width distribution is a lightweight
+  approximation (single auto cell fills the row; multiple auto cells share
+  leftover width weighted toward the widest natural cell). No full CSS table
+  algorithm, column spanning, or `cellpadding`/`cellspacing`.
+- **JavaScript on Hacker News:** `hn.js` parses and runs its top-level code
+  with regex literal support. Click handlers still depend on unimplemented
+  DOM/network APIs (`innerHTML`/`outerHTML`, `nextElementSibling`,
+  `insertAdjacentHTML`, `fetch`, `XMLHttpRequest`, `URL`, `URLSearchParams`,
+  `location`, `encodeURIComponent`, `scrollIntoView`), and `replace`/`split`/
+  `search` are not regex-aware yet.

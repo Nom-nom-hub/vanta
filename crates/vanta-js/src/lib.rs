@@ -18,6 +18,8 @@ mod host_event;
 mod json;
 /// Recursive-descent parser.
 pub mod parser;
+/// First-party regular-expression parser and matcher.
+pub mod regex;
 mod runtime;
 /// Source positions and parse errors.
 pub mod source;

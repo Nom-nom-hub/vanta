@@ -238,6 +238,10 @@ pub enum LengthUnit {
     Mm,
     /// `q`.
     Q,
+    /// `vh` (viewport height).
+    Vh,
+    /// `vw` (viewport width).
+    Vw,
 }
 
 /// A specified length value before font-relative resolution.
@@ -257,8 +261,23 @@ impl Length {
     }
 
     /// Resolves to CSS pixels using the given font sizes.
+    ///
+    /// Viewport units resolve to zero here; callers that have a viewport
+    /// must use [`Self::resolve_px_with_viewport`].
     #[must_use]
     pub fn resolve_px(self, font_size: f32, root_font_size: f32) -> f32 {
+        self.resolve_px_with_viewport(font_size, root_font_size, 0.0, 0.0)
+    }
+
+    /// Resolves to CSS pixels using font sizes and viewport dimensions.
+    #[must_use]
+    pub fn resolve_px_with_viewport(
+        self,
+        font_size: f32,
+        root_font_size: f32,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> f32 {
         match self.unit {
             LengthUnit::Px => self.value,
             LengthUnit::Em => self.value * font_size,
@@ -269,6 +288,8 @@ impl Length {
             LengthUnit::Cm => self.value * 96.0 / 2.54,
             LengthUnit::Mm => self.value * 96.0 / 25.4,
             LengthUnit::Q => self.value * 96.0 / 101.6,
+            LengthUnit::Vh => self.value * viewport_height / 100.0,
+            LengthUnit::Vw => self.value * viewport_width / 100.0,
         }
     }
 }
@@ -477,8 +498,64 @@ pub enum ObjectFit {
     ScaleDown,
 }
 
-/// CSS `background-size` keyword values.
+/// CSS `float` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Float {
+    /// Not floated.
+    None,
+    /// Float to the left.
+    Left,
+    /// Float to the right.
+    Right,
+}
+
+/// CSS `clear` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Clear {
+    /// No clearance.
+    None,
+    /// Clear left floats.
+    Left,
+    /// Clear right floats.
+    Right,
+    /// Clear both sides.
+    Both,
+}
+
+/// Computed `vertical-align` value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VerticalAlign {
+    /// Align the baseline with the parent baseline.
+    Baseline,
+    /// Align the top with the line box top.
+    Top,
+    /// Align the middle with the parent baseline plus half x-height.
+    Middle,
+    /// Align the bottom with the line box bottom.
+    Bottom,
+    /// Align the top with the parent text top.
+    TextTop,
+    /// Align the bottom with the parent text bottom.
+    TextBottom,
+    /// Lower the baseline.
+    Sub,
+    /// Raise the baseline.
+    Super,
+    /// Shift by a length or percentage of line-height.
+    Length(ComputedLengthPercentage),
+}
+
+/// Specified `vertical-align` value before length resolution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpecifiedVerticalAlign {
+    /// Keyword value.
+    Keyword(VerticalAlign),
+    /// Length or percentage shift.
+    Length(SpecifiedLengthPercentage),
+}
+
+/// Computed CSS `background-size` value.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BackgroundSize {
     /// Draw at the image's intrinsic size.
     Auto,
@@ -486,6 +563,141 @@ pub enum BackgroundSize {
     Cover,
     /// Scale to fit inside the background positioning area.
     Contain,
+    /// Explicit width and/or height; `None` means `auto`.
+    Explicit {
+        /// Width component.
+        width: Option<ComputedLengthPercentage>,
+        /// Height component.
+        height: Option<ComputedLengthPercentage>,
+    },
+}
+
+/// Specified `background-size` value before length resolution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpecifiedBackgroundSize {
+    /// `auto`.
+    Auto,
+    /// `cover`.
+    Cover,
+    /// `contain`.
+    Contain,
+    /// Explicit width and/or height; `None` means `auto`.
+    Explicit {
+        /// Width component.
+        width: Option<SpecifiedLengthPercentage>,
+        /// Height component.
+        height: Option<SpecifiedLengthPercentage>,
+    },
+}
+
+/// One color stop in a specified gradient.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpecifiedGradientStop {
+    /// Stop color.
+    pub color: SpecifiedColor,
+    /// Optional stop position as a percentage in `0..=100`.
+    pub position: Option<f32>,
+}
+
+/// One color stop in a computed gradient.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradientStop {
+    /// Stop color.
+    pub color: Color,
+    /// Optional stop position as a percentage in `0..=100`.
+    pub position: Option<f32>,
+}
+
+/// Radial gradient shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RadialShape {
+    /// Circle.
+    Circle,
+    /// Ellipse.
+    Ellipse,
+}
+
+/// Specified linear gradient.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpecifiedLinearGradient {
+    /// CSS angle in degrees (0 = up, 90 = right, 180 = down).
+    pub angle_deg: f32,
+    /// Color stops.
+    pub stops: Vec<SpecifiedGradientStop>,
+}
+
+/// Computed linear gradient.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinearGradient {
+    /// CSS angle in degrees (0 = up, 90 = right, 180 = down).
+    pub angle_deg: f32,
+    /// Color stops.
+    pub stops: Vec<GradientStop>,
+}
+
+/// Specified radial gradient.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpecifiedRadialGradient {
+    /// Shape.
+    pub shape: RadialShape,
+    /// Center x percentage.
+    pub center_x: f32,
+    /// Center y percentage.
+    pub center_y: f32,
+    /// Color stops.
+    pub stops: Vec<SpecifiedGradientStop>,
+}
+
+/// Computed radial gradient.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RadialGradient {
+    /// Shape.
+    pub shape: RadialShape,
+    /// Center x percentage.
+    pub center_x: f32,
+    /// Center y percentage.
+    pub center_y: f32,
+    /// Color stops.
+    pub stops: Vec<GradientStop>,
+}
+
+/// One specified background image layer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpecifiedBackgroundImage {
+    /// No image.
+    None,
+    /// URL image.
+    Url(String),
+    /// Linear gradient.
+    LinearGradient(SpecifiedLinearGradient),
+    /// Radial gradient.
+    RadialGradient(SpecifiedRadialGradient),
+}
+
+/// One computed background image layer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ComputedBackgroundImage {
+    /// No image.
+    None,
+    /// URL image.
+    Url(String),
+    /// Linear gradient.
+    LinearGradient(LinearGradient),
+    /// Radial gradient.
+    RadialGradient(RadialGradient),
+}
+
+/// One computed background layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackgroundLayer {
+    /// Image or gradient.
+    pub image: ComputedBackgroundImage,
+    /// Size.
+    pub size: BackgroundSize,
+    /// Repeat mode.
+    pub repeat: BackgroundRepeat,
+    /// Position.
+    pub position: BackgroundPosition,
 }
 
 /// CSS `background-repeat` subset.
@@ -654,11 +866,28 @@ impl SpecifiedBorderWidth {
     /// Resolves keyword or length to CSS pixels.
     #[must_use]
     pub fn resolve_px(self, font_size: f32, root_font_size: f32) -> f32 {
+        self.resolve_px_with_viewport(font_size, root_font_size, 0.0, 0.0)
+    }
+
+    /// Resolves keyword or length to CSS pixels with viewport dimensions.
+    #[must_use]
+    pub fn resolve_px_with_viewport(
+        self,
+        font_size: f32,
+        root_font_size: f32,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> f32 {
         match self {
             Self::Thin => 1.0,
             Self::Medium => MEDIUM_BORDER_WIDTH,
             Self::Thick => 5.0,
-            Self::Length(length) => length.resolve_px(font_size, root_font_size),
+            Self::Length(length) => length.resolve_px_with_viewport(
+                font_size,
+                root_font_size,
+                viewport_width,
+                viewport_height,
+            ),
         }
     }
 }
@@ -790,11 +1019,17 @@ pub enum LonghandProperty {
     WhiteSpace,
     /// `line-height`.
     LineHeight,
+    /// `float`.
+    Float,
+    /// `clear`.
+    Clear,
+    /// `vertical-align`.
+    VerticalAlign,
 }
 
 impl LonghandProperty {
     /// All longhands in canonical declaration order.
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 65] = [
         Self::Color,
         Self::BackgroundColor,
         Self::BackgroundImage,
@@ -857,6 +1092,9 @@ impl LonghandProperty {
         Self::ZIndex,
         Self::WhiteSpace,
         Self::LineHeight,
+        Self::Float,
+        Self::Clear,
+        Self::VerticalAlign,
     ];
 
     /// Returns the CSS property name.
@@ -925,6 +1163,9 @@ impl LonghandProperty {
             Self::ZIndex => "z-index",
             Self::WhiteSpace => "white-space",
             Self::LineHeight => "line-height",
+            Self::Float => "float",
+            Self::Clear => "clear",
+            Self::VerticalAlign => "vertical-align",
         }
     }
 
@@ -969,14 +1210,14 @@ pub enum SpecifiedValue {
     Wide(CssWideKeyword),
     /// Color value for `color`, `background-color`, or border colors.
     Color(SpecifiedColor),
-    /// `background-image` URL, or `None` for `none`.
-    BackgroundImage(Option<String>),
-    /// `background-size`.
-    BackgroundSize(BackgroundSize),
-    /// `background-repeat`.
-    BackgroundRepeat(BackgroundRepeat),
-    /// `background-position`.
-    BackgroundPosition(SpecifiedBackgroundPosition),
+    /// `background-image` layers.
+    BackgroundImage(Vec<SpecifiedBackgroundImage>),
+    /// `background-size` layers.
+    BackgroundSize(Vec<SpecifiedBackgroundSize>),
+    /// `background-repeat` layers.
+    BackgroundRepeat(Vec<BackgroundRepeat>),
+    /// `background-position` layers.
+    BackgroundPosition(Vec<SpecifiedBackgroundPosition>),
     /// `object-fit`.
     ObjectFit(ObjectFit),
     /// Font family list.
@@ -1041,6 +1282,12 @@ pub enum SpecifiedValue {
     WhiteSpace(WhiteSpace),
     /// Line height.
     LineHeight(SpecifiedLineHeight),
+    /// Float side.
+    Float(Float),
+    /// Clear side.
+    Clear(Clear),
+    /// Vertical alignment.
+    VerticalAlign(SpecifiedVerticalAlign),
 }
 
 /// Property parse failure category.
@@ -1105,6 +1352,8 @@ pub(crate) fn parse_length_component(value: &ComponentValue) -> Option<Length> {
                 "cm" => LengthUnit::Cm,
                 "mm" => LengthUnit::Mm,
                 "q" => LengthUnit::Q,
+                "vh" => LengthUnit::Vh,
+                "vw" => LengthUnit::Vw,
                 _ => return None,
             };
             Some(Length::new(*value as f32, unit))
@@ -1124,7 +1373,7 @@ fn parse_length_percentage_component(value: &ComponentValue) -> Option<Specified
 
 pub(crate) fn parse_media_length(value: &ComponentValue) -> Option<f32> {
     let length = parse_length_component(value)?;
-    if length.value < 0.0 {
+    if length.value < 0.0 || matches!(length.unit, LengthUnit::Vh | LengthUnit::Vw) {
         return None;
     }
     Some(length.resolve_px(INITIAL_FONT_SIZE, INITIAL_FONT_SIZE))
@@ -1260,6 +1509,17 @@ fn named_color(name: &str) -> Option<Color> {
         _ => return None,
     };
     Some(Color::rgba(r, g, b, a))
+}
+
+pub(crate) fn parse_legacy_color(raw: &str) -> Option<Color> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        return parse_hex_color(hex);
+    }
+    named_color(&trimmed.to_ascii_lowercase())
 }
 
 fn parse_hex_color(raw: &str) -> Option<Color> {
@@ -1898,6 +2158,44 @@ fn parse_z_index(values: &[ComponentValue]) -> Option<Option<i32>> {
     parse_integer(values).map(Some)
 }
 
+fn parse_float(values: &[ComponentValue]) -> Option<Float> {
+    match single_ident(values)?.to_ascii_lowercase().as_str() {
+        "none" => Some(Float::None),
+        "left" => Some(Float::Left),
+        "right" => Some(Float::Right),
+        _ => None,
+    }
+}
+
+fn parse_clear(values: &[ComponentValue]) -> Option<Clear> {
+    match single_ident(values)?.to_ascii_lowercase().as_str() {
+        "none" => Some(Clear::None),
+        "left" => Some(Clear::Left),
+        "right" => Some(Clear::Right),
+        "both" => Some(Clear::Both),
+        _ => None,
+    }
+}
+
+fn parse_vertical_align(values: &[ComponentValue]) -> Option<SpecifiedVerticalAlign> {
+    let value = single_component(values)?;
+    if let ComponentValue::Token(TokenKind::Ident(name)) = value {
+        let keyword = match name.to_ascii_lowercase().as_str() {
+            "baseline" => VerticalAlign::Baseline,
+            "top" => VerticalAlign::Top,
+            "middle" => VerticalAlign::Middle,
+            "bottom" => VerticalAlign::Bottom,
+            "text-top" => VerticalAlign::TextTop,
+            "text-bottom" => VerticalAlign::TextBottom,
+            "sub" => VerticalAlign::Sub,
+            "super" => VerticalAlign::Super,
+            _ => return None,
+        };
+        return Some(SpecifiedVerticalAlign::Keyword(keyword));
+    }
+    parse_length_percentage_component(value).map(SpecifiedVerticalAlign::Length)
+}
+
 fn parse_line_height(values: &[ComponentValue]) -> Option<SpecifiedLineHeight> {
     let value = single_component(values)?;
     match value {
@@ -2174,17 +2472,225 @@ fn parse_url_component(component: &ComponentValue) -> Option<String> {
     }
 }
 
-fn parse_background_image(values: &[ComponentValue]) -> Option<Option<String>> {
-    let trimmed = trim_whitespace(values);
-    if let [ComponentValue::Token(TokenKind::Ident(name))] = trimmed
+fn split_top_level_commas(values: &[ComponentValue]) -> Vec<&[ComponentValue]> {
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    for (index, value) in values.iter().enumerate() {
+        if matches!(value, ComponentValue::Token(TokenKind::Comma)) {
+            segments.push(&values[start..index]);
+            start = index + 1;
+        }
+    }
+    segments.push(&values[start..]);
+    segments
+}
+
+fn parse_gradient_stop(segment: &[ComponentValue]) -> Option<SpecifiedGradientStop> {
+    let components = non_whitespace(trim_whitespace(segment));
+    if components.is_empty() || components.len() > 2 {
+        return None;
+    }
+    let mut color = None;
+    let mut position = None;
+    for component in components {
+        if let Some(parsed) = parse_color_component(component) {
+            if color.is_some() {
+                return None;
+            }
+            color = Some(parsed);
+        } else if let ComponentValue::Token(TokenKind::Percentage { value, .. }) = component {
+            if position.is_some() || !value.is_finite() {
+                return None;
+            }
+            position = Some((*value as f32).clamp(0.0, 100.0));
+        } else {
+            return None;
+        }
+    }
+    Some(SpecifiedGradientStop {
+        color: color?,
+        position,
+    })
+}
+
+fn parse_angle_degrees(component: &ComponentValue) -> Option<f32> {
+    match component {
+        ComponentValue::Token(TokenKind::Dimension { value, unit, .. }) if value.is_finite() => {
+            let factor = match unit.to_ascii_lowercase().as_str() {
+                "deg" => 1.0,
+                "grad" => 0.9,
+                "rad" => 180.0 / std::f32::consts::PI,
+                "turn" => 360.0,
+                _ => return None,
+            };
+            Some((*value as f32) * factor)
+        }
+        ComponentValue::Token(TokenKind::Number { value, .. }) if *value == 0.0 => Some(0.0),
+        _ => None,
+    }
+}
+
+fn parse_linear_gradient(values: &[ComponentValue]) -> Option<SpecifiedLinearGradient> {
+    let segments = split_top_level_commas(values);
+    if segments.len() < 2 {
+        return None;
+    }
+    let mut angle_deg = 180.0_f32;
+    let mut start = 0usize;
+    let first = non_whitespace(trim_whitespace(segments[0]));
+    if first.len() == 1 && let Some(angle) = parse_angle_degrees(first[0]) {
+        angle_deg = angle;
+        start = 1;
+    } else if first.first().is_some_and(|component| {
+        matches!(component, ComponentValue::Token(TokenKind::Ident(name)) if name.eq_ignore_ascii_case("to"))
+    }) {
+        let mut horizontal = None;
+        let mut vertical = None;
+        for component in first.iter().skip(1) {
+            let ComponentValue::Token(TokenKind::Ident(name)) = component else {
+                return None;
+            };
+            match name.to_ascii_lowercase().as_str() {
+                "left" if horizontal.is_none() => horizontal = Some(-1.0_f32),
+                "right" if horizontal.is_none() => horizontal = Some(1.0_f32),
+                "top" if vertical.is_none() => vertical = Some(-1.0_f32),
+                "bottom" if vertical.is_none() => vertical = Some(1.0_f32),
+                _ => return None,
+            }
+        }
+        angle_deg = match (horizontal, vertical) {
+            (Some(1.0), None) => 90.0,
+            (Some(-1.0), None) => 270.0,
+            (None, Some(-1.0)) => 0.0,
+            (None, Some(1.0)) => 180.0,
+            (Some(1.0), Some(1.0)) => 135.0,
+            (Some(-1.0), Some(1.0)) => 225.0,
+            (Some(-1.0), Some(-1.0)) => 315.0,
+            (Some(1.0), Some(-1.0)) => 45.0,
+            _ => return None,
+        };
+        start = 1;
+    }
+    let mut stops = Vec::new();
+    for segment in &segments[start..] {
+        stops.push(parse_gradient_stop(segment)?);
+    }
+    if stops.len() < 2 {
+        return None;
+    }
+    Some(SpecifiedLinearGradient { angle_deg, stops })
+}
+
+fn parse_radial_gradient(values: &[ComponentValue]) -> Option<SpecifiedRadialGradient> {
+    let segments = split_top_level_commas(values);
+    if segments.len() < 2 {
+        return None;
+    }
+    let mut shape = RadialShape::Ellipse;
+    let mut center_x = 50.0_f32;
+    let mut center_y = 50.0_f32;
+    let mut start = 0usize;
+    let first = non_whitespace(trim_whitespace(segments[0]));
+    let has_shape_or_position = first.iter().any(|component| match component {
+        ComponentValue::Token(TokenKind::Ident(name)) => matches!(
+            name.to_ascii_lowercase().as_str(),
+            "circle"
+                | "ellipse"
+                | "at"
+                | "closest-side"
+                | "farthest-side"
+                | "closest-corner"
+                | "farthest-corner"
+        ),
+        _ => false,
+    });
+    if has_shape_or_position {
+        start = 1;
+        let mut at = false;
+        let mut position_values: Vec<ComponentValue> = Vec::new();
+        for component in &first {
+            if let ComponentValue::Token(TokenKind::Ident(name)) = component {
+                match name.to_ascii_lowercase().as_str() {
+                    "circle" => shape = RadialShape::Circle,
+                    "ellipse" => shape = RadialShape::Ellipse,
+                    "at" => at = true,
+                    "closest-side" | "farthest-side" | "closest-corner" | "farthest-corner" => {}
+                    _ if at => position_values.push((*component).clone()),
+                    _ => return None,
+                }
+            } else if at {
+                position_values.push((*component).clone());
+            } else {
+                return None;
+            }
+        }
+        if !position_values.is_empty() {
+            let position = parse_background_position_values(&position_values)?;
+            center_x = match position.x {
+                SpecifiedLengthPercentage::Percent(value) => value,
+                SpecifiedLengthPercentage::Length(length) => length.resolve_px(16.0, 16.0),
+            };
+            center_y = match position.y {
+                SpecifiedLengthPercentage::Percent(value) => value,
+                SpecifiedLengthPercentage::Length(length) => length.resolve_px(16.0, 16.0),
+            };
+        }
+    }
+    let mut stops = Vec::new();
+    for segment in &segments[start..] {
+        stops.push(parse_gradient_stop(segment)?);
+    }
+    if stops.len() < 2 {
+        return None;
+    }
+    Some(SpecifiedRadialGradient {
+        shape,
+        center_x,
+        center_y,
+        stops,
+    })
+}
+
+fn parse_background_image_component(
+    component: &ComponentValue,
+) -> Option<SpecifiedBackgroundImage> {
+    if let ComponentValue::Token(TokenKind::Ident(name)) = component
         && name.eq_ignore_ascii_case("none")
     {
-        return Some(None);
+        return Some(SpecifiedBackgroundImage::None);
     }
-    if let [component] = trimmed {
-        return parse_url_component(component).map(Some);
+    if let Some(url) = parse_url_component(component) {
+        return Some(SpecifiedBackgroundImage::Url(url));
+    }
+    if let ComponentValue::Function { name, values } = component {
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "linear-gradient" | "-webkit-linear-gradient"
+        ) {
+            return parse_linear_gradient(values).map(SpecifiedBackgroundImage::LinearGradient);
+        }
+        if matches!(
+            lower.as_str(),
+            "radial-gradient" | "-webkit-radial-gradient"
+        ) {
+            return parse_radial_gradient(values).map(SpecifiedBackgroundImage::RadialGradient);
+        }
     }
     None
+}
+
+fn parse_background_image(values: &[ComponentValue]) -> Option<Vec<SpecifiedBackgroundImage>> {
+    let segments = split_top_level_commas(trim_whitespace(values));
+    let mut images = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let components = non_whitespace(trim_whitespace(segment));
+        if components.len() != 1 {
+            return None;
+        }
+        images.push(parse_background_image_component(components[0])?);
+    }
+    (!images.is_empty()).then_some(images)
 }
 
 fn parse_enum_object_fit(name: &str) -> Option<ObjectFit> {
@@ -2198,13 +2704,104 @@ fn parse_enum_object_fit(name: &str) -> Option<ObjectFit> {
     }
 }
 
-fn parse_enum_background_size(name: &str) -> Option<BackgroundSize> {
-    match name {
-        "auto" => Some(BackgroundSize::Auto),
-        "cover" => Some(BackgroundSize::Cover),
-        "contain" => Some(BackgroundSize::Contain),
+fn parse_background_size_segment(segment: &[ComponentValue]) -> Option<SpecifiedBackgroundSize> {
+    let components = non_whitespace(trim_whitespace(segment));
+    if components.is_empty() || components.len() > 2 {
+        return None;
+    }
+    if components.len() == 1 {
+        if let ComponentValue::Token(TokenKind::Ident(name)) = components[0] {
+            return match name.to_ascii_lowercase().as_str() {
+                "auto" => Some(SpecifiedBackgroundSize::Auto),
+                "cover" => Some(SpecifiedBackgroundSize::Cover),
+                "contain" => Some(SpecifiedBackgroundSize::Contain),
+                _ => None,
+            };
+        }
+        let width = parse_length_percentage_component(components[0])?;
+        if matches!(width, SpecifiedLengthPercentage::Length(length) if length.value < 0.0)
+            || matches!(width, SpecifiedLengthPercentage::Percent(percent) if percent < 0.0)
+        {
+            return None;
+        }
+        return Some(SpecifiedBackgroundSize::Explicit {
+            width: Some(width),
+            height: None,
+        });
+    }
+    let parse_component =
+        |component: &ComponentValue| -> Option<Option<SpecifiedLengthPercentage>> {
+            if let ComponentValue::Token(TokenKind::Ident(name)) = component
+                && name.eq_ignore_ascii_case("auto")
+            {
+                return Some(None);
+            }
+            let value = parse_length_percentage_component(component)?;
+            if matches!(value, SpecifiedLengthPercentage::Length(length) if length.value < 0.0)
+                || matches!(value, SpecifiedLengthPercentage::Percent(percent) if percent < 0.0)
+            {
+                return None;
+            }
+            Some(Some(value))
+        };
+    let width = parse_component(components[0])?;
+    let height = parse_component(components[1])?;
+    Some(SpecifiedBackgroundSize::Explicit { width, height })
+}
+
+fn parse_background_size(values: &[ComponentValue]) -> Option<Vec<SpecifiedBackgroundSize>> {
+    let segments = split_top_level_commas(trim_whitespace(values));
+    let mut sizes = Vec::with_capacity(segments.len());
+    for segment in segments {
+        sizes.push(parse_background_size_segment(segment)?);
+    }
+    (!sizes.is_empty()).then_some(sizes)
+}
+
+fn parse_background_repeat_segment(segment: &[ComponentValue]) -> Option<BackgroundRepeat> {
+    let components = non_whitespace(trim_whitespace(segment));
+    if components.is_empty() || components.len() > 2 {
+        return None;
+    }
+    let mut values = Vec::with_capacity(components.len());
+    for component in components {
+        let ComponentValue::Token(TokenKind::Ident(name)) = component else {
+            return None;
+        };
+        values.push(name.to_ascii_lowercase());
+    }
+    if values.len() == 1 {
+        return parse_enum_background_repeat(&values[0]);
+    }
+    let horizontal = values[0].as_str();
+    let vertical = values[1].as_str();
+    match (horizontal, vertical) {
+        ("repeat", "repeat") => Some(BackgroundRepeat::Repeat),
+        ("repeat", "no-repeat") => Some(BackgroundRepeat::RepeatX),
+        ("no-repeat", "repeat") => Some(BackgroundRepeat::RepeatY),
+        ("no-repeat", "no-repeat") => Some(BackgroundRepeat::NoRepeat),
         _ => None,
     }
+}
+
+fn parse_background_repeat(values: &[ComponentValue]) -> Option<Vec<BackgroundRepeat>> {
+    let segments = split_top_level_commas(trim_whitespace(values));
+    let mut repeats = Vec::with_capacity(segments.len());
+    for segment in segments {
+        repeats.push(parse_background_repeat_segment(segment)?);
+    }
+    (!repeats.is_empty()).then_some(repeats)
+}
+
+fn parse_background_position_list(
+    values: &[ComponentValue],
+) -> Option<Vec<SpecifiedBackgroundPosition>> {
+    let segments = split_top_level_commas(trim_whitespace(values));
+    let mut positions = Vec::with_capacity(segments.len());
+    for segment in segments {
+        positions.push(parse_background_position_values(segment)?);
+    }
+    (!positions.is_empty()).then_some(positions)
 }
 
 fn parse_enum_background_repeat(name: &str) -> Option<BackgroundRepeat> {
@@ -2298,61 +2895,88 @@ fn parse_size_limit_value(values: &[ComponentValue]) -> Option<Option<SpecifiedL
 fn parse_background_shorthand(
     values: &[ComponentValue],
 ) -> Option<Vec<(LonghandProperty, SpecifiedValue)>> {
-    let components = non_whitespace(trim_whitespace(values));
-    if components.is_empty() {
+    let segments = split_top_level_commas(trim_whitespace(values));
+    if segments.is_empty() {
         return None;
     }
     let mut color = None;
-    let mut image = None;
-    let mut repeat = None;
-    let mut size = None;
-    let mut position: Vec<ComponentValue> = Vec::new();
-    let mut after_slash = false;
-    for component in components {
-        if matches!(component, ComponentValue::Token(TokenKind::Delim('/'))) {
-            if after_slash {
-                return None;
-            }
-            after_slash = true;
-            continue;
-        }
-        if let Some(parsed) = parse_color_component(component) {
-            if color.is_some() {
-                return None;
-            }
-            color = Some(parsed);
-            continue;
-        }
-        if let Some(parsed) = parse_background_image(std::slice::from_ref(component)) {
-            if image.is_some() {
-                return None;
-            }
-            image = Some(parsed);
-            continue;
-        }
-        if let ComponentValue::Token(TokenKind::Ident(name)) = component {
-            let lower = name.to_ascii_lowercase();
-            if repeat.is_none()
-                && let Some(parsed) = parse_enum_background_repeat(&lower)
-            {
-                repeat = Some(parsed);
-                continue;
-            }
-            if after_slash
-                && size.is_none()
-                && let Some(parsed) = parse_enum_background_size(&lower)
-            {
-                size = Some(parsed);
-                continue;
-            }
-            if after_slash {
-                return None;
-            }
-        }
-        if after_slash {
+    let mut images = Vec::new();
+    let mut repeats = Vec::new();
+    let mut sizes = Vec::new();
+    let mut positions = Vec::new();
+    for segment in segments {
+        let components = non_whitespace(trim_whitespace(segment));
+        if components.is_empty() {
             return None;
         }
-        position.push(component.clone());
+        let mut image = None;
+        let mut repeat_components: Vec<ComponentValue> = Vec::new();
+        let mut size_components: Vec<ComponentValue> = Vec::new();
+        let mut position: Vec<ComponentValue> = Vec::new();
+        let mut after_slash = false;
+        for component in components {
+            if matches!(component, ComponentValue::Token(TokenKind::Delim('/'))) {
+                if after_slash {
+                    return None;
+                }
+                after_slash = true;
+                continue;
+            }
+            if after_slash {
+                size_components.push(component.clone());
+                continue;
+            }
+            if let Some(parsed) = parse_color_component(component) {
+                if color.is_some() {
+                    return None;
+                }
+                color = Some(parsed);
+                continue;
+            }
+            if let Some(parsed) = parse_background_image_component(component) {
+                if image.is_some() {
+                    return None;
+                }
+                image = Some(parsed);
+                continue;
+            }
+            if let ComponentValue::Token(TokenKind::Ident(name)) = component {
+                let lower = name.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "repeat" | "repeat-x" | "repeat-y" | "no-repeat"
+                ) {
+                    repeat_components.push(component.clone());
+                    continue;
+                }
+            }
+            position.push(component.clone());
+        }
+        let repeat = if repeat_components.is_empty() {
+            BackgroundRepeat::Repeat
+        } else {
+            parse_background_repeat_segment(&repeat_components)?
+        };
+        let size = if size_components.is_empty() {
+            if after_slash {
+                return None;
+            }
+            SpecifiedBackgroundSize::Auto
+        } else {
+            parse_background_size_segment(&size_components)?
+        };
+        let position = if position.is_empty() {
+            SpecifiedBackgroundPosition {
+                x: SpecifiedLengthPercentage::Percent(0.0),
+                y: SpecifiedLengthPercentage::Percent(0.0),
+            }
+        } else {
+            parse_background_position_values(&position)?
+        };
+        images.push(image.unwrap_or(SpecifiedBackgroundImage::None));
+        repeats.push(repeat);
+        sizes.push(size);
+        positions.push(position);
     }
     let mut out = Vec::new();
     if let Some(color) = color {
@@ -2361,32 +2985,23 @@ fn parse_background_shorthand(
             SpecifiedValue::Color(color),
         ));
     }
-    if let Some(image) = image {
-        out.push((
-            LonghandProperty::BackgroundImage,
-            SpecifiedValue::BackgroundImage(image),
-        ));
-    }
-    if let Some(repeat) = repeat {
-        out.push((
-            LonghandProperty::BackgroundRepeat,
-            SpecifiedValue::BackgroundRepeat(repeat),
-        ));
-    }
-    if let Some(size) = size {
-        out.push((
-            LonghandProperty::BackgroundSize,
-            SpecifiedValue::BackgroundSize(size),
-        ));
-    }
-    if !position.is_empty() {
-        let parsed = parse_background_position_values(&position)?;
-        out.push((
-            LonghandProperty::BackgroundPosition,
-            SpecifiedValue::BackgroundPosition(parsed),
-        ));
-    }
-    if out.is_empty() { None } else { Some(out) }
+    out.push((
+        LonghandProperty::BackgroundImage,
+        SpecifiedValue::BackgroundImage(images),
+    ));
+    out.push((
+        LonghandProperty::BackgroundRepeat,
+        SpecifiedValue::BackgroundRepeat(repeats),
+    ));
+    out.push((
+        LonghandProperty::BackgroundSize,
+        SpecifiedValue::BackgroundSize(sizes),
+    ));
+    out.push((
+        LonghandProperty::BackgroundPosition,
+        SpecifiedValue::BackgroundPosition(positions),
+    ));
+    Some(out)
 }
 
 /// Parses one declaration property name and value into one or more longhand
@@ -2438,16 +3053,15 @@ pub fn parse_property_value(
         ),
         "background-size" => single(
             LonghandProperty::BackgroundSize,
-            parse_ident_enum(value, parse_enum_background_size).map(SpecifiedValue::BackgroundSize),
+            parse_background_size(value).map(SpecifiedValue::BackgroundSize),
         ),
         "background-repeat" => single(
             LonghandProperty::BackgroundRepeat,
-            parse_ident_enum(value, parse_enum_background_repeat)
-                .map(SpecifiedValue::BackgroundRepeat),
+            parse_background_repeat(value).map(SpecifiedValue::BackgroundRepeat),
         ),
         "background-position" => single(
             LonghandProperty::BackgroundPosition,
-            parse_background_position_values(value).map(SpecifiedValue::BackgroundPosition),
+            parse_background_position_list(value).map(SpecifiedValue::BackgroundPosition),
         ),
         "object-fit" => single(
             LonghandProperty::ObjectFit,
@@ -2950,6 +3564,18 @@ pub fn parse_property_value(
         "line-height" => single(
             LonghandProperty::LineHeight,
             parse_line_height(value).map(SpecifiedValue::LineHeight),
+        ),
+        "float" => single(
+            LonghandProperty::Float,
+            parse_float(value).map(SpecifiedValue::Float),
+        ),
+        "clear" => single(
+            LonghandProperty::Clear,
+            parse_clear(value).map(SpecifiedValue::Clear),
+        ),
+        "vertical-align" => single(
+            LonghandProperty::VerticalAlign,
+            parse_vertical_align(value).map(SpecifiedValue::VerticalAlign),
         ),
         _ => Err(DeclarationParseError::UnsupportedProperty),
     }

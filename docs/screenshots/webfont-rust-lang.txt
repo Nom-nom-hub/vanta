@@ -2,25 +2,25 @@ vanta-headless summary
 requested_url: https://www.rust-lang.org/
 outcome: ok
 viewport: 1024x768 scale=1
-elapsed_ms: 1702.969
+elapsed_ms: 1987.058
 final_url: https://rust-lang.org/
 http_status: 200
 title: Rust Programming Language
 dom_node_count: 639
 dom_arena_slots: 639
 body_bytes: 18595
-timing_dns_ms: 17.202
-timing_connect_ms: 16.536
-timing_tls_ms: 13.448
-timing_write_ms: 0.013
-timing_read_ms: 8.308
-timing_request_total_ms: 44.840
+timing_dns_ms: 15.175
+timing_connect_ms: 15.202
+timing_tls_ms: 12.184
+timing_write_ms: 0.010
+timing_read_ms: 7.104
+timing_request_total_ms: 39.760
 author_stylesheets_fetched: 4
 page_stylesheets_total: 5 (user-agent + inline + fetched)
 images_loaded: 9
 fonts_loaded: 45
 embedded_default_fonts: ready
-css_diagnostics: 308
+css_diagnostics: 305
 layout_diagnostics: 0
 scripts_total: 4
 scripts_executed: 1
@@ -33,7 +33,7 @@ page_errors: 7
   page_error[1]: cannot resolve resource URL 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAMklEQVR4AWOgCLz/b0epAa6UGuBOqQHOQHLUgFEDnAbcBZ4UGwDOkiCnkIhdgNgNxAYAiYlD+8sEuo8AAAAASUVORK5CYII=': unsupported URL scheme 'data'
   page_error[2]: cannot resolve resource URL 'data:image/gif;base64,R0lGODdhCAAIAPEAAADw/wDx/////wAAACwAAAAACAAIAAACDZQvgaeb/lxbAIKA8y0AOw==': unsupported URL scheme 'data'
   page_error[3]: cannot resolve resource URL 'data:image/gif;base64,R0lGODdhEAAQAPEAAADw/wDx/xXy/////ywAAAAAEAAQAAACIZyPKckYDQFsb6ZqD85jZ2+BkwiRFKehhqQCQgDHcgwEBQA7': unsupported URL scheme 'data'
-  page_error[4]: script at https://rust-lang.org/static/scripts/highlight.pack.js: SyntaxError: unexpected character '#' (https://rust-lang.org/static/scripts/highlight.pack.js:6:555)
+  page_error[4]: script at https://rust-lang.org/static/scripts/highlight.pack.js: SyntaxError: template literals are not supported in the Phase 6 subset (https://rust-lang.org/static/scripts/highlight.pack.js:6:1959)
   page_error[5]: script at https://rust-lang.org/static/scripts/init.js: ReferenceError: hljs is not defined
     at https://rust-lang.org/static/scripts/init.js:2:1
   page_error[6]: script at https://rust-lang.org/static/scripts/languages.js: SyntaxError: template literals are not supported in the Phase 6 subset (https://rust-lang.org/static/scripts/languages.js:13:16)
@@ -41,7 +41,7 @@ html_errors: 0 (dropped=0)
 console_entries: 0
 uncaught_errors: 0
 render: painted=true full=true damage_rects=1 canvas=1024x768
-render_pixels_written: 3184198
+render_pixels_written: 3184278
 png_path: docs/screenshots/webfont-rust-lang.png
 png_dimensions: 1024x768
 png_bytes: 3146804

@@ -19,14 +19,18 @@ pub use stylesheet::{
     parse_stylesheet,
 };
 pub use values::{
-    AbsoluteFontSize, AlignContent, AlignItems, AlignSelf, BackgroundPosition, BackgroundRepeat,
-    BackgroundSize, BorderStyle, BoxSizing, Color, ComputedLengthPercentage,
-    ComputedLengthPercentageAuto, CssWideKeyword, DeclarationParseError, Display, FlexDirection,
-    FlexWrap, FontFamily, FontStyle, GenericFamily, INITIAL_FONT_SIZE, JustifyContent, Length,
-    LengthUnit, LineHeight, LonghandProperty, MEDIUM_BORDER_WIDTH, ObjectFit, Overflow, Position,
-    Sides, SpecifiedBackgroundPosition, SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize,
-    SpecifiedFontWeight, SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto,
-    SpecifiedLineHeight, SpecifiedValue, TextAlign, WhiteSpace, parse_property_value,
+    AbsoluteFontSize, AlignContent, AlignItems, AlignSelf, BackgroundLayer, BackgroundPosition,
+    BackgroundRepeat, BackgroundSize, BorderStyle, BoxSizing, Clear, Color,
+    ComputedBackgroundImage, ComputedLengthPercentage, ComputedLengthPercentageAuto,
+    CssWideKeyword, DeclarationParseError, Display, FlexDirection, FlexWrap, Float, FontFamily,
+    FontStyle, GenericFamily, GradientStop, INITIAL_FONT_SIZE, JustifyContent, Length, LengthUnit,
+    LineHeight, LinearGradient, LonghandProperty, MEDIUM_BORDER_WIDTH, ObjectFit, Overflow,
+    Position, RadialGradient, RadialShape, Sides, SpecifiedBackgroundImage,
+    SpecifiedBackgroundPosition, SpecifiedBackgroundSize, SpecifiedBorderWidth, SpecifiedColor,
+    SpecifiedFontSize, SpecifiedFontWeight, SpecifiedGradientStop, SpecifiedLengthPercentage,
+    SpecifiedLengthPercentageAuto, SpecifiedLineHeight, SpecifiedLinearGradient,
+    SpecifiedRadialGradient, SpecifiedValue, SpecifiedVerticalAlign, TextAlign, VerticalAlign,
+    WhiteSpace, parse_property_value,
 };
 
 // Re-export selector matching types needed by callers of the style engine.

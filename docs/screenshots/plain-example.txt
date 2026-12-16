@@ -2,19 +2,19 @@ vanta-headless summary
 requested_url: https://example.com/
 outcome: ok
 viewport: 1024x768 scale=1
-elapsed_ms: 84.615
+elapsed_ms: 76.100
 final_url: https://example.com/
 http_status: 200
 title: Example Domain
 dom_node_count: 16
 dom_arena_slots: 16
 body_bytes: 577
-timing_dns_ms: 5.380
-timing_connect_ms: 9.085
-timing_tls_ms: 7.189
-timing_write_ms: 0.013
-timing_read_ms: 8.943
-timing_request_total_ms: 27.750
+timing_dns_ms: 4.044
+timing_connect_ms: 8.921
+timing_tls_ms: 7.307
+timing_write_ms: 0.006
+timing_read_ms: 13.815
+timing_request_total_ms: 28.976
 author_stylesheets_fetched: 0
 page_stylesheets_total: 2 (user-agent + inline + fetched)
 images_loaded: 0

@@ -1586,6 +1586,13 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
+            TokenKind::RegExp { pattern, flags } => {
+                self.bump();
+                Ok(Expr {
+                    kind: ExprKind::RegExp { pattern, flags },
+                    span,
+                })
+            }
             TokenKind::Keyword(Keyword::True) => {
                 self.bump();
                 Ok(Expr {
@@ -1886,6 +1893,7 @@ fn describe_kind(kind: &TokenKind) -> String {
         TokenKind::Ident(name) => format!("identifier '{name}'"),
         TokenKind::Number(_) => "number".to_string(),
         TokenKind::String(_) => "string".to_string(),
+        TokenKind::RegExp { .. } => "regular expression".to_string(),
         TokenKind::Keyword(keyword) => format!("keyword '{}'", keyword_text(*keyword)),
         TokenKind::Punct(punct) => format!("'{}'", punct_text(*punct)),
     }

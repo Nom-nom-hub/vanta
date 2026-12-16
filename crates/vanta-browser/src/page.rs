@@ -216,12 +216,22 @@ impl PageView {
                     image_table.insert_sized(node, id, width, height);
                     image_sizes.insert(node, Size::new(width as f32, height as f32));
                 }
-                if let Some(style) = styles.get(node)
-                    && let Some(background) = &style.background_image
-                    && let Ok(url) = self.loaded.final_url.join(background.trim())
-                    && let Some(&(id, width, height)) = self.decoded_images.get(&url.as_string())
-                {
-                    image_table.insert_background(node, id, width, height);
+                if let Some(style) = styles.get(node) {
+                    for (layer_index, layer) in style.background_layers.iter().enumerate() {
+                        if let vanta_style::ComputedBackgroundImage::Url(background) = &layer.image
+                            && let Ok(url) = self.loaded.final_url.join(background.trim())
+                            && let Some(&(id, width, height)) =
+                                self.decoded_images.get(&url.as_string())
+                        {
+                            image_table.insert_background_layer(
+                                node,
+                                layer_index,
+                                id,
+                                width,
+                                height,
+                            );
+                        }
+                    }
                 }
             }
         }

@@ -506,6 +506,8 @@ pub struct Intrinsics {
     pub node_proto: ObjRef,
     /// Shared prototype for the Document wrapper.
     pub document_proto: ObjRef,
+    /// `RegExp.prototype`
+    pub regexp_proto: ObjRef,
 }
 
 /// Helper to create a plain native function object with a prototype.

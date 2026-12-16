@@ -34,15 +34,24 @@ through their public APIs and is `#![forbid(unsafe_code)]`.
   it, empty block collapse-through, and block formatting context boundaries
   from root, inline-block, flex containers, grid fallback containers,
   non-visible overflow, and positioned boxes. Negative margins use the CSS
-  positive/negative collapse combination rule.
+  positive/negative collapse combination rule. Floated boxes (`float:
+  left|right`) are blockified, placed out of normal flow, tracked per block
+  formatting context, contribute to container height, and support `clear:
+  left|right|both`. Table rows distribute leftover width to auto-width
+  `td`/`th` cells (single auto cell fills the row).
 - **Inline formatting:** line boxes for block containers with inline
   content; text nodes; inline elements with horizontal margin/padding/border
   edges; atomic `inline-block` boxes; greedy line breaking at whitespace;
   `white-space: normal | nowrap | pre | pre-wrap | pre-line`; leading and
   trailing collapsible space trimming; `text-align` start/left/end/right/
   center; `text-align: justify` falls back to start with a diagnostic.
-  Text advance widths and line heights come from the injected `FontMetrics`
-  trait. `SimpleFontMetrics` is a deterministic built-in table for tests.
+  Line boxes shorten and wrap beside active floats. `vertical-align`
+  supports baseline/top/middle/bottom/text-top/text-bottom/sub/super and
+  length/percentage shifts for inline text and atomic boxes. Simple block
+  children inside an inline element convert to inline-block without a
+  diagnostic. Text advance widths and line heights come from the injected
+  `FontMetrics` trait. `SimpleFontMetrics` is a deterministic built-in table
+  for tests.
 - **Positioning:** `static` and `relative` (visual offset with normal-flow
   space preserved), `absolute` and `fixed` out-of-flow layout against the
   nearest positioned ancestor's padding box or the viewport, inset
@@ -78,9 +87,10 @@ through their public APIs and is `#![forbid(unsafe_code)]`.
   contexts, then normal boxes in tree order, then non-negative z-index
   contexts sorted by z-index and tree order.
 - **Diagnostics:** typed `LayoutDiagnosticKind` codes for unsupported grid,
-  unsupported sticky, `text-align: justify` fallback, and block-inside-inline
-  conversion (`UnsupportedBlockInsideInline`). Layout failures return
-  `LayoutError` (`MissingStyle`, `MissingBox`).
+  unsupported sticky, `text-align: justify` fallback, and complex
+  block-inside-inline conversion (`UnsupportedBlockInsideInline`; simple
+  block children convert to inline-block without a diagnostic). Layout
+  failures return `LayoutError` (`MissingStyle`, `MissingBox`).
 - **Snapshot:** `LayoutTree::snapshot()` prints viewport size, every box with
   kind, tag/text, border/content rectangles, margins, clip/scroll data when
   applicable, line boxes, diagnostics, and paint order.

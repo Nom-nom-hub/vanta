@@ -10,13 +10,15 @@ use vanta_dom::{Document, NodeId};
 use crate::media::MediaContext;
 use crate::stylesheet::{Origin, StyleDeclaration, Stylesheet, parse_inline_style};
 use crate::values::{
-    AlignContent, AlignItems, AlignSelf, BackgroundPosition, BackgroundRepeat, BackgroundSize,
-    BorderStyle, BoxSizing, Color, ComputedLengthPercentage, ComputedLengthPercentageAuto,
-    CssWideKeyword, Display, FlexDirection, FlexWrap, FontFamily, FontStyle, GenericFamily,
-    INITIAL_FONT_SIZE, JustifyContent, LineHeight, LonghandProperty, ObjectFit, Overflow, Position,
-    Sides, SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize, SpecifiedFontWeight,
-    SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto, SpecifiedValue, TextAlign,
-    WhiteSpace,
+    AlignContent, AlignItems, AlignSelf, BackgroundLayer, BackgroundPosition, BackgroundRepeat,
+    BackgroundSize, BorderStyle, BoxSizing, Clear, Color, ComputedBackgroundImage,
+    ComputedLengthPercentage, ComputedLengthPercentageAuto, CssWideKeyword, Display, FlexDirection,
+    FlexWrap, Float, FontFamily, FontStyle, GenericFamily, GradientStop, INITIAL_FONT_SIZE,
+    JustifyContent, LineHeight, LinearGradient, LonghandProperty, ObjectFit, Overflow, Position,
+    RadialGradient, Sides, SpecifiedBackgroundImage, SpecifiedBackgroundSize, SpecifiedBorderWidth,
+    SpecifiedColor, SpecifiedFontSize, SpecifiedFontWeight, SpecifiedLengthPercentage,
+    SpecifiedLengthPercentageAuto, SpecifiedValue, SpecifiedVerticalAlign, TextAlign,
+    VerticalAlign, WhiteSpace, parse_legacy_color,
 };
 
 /// Computed border side.
@@ -45,6 +47,14 @@ pub struct ComputedStyle {
     pub background_repeat: BackgroundRepeat,
     /// Computed `background-position`.
     pub background_position: BackgroundPosition,
+    /// All computed background layers in CSS order (first is topmost).
+    pub background_layers: Vec<BackgroundLayer>,
+    /// Computed `float`.
+    pub float: Float,
+    /// Computed `clear`.
+    pub clear: Clear,
+    /// Computed `vertical-align`.
+    pub vertical_align: VerticalAlign,
     /// Computed `object-fit` for replaced elements.
     pub object_fit: ObjectFit,
     /// Computed `font-family`.
@@ -133,6 +143,10 @@ impl ComputedStyle {
             background_size: BackgroundSize::Auto,
             background_repeat: BackgroundRepeat::Repeat,
             background_position: BackgroundPosition::initial(),
+            background_layers: Vec::new(),
+            float: Float::None,
+            clear: Clear::None,
+            vertical_align: VerticalAlign::Baseline,
             object_fit: ObjectFit::Fill,
             font_family: vec![FontFamily::Generic(GenericFamily::Serif)],
             font_size: INITIAL_FONT_SIZE,
@@ -415,7 +429,7 @@ pub fn compute_styles(
 }
 
 fn consider(
-    winners: &mut [Option<CascadeWinner>; 62],
+    winners: &mut [Option<CascadeWinner>; 65],
     property: LonghandProperty,
     value: &SpecifiedValue,
     key: CascadeKey,
@@ -430,7 +444,7 @@ fn consider(
 }
 
 fn win(
-    winners: &[Option<CascadeWinner>; 62],
+    winners: &[Option<CascadeWinner>; 65],
     property: LonghandProperty,
 ) -> Option<&SpecifiedValue> {
     winners[property.index()]
@@ -449,7 +463,7 @@ fn compute_element_style(
     context: &MatchContext,
     root_font_size: f32,
 ) -> Result<ComputedStyle, StyleError> {
-    let mut winners: [Option<CascadeWinner>; 62] = std::array::from_fn(|_| None);
+    let mut winners: [Option<CascadeWinner>; 65] = std::array::from_fn(|_| None);
     let mut order = 0u64;
     for stylesheet in stylesheets {
         for rule in &stylesheet.rules {
@@ -521,47 +535,45 @@ fn compute_element_style(
         parent,
         parent_font_size,
         root_font_size,
+        media,
     );
-    let background_color = resolve_color(
-        LonghandProperty::BackgroundColor,
-        win(&winners, LonghandProperty::BackgroundColor),
-        parent,
-        Color::rgba(0, 0, 0, 0.0),
+    let mut background_color = resolve_actual_color(
+        resolve_color(
+            LonghandProperty::BackgroundColor,
+            win(&winners, LonghandProperty::BackgroundColor),
+            parent,
+            Color::rgba(0, 0, 0, 0.0),
+        ),
+        color,
     );
-    let background_color = resolve_actual_color(background_color, color);
-    let background_image = resolve_background_image(
-        LonghandProperty::BackgroundImage,
-        win(&winners, LonghandProperty::BackgroundImage),
-        parent,
-    );
-    let background_size = resolve_discrete(
-        LonghandProperty::BackgroundSize,
-        win(&winners, LonghandProperty::BackgroundSize),
-        parent,
-        BackgroundSize::Auto,
-        |style| style.background_size,
-        |value| match value {
-            SpecifiedValue::BackgroundSize(parsed) => Some(*parsed),
-            _ => None,
-        },
-    );
-    let background_repeat = resolve_discrete(
-        LonghandProperty::BackgroundRepeat,
-        win(&winners, LonghandProperty::BackgroundRepeat),
-        parent,
-        BackgroundRepeat::Repeat,
-        |style| style.background_repeat,
-        |value| match value {
-            SpecifiedValue::BackgroundRepeat(parsed) => Some(*parsed),
-            _ => None,
-        },
-    );
-    let background_position = resolve_background_position(
-        win(&winners, LonghandProperty::BackgroundPosition),
+    if win(&winners, LonghandProperty::BackgroundColor).is_none()
+        && let Some(element_data) = document.element(element)
+        && matches!(
+            element_data.local_name().to_ascii_lowercase().as_str(),
+            "body" | "table" | "tr" | "td" | "th"
+        )
+        && let Some(raw) = element_data.attribute("bgcolor")
+        && let Some(legacy) = parse_legacy_color(raw)
+    {
+        background_color = legacy;
+    }
+    let background_layers = resolve_background_layers(
+        &winners,
         parent,
         own_font_size,
         root_font_size,
+        media,
+        color,
     );
+    let first_layer = background_layers.first();
+    let background_image = first_layer.and_then(|layer| match &layer.image {
+        ComputedBackgroundImage::Url(url) => Some(url.clone()),
+        _ => None,
+    });
+    let background_size = first_layer.map_or(BackgroundSize::Auto, |layer| layer.size);
+    let background_repeat = first_layer.map_or(BackgroundRepeat::Repeat, |layer| layer.repeat);
+    let background_position =
+        first_layer.map_or(BackgroundPosition::initial(), |layer| layer.position);
     let object_fit = resolve_discrete(
         LonghandProperty::ObjectFit,
         win(&winners, LonghandProperty::ObjectFit),
@@ -584,6 +596,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let height = resolve_width_height(
         LonghandProperty::Height,
@@ -591,6 +604,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let max_width = resolve_size_limit(
         LonghandProperty::MaxWidth,
@@ -598,6 +612,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let min_width = resolve_size_limit(
         LonghandProperty::MinWidth,
@@ -605,6 +620,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let max_height = resolve_size_limit(
         LonghandProperty::MaxHeight,
@@ -612,6 +628,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let min_height = resolve_size_limit(
         LonghandProperty::MinHeight,
@@ -619,6 +636,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let margin_top = resolve_margin_side(
         LonghandProperty::MarginTop,
@@ -626,6 +644,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let margin_right = resolve_margin_side(
         LonghandProperty::MarginRight,
@@ -633,6 +652,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let margin_bottom = resolve_margin_side(
         LonghandProperty::MarginBottom,
@@ -640,6 +660,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let margin_left = resolve_margin_side(
         LonghandProperty::MarginLeft,
@@ -647,6 +668,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let padding_top = resolve_padding_side(
         LonghandProperty::PaddingTop,
@@ -654,6 +676,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let padding_right = resolve_padding_side(
         LonghandProperty::PaddingRight,
@@ -661,6 +684,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let padding_bottom = resolve_padding_side(
         LonghandProperty::PaddingBottom,
@@ -668,6 +692,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let padding_left = resolve_padding_side(
         LonghandProperty::PaddingLeft,
@@ -675,6 +700,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
 
     let border_top_style = resolve_border_style(
@@ -737,6 +763,7 @@ fn compute_element_style(
             parent,
             own_font_size,
             root_font_size,
+            media,
         ),
         border_top_style,
         border_top_color,
@@ -748,6 +775,7 @@ fn compute_element_style(
             parent,
             own_font_size,
             root_font_size,
+            media,
         ),
         border_right_style,
         border_right_color,
@@ -759,6 +787,7 @@ fn compute_element_style(
             parent,
             own_font_size,
             root_font_size,
+            media,
         ),
         border_bottom_style,
         border_bottom_color,
@@ -770,6 +799,7 @@ fn compute_element_style(
             parent,
             own_font_size,
             root_font_size,
+            media,
         ),
         border_left_style,
         border_left_color,
@@ -803,6 +833,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let right = resolve_inset(
         LonghandProperty::Right,
@@ -810,6 +841,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let bottom = resolve_inset(
         LonghandProperty::Bottom,
@@ -817,6 +849,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let left = resolve_inset(
         LonghandProperty::Left,
@@ -824,6 +857,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let overflow_x = resolve_discrete(
         LonghandProperty::OverflowX,
@@ -940,6 +974,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let order = resolve_discrete(
         LonghandProperty::Order,
@@ -958,6 +993,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let column_gap = resolve_gap(
         LonghandProperty::ColumnGap,
@@ -965,6 +1001,7 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
     );
     let z_index = resolve_discrete(
         LonghandProperty::ZIndex,
@@ -993,6 +1030,36 @@ fn compute_element_style(
         parent,
         own_font_size,
         root_font_size,
+        media,
+    );
+    let float = resolve_discrete(
+        LonghandProperty::Float,
+        win(&winners, LonghandProperty::Float),
+        parent,
+        Float::None,
+        |style| style.float,
+        |value| match value {
+            SpecifiedValue::Float(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let clear = resolve_discrete(
+        LonghandProperty::Clear,
+        win(&winners, LonghandProperty::Clear),
+        parent,
+        Clear::None,
+        |style| style.clear,
+        |value| match value {
+            SpecifiedValue::Clear(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let vertical_align = resolve_vertical_align(
+        win(&winners, LonghandProperty::VerticalAlign),
+        parent,
+        own_font_size,
+        root_font_size,
+        media,
     );
 
     let layout_excluded =
@@ -1005,6 +1072,10 @@ fn compute_element_style(
         background_size,
         background_repeat,
         background_position,
+        background_layers,
+        float,
+        clear,
+        vertical_align,
         object_fit,
         font_family,
         font_size: own_font_size,
@@ -1125,6 +1196,7 @@ fn resolve_font_size(
     parent: Option<&ComputedStyle>,
     parent_font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> f32 {
     if let Some(resolution) = keyword_resolution(LonghandProperty::FontSize, specified, parent) {
         return match resolution {
@@ -1134,9 +1206,12 @@ fn resolve_font_size(
     }
     match specified {
         Some(SpecifiedValue::FontSize(size)) => match *size {
-            SpecifiedFontSize::Length(length) => {
-                length.resolve_px(parent_font_size, root_font_size)
-            }
+            SpecifiedFontSize::Length(length) => length.resolve_px_with_viewport(
+                parent_font_size,
+                root_font_size,
+                media.width,
+                media.height,
+            ),
             SpecifiedFontSize::Percent(percent) => parent_font_size * percent / 100.0,
             SpecifiedFontSize::Absolute(keyword) => keyword.px(),
             SpecifiedFontSize::Smaller => parent_font_size / 1.2,
@@ -1247,11 +1322,17 @@ fn resolve_length_percentage_auto(
     value: SpecifiedLengthPercentageAuto,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> ComputedLengthPercentageAuto {
     match value {
         SpecifiedLengthPercentageAuto::Auto => ComputedLengthPercentageAuto::Auto,
         SpecifiedLengthPercentageAuto::Length(length) => ComputedLengthPercentageAuto::Length(
-            ComputedLengthPercentage::Px(length.resolve_px(font_size, root_font_size)),
+            ComputedLengthPercentage::Px(length.resolve_px_with_viewport(
+                font_size,
+                root_font_size,
+                media.width,
+                media.height,
+            )),
         ),
         SpecifiedLengthPercentageAuto::Percent(percent) => {
             ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Percent(percent))
@@ -1263,11 +1344,12 @@ fn resolve_length_percentage(
     value: SpecifiedLengthPercentage,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> ComputedLengthPercentage {
     match value {
-        SpecifiedLengthPercentage::Length(length) => {
-            ComputedLengthPercentage::Px(length.resolve_px(font_size, root_font_size))
-        }
+        SpecifiedLengthPercentage::Length(length) => ComputedLengthPercentage::Px(
+            length.resolve_px_with_viewport(font_size, root_font_size, media.width, media.height),
+        ),
         SpecifiedLengthPercentage::Percent(percent) => ComputedLengthPercentage::Percent(percent),
     }
 }
@@ -1278,6 +1360,7 @@ fn resolve_width_height(
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> ComputedLengthPercentageAuto {
     if let Some(resolution) = keyword_resolution(property, specified, parent) {
         return match resolution {
@@ -1298,32 +1381,7 @@ fn resolve_width_height(
         (LonghandProperty::Height, Some(SpecifiedValue::Height(value))) => *value,
         _ => return ComputedLengthPercentageAuto::Auto,
     };
-    resolve_length_percentage_auto(value, font_size, root_font_size)
-}
-
-fn resolve_background_position(
-    specified: Option<&SpecifiedValue>,
-    parent: Option<&ComputedStyle>,
-    font_size: f32,
-    root_font_size: f32,
-) -> BackgroundPosition {
-    if let Some(resolution) =
-        keyword_resolution(LonghandProperty::BackgroundPosition, specified, parent)
-    {
-        return match resolution {
-            KeywordResolution::Parent => parent.map_or(BackgroundPosition::initial(), |style| {
-                style.background_position
-            }),
-            KeywordResolution::Initial => BackgroundPosition::initial(),
-        };
-    }
-    match specified {
-        Some(SpecifiedValue::BackgroundPosition(value)) => BackgroundPosition {
-            x: resolve_length_percentage(value.x, font_size, root_font_size),
-            y: resolve_length_percentage(value.y, font_size, root_font_size),
-        },
-        _ => BackgroundPosition::initial(),
-    }
+    resolve_length_percentage_auto(value, font_size, root_font_size, media)
 }
 
 fn resolve_size_limit(
@@ -1332,6 +1390,7 @@ fn resolve_size_limit(
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> Option<ComputedLengthPercentage> {
     if let Some(resolution) = keyword_resolution(property, specified, parent) {
         return match resolution {
@@ -1346,9 +1405,12 @@ fn resolve_size_limit(
         };
     }
     match specified {
-        Some(SpecifiedValue::SizeLimit(Some(value))) => {
-            Some(resolve_length_percentage(*value, font_size, root_font_size))
-        }
+        Some(SpecifiedValue::SizeLimit(Some(value))) => Some(resolve_length_percentage(
+            *value,
+            font_size,
+            root_font_size,
+            media,
+        )),
         _ => None,
     }
 }
@@ -1359,6 +1421,7 @@ fn resolve_margin_side(
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> ComputedLengthPercentageAuto {
     let initial = ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Px(0.0));
     if let Some(resolution) = keyword_resolution(property, specified, parent) {
@@ -1375,7 +1438,7 @@ fn resolve_margin_side(
     }
     match specified {
         Some(SpecifiedValue::Margin(value)) => {
-            resolve_length_percentage_auto(*value, font_size, root_font_size)
+            resolve_length_percentage_auto(*value, font_size, root_font_size, media)
         }
         _ => initial,
     }
@@ -1387,6 +1450,7 @@ fn resolve_padding_side(
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> ComputedLengthPercentage {
     let initial = ComputedLengthPercentage::Px(0.0);
     if let Some(resolution) = keyword_resolution(property, specified, parent) {
@@ -1403,7 +1467,7 @@ fn resolve_padding_side(
     }
     match specified {
         Some(SpecifiedValue::Padding(value)) => {
-            resolve_length_percentage(*value, font_size, root_font_size)
+            resolve_length_percentage(*value, font_size, root_font_size, media)
         }
         _ => initial,
     }
@@ -1465,6 +1529,7 @@ fn resolve_border_width(
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> f32 {
     if let Some(resolution) = keyword_resolution(property, specified, parent) {
         return match resolution {
@@ -1478,31 +1543,199 @@ fn resolve_border_width(
             KeywordResolution::Initial => {
                 // Initial border width is `medium` (3px); it is zeroed later
                 // when the computed border style is none/hidden.
-                SpecifiedBorderWidth::Medium.resolve_px(font_size, root_font_size)
+                SpecifiedBorderWidth::Medium.resolve_px_with_viewport(
+                    font_size,
+                    root_font_size,
+                    media.width,
+                    media.height,
+                )
             }
         };
     }
     match specified {
-        Some(SpecifiedValue::BorderWidth(width)) => width.resolve_px(font_size, root_font_size),
+        Some(SpecifiedValue::BorderWidth(width)) => {
+            width.resolve_px_with_viewport(font_size, root_font_size, media.width, media.height)
+        }
         _ => 0.0,
     }
 }
 
+fn resolve_gradient_stop(
+    stop: &crate::values::SpecifiedGradientStop,
+    current_color: Color,
+) -> GradientStop {
+    GradientStop {
+        color: resolve_actual_color(stop.color, current_color),
+        position: stop.position,
+    }
+}
+
+fn resolve_background_image_value(
+    image: &SpecifiedBackgroundImage,
+    current_color: Color,
+) -> ComputedBackgroundImage {
+    match image {
+        SpecifiedBackgroundImage::None => ComputedBackgroundImage::None,
+        SpecifiedBackgroundImage::Url(url) => ComputedBackgroundImage::Url(url.clone()),
+        SpecifiedBackgroundImage::LinearGradient(gradient) => {
+            ComputedBackgroundImage::LinearGradient(LinearGradient {
+                angle_deg: gradient.angle_deg,
+                stops: gradient
+                    .stops
+                    .iter()
+                    .map(|stop| resolve_gradient_stop(stop, current_color))
+                    .collect(),
+            })
+        }
+        SpecifiedBackgroundImage::RadialGradient(gradient) => {
+            ComputedBackgroundImage::RadialGradient(RadialGradient {
+                shape: gradient.shape,
+                center_x: gradient.center_x,
+                center_y: gradient.center_y,
+                stops: gradient
+                    .stops
+                    .iter()
+                    .map(|stop| resolve_gradient_stop(stop, current_color))
+                    .collect(),
+            })
+        }
+    }
+}
+
+fn resolve_background_size_value(
+    size: SpecifiedBackgroundSize,
+    font_size: f32,
+    root_font_size: f32,
+    media: &MediaContext,
+) -> BackgroundSize {
+    match size {
+        SpecifiedBackgroundSize::Auto => BackgroundSize::Auto,
+        SpecifiedBackgroundSize::Cover => BackgroundSize::Cover,
+        SpecifiedBackgroundSize::Contain => BackgroundSize::Contain,
+        SpecifiedBackgroundSize::Explicit { width, height } => BackgroundSize::Explicit {
+            width: width
+                .map(|value| resolve_length_percentage(value, font_size, root_font_size, media)),
+            height: height
+                .map(|value| resolve_length_percentage(value, font_size, root_font_size, media)),
+        },
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn resolve_background_image(
-    property: LonghandProperty,
+fn resolve_background_layers(
+    winners: &[Option<CascadeWinner>; 65],
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+    media: &MediaContext,
+    current_color: Color,
+) -> Vec<BackgroundLayer> {
+    let image_winner = win(winners, LonghandProperty::BackgroundImage);
+    let size_winner = win(winners, LonghandProperty::BackgroundSize);
+    let repeat_winner = win(winners, LonghandProperty::BackgroundRepeat);
+    let position_winner = win(winners, LonghandProperty::BackgroundPosition);
+    let is_inherit = |value: Option<&SpecifiedValue>| {
+        matches!(value, Some(SpecifiedValue::Wide(CssWideKeyword::Inherit)))
+    };
+    if is_inherit(image_winner)
+        || is_inherit(size_winner)
+        || is_inherit(repeat_winner)
+        || is_inherit(position_winner)
+    {
+        return parent.map_or_else(Vec::new, |style| style.background_layers.clone());
+    }
+    let images: Vec<ComputedBackgroundImage> = match image_winner {
+        Some(SpecifiedValue::BackgroundImage(list)) => list
+            .iter()
+            .map(|image| resolve_background_image_value(image, current_color))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let sizes: Vec<BackgroundSize> = match size_winner {
+        Some(SpecifiedValue::BackgroundSize(list)) => list
+            .iter()
+            .map(|size| resolve_background_size_value(*size, font_size, root_font_size, media))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let repeats: Vec<BackgroundRepeat> = match repeat_winner {
+        Some(SpecifiedValue::BackgroundRepeat(list)) => list.clone(),
+        _ => Vec::new(),
+    };
+    let positions: Vec<BackgroundPosition> = match position_winner {
+        Some(SpecifiedValue::BackgroundPosition(list)) => list
+            .iter()
+            .map(|position| BackgroundPosition {
+                x: resolve_length_percentage(position.x, font_size, root_font_size, media),
+                y: resolve_length_percentage(position.y, font_size, root_font_size, media),
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let count = images
+        .len()
+        .max(sizes.len())
+        .max(repeats.len())
+        .max(positions.len());
+    let mut layers = Vec::with_capacity(count);
+    for index in 0..count {
+        let image = images
+            .get(index)
+            .or_else(|| images.first())
+            .cloned()
+            .unwrap_or(ComputedBackgroundImage::None);
+        let size = sizes
+            .get(index)
+            .or_else(|| sizes.first())
+            .copied()
+            .unwrap_or(BackgroundSize::Auto);
+        let repeat = repeats
+            .get(index)
+            .or_else(|| repeats.first())
+            .copied()
+            .unwrap_or(BackgroundRepeat::Repeat);
+        let position = positions
+            .get(index)
+            .or_else(|| positions.first())
+            .copied()
+            .unwrap_or_else(BackgroundPosition::initial);
+        layers.push(BackgroundLayer {
+            image,
+            size,
+            repeat,
+            position,
+        });
+    }
+    layers
+}
+
+fn resolve_vertical_align(
     specified: Option<&SpecifiedValue>,
     parent: Option<&ComputedStyle>,
-) -> Option<String> {
-    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+    font_size: f32,
+    root_font_size: f32,
+    media: &MediaContext,
+) -> VerticalAlign {
+    if let Some(resolution) = keyword_resolution(LonghandProperty::VerticalAlign, specified, parent)
+    {
         return match resolution {
-            KeywordResolution::Parent => parent.and_then(|style| style.background_image.clone()),
-            KeywordResolution::Initial => None,
+            KeywordResolution::Parent => {
+                parent.map_or(VerticalAlign::Baseline, |style| style.vertical_align)
+            }
+            KeywordResolution::Initial => VerticalAlign::Baseline,
         };
     }
     match specified {
-        Some(SpecifiedValue::BackgroundImage(image)) => image.clone(),
-        _ => None,
+        Some(SpecifiedValue::VerticalAlign(SpecifiedVerticalAlign::Keyword(keyword))) => *keyword,
+        Some(SpecifiedValue::VerticalAlign(SpecifiedVerticalAlign::Length(value))) => {
+            VerticalAlign::Length(resolve_length_percentage(
+                *value,
+                font_size,
+                root_font_size,
+                media,
+            ))
+        }
+        _ => VerticalAlign::Baseline,
     }
 }
 
@@ -1529,6 +1762,7 @@ fn resolve_inset(
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> ComputedLengthPercentageAuto {
     let initial = ComputedLengthPercentageAuto::Auto;
     if let Some(resolution) = keyword_resolution(property, specified, parent) {
@@ -1545,7 +1779,7 @@ fn resolve_inset(
     }
     match specified {
         Some(SpecifiedValue::Inset(value)) => {
-            resolve_length_percentage_auto(*value, font_size, root_font_size)
+            resolve_length_percentage_auto(*value, font_size, root_font_size, media)
         }
         _ => initial,
     }
@@ -1556,6 +1790,7 @@ fn resolve_flex_basis(
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> ComputedLengthPercentageAuto {
     let initial = ComputedLengthPercentageAuto::Auto;
     if let Some(resolution) = keyword_resolution(LonghandProperty::FlexBasis, specified, parent) {
@@ -1566,7 +1801,7 @@ fn resolve_flex_basis(
     }
     match specified {
         Some(SpecifiedValue::FlexBasis(value)) => {
-            resolve_length_percentage_auto(*value, font_size, root_font_size)
+            resolve_length_percentage_auto(*value, font_size, root_font_size, media)
         }
         _ => initial,
     }
@@ -1578,6 +1813,7 @@ fn resolve_gap(
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> f32 {
     if let Some(resolution) = keyword_resolution(property, specified, parent) {
         return match resolution {
@@ -1591,7 +1827,7 @@ fn resolve_gap(
     }
     match specified {
         Some(SpecifiedValue::Gap(SpecifiedLengthPercentage::Length(length))) => {
-            length.resolve_px(font_size, root_font_size)
+            length.resolve_px_with_viewport(font_size, root_font_size, media.width, media.height)
         }
         _ => 0.0,
     }
@@ -1602,6 +1838,7 @@ fn resolve_line_height(
     parent: Option<&ComputedStyle>,
     font_size: f32,
     root_font_size: f32,
+    media: &MediaContext,
 ) -> LineHeight {
     if let Some(resolution) = keyword_resolution(LonghandProperty::LineHeight, specified, parent) {
         return match resolution {
@@ -1616,7 +1853,12 @@ fn resolve_line_height(
             crate::values::SpecifiedLineHeight::Normal => LineHeight::Normal,
             crate::values::SpecifiedLineHeight::Number(number) => LineHeight::Number(number),
             crate::values::SpecifiedLineHeight::Length(length) => {
-                LineHeight::Px(length.resolve_px(font_size, root_font_size))
+                LineHeight::Px(length.resolve_px_with_viewport(
+                    font_size,
+                    root_font_size,
+                    media.width,
+                    media.height,
+                ))
             }
             crate::values::SpecifiedLineHeight::Percent(percent) => {
                 LineHeight::Px(font_size * percent / 100.0)

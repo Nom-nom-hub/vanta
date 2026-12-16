@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use vanta_dom::{Document, NodeId};
 use vanta_style::{
-    BoxSizing, ComputedLengthPercentage, ComputedLengthPercentageAuto, FlexDirection, Overflow,
-    Position, StyleTree, TextAlign, WhiteSpace,
+    BoxSizing, Clear, ComputedLengthPercentage, ComputedLengthPercentageAuto, FlexDirection, Float,
+    Overflow, Position, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
 };
 
 use crate::build::build_box_tree;
@@ -36,6 +36,15 @@ impl LayoutOptions {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ActiveFloat {
+    side: Float,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
 pub(crate) struct Engine<'a> {
     pub boxes: Vec<LayoutBox>,
     pub diagnostics: Vec<LayoutDiagnostic>,
@@ -44,6 +53,7 @@ pub(crate) struct Engine<'a> {
     pub scroll_offsets: HashMap<NodeId, Point>,
     pub image_sizes: HashMap<NodeId, Size>,
     pub root: Option<BoxId>,
+    floats: Vec<ActiveFloat>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -172,6 +182,7 @@ pub fn layout_document_with_media(
         scroll_offsets: options.scroll_offsets.clone(),
         image_sizes: image_sizes.clone(),
         root: build.root,
+        floats: Vec::new(),
     };
     if let Some(root) = engine.root {
         engine.layout_root(root)?;
@@ -383,6 +394,11 @@ impl Engine<'_> {
             height: child_cb_height,
         };
         let is_bfc = is_root || self.establishes_bfc(id);
+        let saved_floats = if is_bfc {
+            Some(std::mem::take(&mut self.floats))
+        } else {
+            None
+        };
         let (natural_height, eff_top, eff_bottom, _collapsed_through) = match kind {
             BoxKind::Text | BoxKind::Inline => (0.0, edges.margin_top, edges.margin_bottom, false),
             BoxKind::Flex => {
@@ -435,6 +451,9 @@ impl Engine<'_> {
                 (content_height + padding.top + padding.bottom).max(0.0);
             layout_box.border_box.height = border_box_height;
         }
+        if let Some(saved) = saved_floats {
+            self.floats = saved;
+        }
         let (effective_top, effective_bottom) = if explicit_content_height.is_some() {
             (edges.margin_top, edges.margin_bottom)
         } else {
@@ -473,9 +492,62 @@ impl Engine<'_> {
         let mut prev_effective_bottom = 0.0;
         let mut first_border_x = content_x;
         let mut last_child = None;
+        let float_start = self.floats.len();
         for child in children {
             if self.boxes[child.0].out_of_flow {
                 self.boxes[child.0].static_position = Point::new(content_x, prev_border_bottom);
+                continue;
+            }
+            let child_float = self.boxes[child.0].style.float;
+            if child_float != Float::None {
+                let child_horizontal = self.resolve_horizontal(
+                    child,
+                    content_width,
+                    child_cb.height,
+                    None,
+                    true,
+                    false,
+                )?;
+                let (child_mt, child_mb) = self.vertical_margins(child, content_width);
+                let mut child_horizontal = child_horizontal;
+                child_horizontal.edges.margin_top = child_mt;
+                child_horizontal.edges.margin_bottom = child_mb;
+                self.layout_box_at(child, 0.0, 0.0, child_cb, child_horizontal, None, false)?;
+                let border_w = self.boxes[child.0].border_box.width;
+                let border_h = self.boxes[child.0].border_box.height;
+                let outer_w = child_horizontal.edges.margin_left
+                    + border_w
+                    + child_horizontal.edges.margin_right;
+                let outer_h = child_mt + border_h + child_mb;
+                let mut start_y = if count == 0 {
+                    content_y
+                } else {
+                    prev_border_bottom.max(content_y)
+                };
+                let clear = self.boxes[child.0].style.clear;
+                if clear != Clear::None {
+                    start_y = self.clear_bottom(start_y, clear);
+                }
+                let (margin_x, margin_y) = self.find_float_position(
+                    content_x,
+                    content_width,
+                    start_y,
+                    outer_w,
+                    outer_h,
+                    child_float,
+                );
+                let target_x = margin_x + child_horizontal.edges.margin_left;
+                let target_y = margin_y + child_mt;
+                let delta_x = target_x - self.boxes[child.0].border_box.x;
+                let delta_y = target_y - self.boxes[child.0].border_box.y;
+                self.translate_inflow_subtree(child, delta_x, delta_y);
+                self.floats.push(ActiveFloat {
+                    side: child_float,
+                    x: margin_x,
+                    y: margin_y,
+                    width: outer_w,
+                    height: outer_h,
+                });
                 continue;
             }
             let child_horizontal =
@@ -485,17 +557,30 @@ impl Engine<'_> {
             let mut child_horizontal = child_horizontal;
             child_horizontal.edges.margin_top = child_mt;
             child_horizontal.edges.margin_bottom = child_mb;
+            let can_collapse_top = !is_bfc && border_top == 0.0 && padding_top == 0.0;
+            let clear = self.boxes[child.0].style.clear;
+            let mut tentative_y = if count == 0 {
+                if can_collapse_top {
+                    content_y
+                } else {
+                    content_y + child_mt
+                }
+            } else {
+                prev_border_bottom + collapse_margins(prev_effective_bottom, child_mt)
+            };
+            if clear != Clear::None {
+                tentative_y = self.clear_bottom(tentative_y, clear);
+            }
             let info = self.layout_box_at(
                 child,
                 border_x,
-                0.0,
+                tentative_y,
                 child_cb,
                 child_horizontal,
                 None,
                 false,
             )?;
-            let can_collapse_top = !is_bfc && border_top == 0.0 && padding_top == 0.0;
-            let child_y = if count == 0 {
+            let mut child_y = if count == 0 {
                 first_border_x = border_x;
                 first_effective_top = info.effective_top;
                 if can_collapse_top {
@@ -507,6 +592,9 @@ impl Engine<'_> {
                 let gap = collapse_margins(prev_effective_bottom, info.effective_top);
                 prev_border_bottom + gap
             };
+            if clear != Clear::None {
+                child_y = self.clear_bottom(child_y, clear);
+            }
             let delta_y = child_y - self.boxes[child.0].border_box.y;
             if delta_y.abs() > f32::EPSILON {
                 self.translate_inflow_subtree(child, 0.0, delta_y);
@@ -517,11 +605,16 @@ impl Engine<'_> {
             count += 1;
         }
         let _ = first_border_x;
+        let float_bottom = self.floats[float_start..]
+            .iter()
+            .map(|f| f.y + f.height)
+            .fold(prev_border_bottom, f32::max);
+        prev_border_bottom = prev_border_bottom.max(float_bottom);
         let height_auto = explicit_height.is_none();
         let can_collapse_bottom =
             !is_bfc && height_auto && border_bottom == 0.0 && padding_bottom == 0.0;
         let can_collapse_top = !is_bfc && border_top == 0.0 && padding_top == 0.0;
-        if count == 0 {
+        if count == 0 && float_bottom <= content_y + f32::EPSILON {
             let border_v = box_edges_border.vertical() + box_padding.vertical();
             if !is_bfc && border_v == 0.0 && height_auto {
                 let combined = collapse_margins(margin_top, margin_bottom);
@@ -549,6 +642,133 @@ impl Engine<'_> {
             let _ = last_child;
             let _ = style;
             Ok((natural_height, effective_top, effective_bottom, false))
+        }
+    }
+
+    fn find_float_position(
+        &self,
+        area_x: f32,
+        area_width: f32,
+        mut y: f32,
+        width: f32,
+        height: f32,
+        side: Float,
+    ) -> (f32, f32) {
+        let area_right = area_x + area_width;
+        for _ in 0..128 {
+            let mut left = area_x;
+            let mut right = area_right;
+            let mut next_bottom: Option<f32> = None;
+            for active in &self.floats {
+                if active.y < y + height - 0.001 && active.y + active.height > y + 0.001 {
+                    match active.side {
+                        Float::Left => left = left.max(active.x + active.width),
+                        Float::Right => right = right.min(active.x),
+                        _ => {}
+                    }
+                    let bottom = active.y + active.height;
+                    next_bottom =
+                        Some(next_bottom.map_or(bottom, |current: f32| current.min(bottom)));
+                }
+            }
+            if width > area_width {
+                return (area_x, y);
+            }
+            let x = match side {
+                Float::Right => right - width,
+                _ => left,
+            };
+            let fits = x >= area_x - 0.01 && x + width <= area_right + 0.01 && right >= left - 0.01;
+            if fits {
+                return (x, y);
+            }
+            if let Some(next) = next_bottom
+                && next > y + 0.001
+            {
+                y = next;
+            } else {
+                y += 1.0;
+            }
+        }
+        (area_x, y)
+    }
+
+    fn clear_bottom(&self, mut y: f32, clear: Clear) -> f32 {
+        for active in &self.floats {
+            let matches = match clear {
+                Clear::Left => active.side == Float::Left,
+                Clear::Right => active.side == Float::Right,
+                Clear::Both => active.side != Float::None,
+                Clear::None => false,
+            };
+            if matches && active.y + active.height > y {
+                y = active.y + active.height;
+            }
+        }
+        y
+    }
+
+    fn line_area(&self, block_x: f32, block_width: f32, y: f32, extent: f32) -> (f32, f32) {
+        let mut left = block_x;
+        let mut right = block_x + block_width;
+        for active in &self.floats {
+            if active.y < y + extent - 0.001 && active.y + active.height > y + 0.001 {
+                match active.side {
+                    Float::Left => left = left.max(active.x + active.width),
+                    Float::Right => right = right.min(active.x),
+                    _ => {}
+                }
+            }
+        }
+        if right < left {
+            right = left;
+        }
+        let width = (right - left).max(0.0);
+        (left, width)
+    }
+
+    fn next_float_bottom(
+        &self,
+        block_x: f32,
+        block_width: f32,
+        y: f32,
+        extent: f32,
+    ) -> Option<f32> {
+        let mut bottom: Option<f32> = None;
+        for active in &self.floats {
+            if active.y < y + extent - 0.001
+                && active.y + active.height > y + 0.001
+                && active.x < block_x + block_width
+                && active.x + active.width > block_x
+            {
+                let candidate = active.y + active.height;
+                bottom = Some(bottom.map_or(candidate, |current: f32| current.min(candidate)));
+            }
+        }
+        bottom
+    }
+
+    fn ensure_line_width(
+        &self,
+        block_x: f32,
+        block_width: f32,
+        current_line_y: &mut f32,
+        extent: f32,
+        needed: f32,
+    ) {
+        for _ in 0..16 {
+            let (_, width) = self.line_area(block_x, block_width, *current_line_y, extent);
+            if width + 0.05 >= needed {
+                return;
+            }
+            let Some(next) = self.next_float_bottom(block_x, block_width, *current_line_y, extent)
+            else {
+                return;
+            };
+            if next <= *current_line_y + 0.001 {
+                return;
+            }
+            *current_line_y = next;
         }
     }
 
@@ -1015,12 +1235,20 @@ impl Engine<'_> {
         let mut state = InlineBuildState {
             last_collapsible_space: true,
         };
+        let table_cell_widths = self.compute_table_cell_widths(&children, cb, width)?;
         for child in &children {
             if self.boxes[child.0].out_of_flow {
                 self.boxes[child.0].static_position = Point::new(x, y);
                 continue;
             }
-            self.flatten_inline(*child, cb, width, &mut pieces, &mut state)?;
+            self.flatten_inline(
+                *child,
+                cb,
+                width,
+                &mut pieces,
+                &mut state,
+                &table_cell_widths,
+            )?;
         }
         let available_width = width.max(0.0);
         let mut lines: Vec<LineBox> = Vec::new();
@@ -1082,9 +1310,24 @@ impl Engine<'_> {
                     line_height,
                 } => {
                     let extra_space = pending_space.as_ref().map_or(0.0, |space| space.2);
+                    let mut line_limit = self
+                        .line_area(x, available_width, current_line_y, strut_height)
+                        .1;
+                    if wrap_allowed && placed.is_empty() && word_width > line_limit + 0.05 {
+                        self.ensure_line_width(
+                            x,
+                            available_width,
+                            &mut current_line_y,
+                            strut_height,
+                            word_width,
+                        );
+                        line_limit = self
+                            .line_area(x, available_width, current_line_y, strut_height)
+                            .1;
+                    }
                     if wrap_allowed
                         && !placed.is_empty()
-                        && line_width + extra_space + word_width > available_width + 0.05
+                        && line_width + extra_space + word_width > line_limit + 0.05
                     {
                         pending_space = None;
                         finish_line(
@@ -1154,9 +1397,24 @@ impl Engine<'_> {
                     margin_top,
                 } => {
                     let extra_space = pending_space.as_ref().map_or(0.0, |space| space.2);
+                    let mut line_limit = self
+                        .line_area(x, available_width, current_line_y, strut_height)
+                        .1;
+                    if wrap_allowed && placed.is_empty() && outer_width > line_limit + 0.05 {
+                        self.ensure_line_width(
+                            x,
+                            available_width,
+                            &mut current_line_y,
+                            strut_height,
+                            outer_width,
+                        );
+                        line_limit = self
+                            .line_area(x, available_width, current_line_y, strut_height)
+                            .1;
+                    }
                     if wrap_allowed
                         && !placed.is_empty()
-                        && line_width + extra_space + outer_width > available_width + 0.05
+                        && line_width + extra_space + outer_width > line_limit + 0.05
                     {
                         pending_space = None;
                         finish_line(
@@ -1217,6 +1475,93 @@ impl Engine<'_> {
         Ok(height)
     }
 
+    fn compute_table_cell_widths(
+        &self,
+        children: &[BoxId],
+        cb: ContainingBlock,
+        available_width: f32,
+    ) -> Result<HashMap<BoxId, f32>, LayoutError> {
+        let mut result = HashMap::new();
+        let cells: Vec<BoxId> = children
+            .iter()
+            .copied()
+            .filter(|id| {
+                let layout_box = &self.boxes[id.0];
+                layout_box.kind == BoxKind::InlineBlock
+                    && layout_box.tag.as_deref().is_some_and(|tag| {
+                        tag.eq_ignore_ascii_case("td") || tag.eq_ignore_ascii_case("th")
+                    })
+            })
+            .collect();
+        if cells.is_empty() {
+            return Ok(result);
+        }
+        if cells.len() == 1 {
+            let id = cells[0];
+            let is_auto = matches!(
+                self.boxes[id.0].style.width,
+                ComputedLengthPercentageAuto::Auto
+            );
+            if is_auto {
+                let horizontal =
+                    self.resolve_horizontal(id, available_width, cb.height, None, true, false)?;
+                let margins = horizontal.edges.margin_left + horizontal.edges.margin_right;
+                let chrome = horizontal.border_box_width - horizontal.content_width;
+                let (min_content, _) = self.intrinsic_widths(id, available_width);
+                let min_border = (min_content + chrome).max(0.0);
+                let target_border = (available_width - margins).max(min_border);
+                result.insert(id, target_border);
+            }
+            return Ok(result);
+        }
+        let mut fixed_total = 0.0f32;
+        let mut autos: Vec<(BoxId, f32, f32, f32, f32)> = Vec::new();
+        for id in cells {
+            let horizontal =
+                self.resolve_horizontal(id, available_width, cb.height, None, true, false)?;
+            let margins = horizontal.edges.margin_left + horizontal.edges.margin_right;
+            let chrome = horizontal.border_box_width - horizontal.content_width;
+            let outer = horizontal.border_box_width + margins;
+            let is_auto = matches!(
+                self.boxes[id.0].style.width,
+                ComputedLengthPercentageAuto::Auto
+            );
+            if is_auto {
+                let (min_content, _) = self.intrinsic_widths(id, available_width);
+                let min_border = (min_content + chrome).max(0.0);
+                autos.push((id, outer, margins, chrome, min_border));
+            } else {
+                fixed_total += outer;
+            }
+        }
+        if autos.is_empty() {
+            return Ok(result);
+        }
+        let auto_natural: f32 = autos.iter().map(|entry| entry.1).sum();
+        let leftover = available_width - fixed_total - auto_natural;
+        if leftover <= 0.0 {
+            return Ok(result);
+        }
+        let weights: Vec<f32> = autos
+            .iter()
+            .map(|entry| {
+                let natural = entry.1.max(0.0);
+                (natural * natural).max(1.0)
+            })
+            .collect();
+        let total_weight: f32 = weights.iter().sum();
+        if total_weight <= 0.0 {
+            return Ok(result);
+        }
+        for (index, (id, natural, margins, _chrome, min_border)) in autos.into_iter().enumerate() {
+            let extra = leftover * weights[index] / total_weight;
+            let target_border = (natural + extra - margins).max(min_border);
+            result.insert(id, target_border);
+        }
+        Ok(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn flatten_inline(
         &mut self,
         id: BoxId,
@@ -1224,6 +1569,7 @@ impl Engine<'_> {
         available_width: f32,
         pieces: &mut Vec<InlinePiece>,
         state: &mut InlineBuildState,
+        table_cell_widths: &HashMap<BoxId, f32>,
     ) -> Result<(), LayoutError> {
         let kind = self.boxes[id.0].kind;
         let style = self.boxes[id.0].style.clone();
@@ -1320,7 +1666,14 @@ impl Engine<'_> {
                     if self.boxes[child.0].out_of_flow {
                         continue;
                     }
-                    self.flatten_inline(child, cb, available_width, pieces, state)?;
+                    self.flatten_inline(
+                        child,
+                        cb,
+                        available_width,
+                        pieces,
+                        state,
+                        table_cell_widths,
+                    )?;
                 }
                 let suffix = edges.padding.right + edges.border.right + edges.margin_right;
                 if suffix > 0.0 {
@@ -1332,8 +1685,20 @@ impl Engine<'_> {
                 }
             }
             BoxKind::InlineBlock | BoxKind::Block | BoxKind::Flex | BoxKind::GridFallback => {
-                let horizontal =
-                    self.resolve_horizontal(id, available_width, cb.height, None, true, false)?;
+                let forced_content_width = table_cell_widths.get(&id).map(|target_border| {
+                    let edges = self.resolve_edges(id, available_width);
+                    let chrome = edges.border.horizontal() + edges.padding.horizontal();
+                    (target_border - chrome).max(0.0)
+                });
+                let shrink_to_fit = forced_content_width.is_none();
+                let horizontal = self.resolve_horizontal(
+                    id,
+                    available_width,
+                    cb.height,
+                    forced_content_width,
+                    shrink_to_fit,
+                    false,
+                )?;
                 let child_cb = ContainingBlock {
                     x: 0.0,
                     y: 0.0,
@@ -1643,6 +2008,27 @@ fn finish_line(
         }
     }
     let line_height_max = max_ascent + max_descent;
+    let line_extent = line_height_max.max(strut_height);
+    let mut line_x = x;
+    let mut line_area_width = available_width;
+    for _ in 0..16 {
+        let (area_x, area_width) =
+            engine.line_area(x, available_width, *current_line_y, line_extent);
+        line_x = area_x;
+        line_area_width = area_width;
+        if used_width <= area_width + 0.05 {
+            break;
+        }
+        let Some(next_bottom) =
+            engine.next_float_bottom(x, available_width, *current_line_y, line_extent)
+        else {
+            break;
+        };
+        if next_bottom <= *current_line_y + 0.001 {
+            break;
+        }
+        *current_line_y = next_bottom;
+    }
     let align = block_style.text_align;
     if align == TextAlign::Justify && !*justify_reported {
         *justify_reported = true;
@@ -1653,12 +2039,12 @@ fn finish_line(
     }
     let offset = match align {
         TextAlign::Start | TextAlign::Left | TextAlign::Justify => 0.0,
-        TextAlign::End | TextAlign::Right => (available_width - used_width).max(0.0),
-        TextAlign::Center => ((available_width - used_width) / 2.0).max(0.0),
+        TextAlign::End | TextAlign::Right => (line_area_width - used_width).max(0.0),
+        TextAlign::Center => ((line_area_width - used_width) / 2.0).max(0.0),
     };
     let line_y = *current_line_y;
     let line_baseline = line_y + max_ascent;
-    let mut cursor_x = x + offset;
+    let mut cursor_x = line_x + offset;
     let mut fragments = Vec::new();
     for item in placed.drain(..) {
         match item {
@@ -1668,16 +2054,22 @@ fn finish_line(
                 width,
                 line_height,
             } => {
+                let default_top = line_baseline - line_height * 0.8;
+                let vertical_align = engine.boxes[box_id.0].style.vertical_align;
+                let shift = vertical_align_shift(
+                    vertical_align,
+                    line_y,
+                    line_height_max,
+                    strut_height,
+                    default_top,
+                    line_height,
+                );
+                let top = default_top + shift;
                 fragments.push(InlineFragment {
                     box_id,
                     text,
-                    rect: Rect::new(
-                        cursor_x,
-                        line_baseline - line_height * 0.8,
-                        width,
-                        line_height,
-                    ),
-                    baseline: line_baseline,
+                    rect: Rect::new(cursor_x, top, width, line_height),
+                    baseline: line_baseline + shift,
                 });
                 cursor_x += width;
             }
@@ -1699,7 +2091,17 @@ fn finish_line(
                 ..
             } => {
                 let target_x = cursor_x + margin_left;
-                let target_y = line_baseline - outer_height + margin_top;
+                let default_top = line_baseline - outer_height + margin_top;
+                let vertical_align = engine.boxes[box_id.0].style.vertical_align;
+                let shift = vertical_align_shift(
+                    vertical_align,
+                    line_y,
+                    line_height_max,
+                    strut_height,
+                    default_top,
+                    outer_height,
+                );
+                let target_y = default_top + shift;
                 let current_x = engine.boxes[box_id.0].border_box.x;
                 let current_y = engine.boxes[box_id.0].border_box.y;
                 engine.translate_inflow_subtree(box_id, target_x - current_x, target_y - current_y);
@@ -1714,7 +2116,7 @@ fn finish_line(
             }
         }
     }
-    let rect = Rect::new(x, line_y, available_width, line_height_max);
+    let rect = Rect::new(line_x, line_y, line_area_width, line_height_max);
     let baseline = line_baseline;
     lines.push(LineBox {
         rect,
@@ -1723,6 +2125,30 @@ fn finish_line(
     });
     *current_line_y += line_height_max;
     *line_width = 0.0;
+}
+
+fn vertical_align_shift(
+    vertical_align: VerticalAlign,
+    line_y: f32,
+    line_height: f32,
+    strut_height: f32,
+    default_top: f32,
+    item_height: f32,
+) -> f32 {
+    let default_bottom = default_top + item_height;
+    let default_center = default_top + item_height * 0.5;
+    match vertical_align {
+        VerticalAlign::Baseline => 0.0,
+        VerticalAlign::Top | VerticalAlign::TextTop => line_y - default_top,
+        VerticalAlign::Bottom | VerticalAlign::TextBottom => line_y + line_height - default_bottom,
+        VerticalAlign::Middle => (line_y + line_height * 0.5) - default_center,
+        VerticalAlign::Sub => strut_height * 0.2,
+        VerticalAlign::Super => -strut_height * 0.4,
+        VerticalAlign::Length(value) => match value {
+            ComputedLengthPercentage::Px(px) => -px,
+            ComputedLengthPercentage::Percent(percent) => -(percent / 100.0) * line_height,
+        },
+    }
 }
 
 // Helper methods implemented in sibling modules.

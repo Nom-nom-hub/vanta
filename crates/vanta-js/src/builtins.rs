@@ -8,10 +8,11 @@ use vanta_dom::Document;
 use crate::dom;
 use crate::error::JsError;
 use crate::json;
+use crate::regex::{CompiledRegex, RegexError, RegexMatch};
 use crate::runtime::{ConsoleLevel, ErrorKind, MAX_ARRAY_LENGTH, Runtime};
 use crate::value::{
-    BoundData, HostObject, NativeFn, ObjRef, Object, ObjectKind, PromiseData, Property, Value,
-    number_to_string,
+    BoundData, HostObject, NativeFn, ObjRef, Object, ObjectKind, PromiseData, Property,
+    PropertyKind, Value, number_to_string,
 };
 
 pub(crate) fn init(rt: &mut Runtime) {
@@ -19,6 +20,7 @@ pub(crate) fn init(rt: &mut Runtime) {
     install_function(rt);
     install_array(rt);
     install_string(rt);
+    install_regexp(rt);
     install_number(rt);
     install_boolean(rt);
     install_math(rt);
@@ -1673,6 +1675,247 @@ fn install_string(rt: &mut Runtime) {
         "padEnd",
         1,
         Rc::new(|rt, doc, this, args| pad_impl(rt, doc, &this, args, false)),
+    );
+    define_method(
+        rt,
+        &proto,
+        "match",
+        1,
+        Rc::new(|rt, doc, this, args| match_impl(rt, doc, &this, args)),
+    );
+}
+
+fn regexp_info(value: &Value) -> Option<(String, String)> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    let borrow = object.borrow();
+    if borrow.class != "RegExp" {
+        return None;
+    }
+    let source = match borrow.own_property("source").map(|property| &property.kind) {
+        Some(PropertyKind::Data {
+            value: Value::String(text),
+            ..
+        }) => text.to_string(),
+        _ => return None,
+    };
+    let flags = match borrow.own_property("flags").map(|property| &property.kind) {
+        Some(PropertyKind::Data {
+            value: Value::String(text),
+            ..
+        }) => text.to_string(),
+        _ => String::new(),
+    };
+    Some((source, flags))
+}
+
+fn compile_regex(rt: &mut Runtime, source: &str, flags: &str) -> Result<CompiledRegex, JsError> {
+    crate::regex::compile(source, flags).map_err(|error| match error {
+        RegexError::Complexity => rt.range_error(error.message()),
+        RegexError::Syntax(_) | RegexError::Unsupported(_) => rt.syntax_error(error.message()),
+    })
+}
+
+fn find_regex(
+    rt: &mut Runtime,
+    regex: &CompiledRegex,
+    text: &str,
+    from: usize,
+) -> Result<Option<RegexMatch>, JsError> {
+    regex.find(text, from).map_err(|error| match error {
+        RegexError::Complexity => rt.range_error(error.message()),
+        RegexError::Syntax(_) | RegexError::Unsupported(_) => rt.syntax_error(error.message()),
+    })
+}
+
+fn match_impl(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    this: &Value,
+    args: &[Value],
+) -> Result<Value, JsError> {
+    let text = rt.js_to_string(doc, this)?;
+    let pattern_value = arg(args, 0);
+    let (source, flags) = if pattern_value.is_undefined() {
+        (String::new(), String::new())
+    } else if let Some((source, flags)) = regexp_info(&pattern_value) {
+        (source, flags)
+    } else {
+        (rt.js_to_string(doc, &pattern_value)?, String::new())
+    };
+    let regex = compile_regex(rt, &source, &flags)?;
+    let chars: Vec<char> = text.chars().collect();
+    if regex.flags.global {
+        let mut items = Vec::new();
+        let mut cursor = 0usize;
+        while cursor <= chars.len() {
+            let Some(found) = find_regex(rt, &regex, &text, cursor)? else {
+                break;
+            };
+            items.push(Value::string(
+                chars[found.start..found.end].iter().collect::<String>(),
+            ));
+            if items.len() > 10_000 {
+                return Err(rt.range_error("regular expression match limit exceeded"));
+            }
+            if found.end == found.start {
+                cursor = found.end + 1;
+            } else {
+                cursor = found.end;
+            }
+        }
+        if items.is_empty() {
+            Ok(Value::Null)
+        } else {
+            Ok(rt.new_array_value(items))
+        }
+    } else {
+        let Some(found) = find_regex(rt, &regex, &text, 0)? else {
+            return Ok(Value::Null);
+        };
+        let mut items = Vec::with_capacity(found.captures.len());
+        for capture in &found.captures {
+            items.push(match capture {
+                Some((start, end)) => Value::string(chars[*start..*end].iter().collect::<String>()),
+                None => Value::Undefined,
+            });
+        }
+        let array = rt.new_array(items);
+        {
+            let mut object = array.borrow_mut();
+            object.set_data("index", Value::Number(found.start as f64));
+            object.set_data("input", Value::string(text));
+            object.set_data("groups", Value::Undefined);
+        }
+        Ok(Value::Object(array))
+    }
+}
+
+fn regex_last_index(rt: &mut Runtime, doc: &mut Document, this: &Value) -> Result<usize, JsError> {
+    let value = rt.get_property(doc, this, "lastIndex")?;
+    let number = rt.js_to_number(doc, &value)?;
+    if number.is_finite() && number > 0.0 {
+        Ok(number.trunc() as usize)
+    } else {
+        Ok(0)
+    }
+}
+
+fn regex_exec_impl(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    this: &Value,
+    args: &[Value],
+) -> Result<Option<Value>, JsError> {
+    let Some((source, flags)) = regexp_info(this) else {
+        return Err(rt.type_error("RegExp method called on a non-RegExp receiver"));
+    };
+    let regex = compile_regex(rt, &source, &flags)?;
+    let input_value = arg(args, 0);
+    let text = rt.js_to_string(doc, &input_value)?;
+    let chars: Vec<char> = text.chars().collect();
+    let start = if regex.flags.global || regex.flags.sticky {
+        regex_last_index(rt, doc, this)?
+    } else {
+        0
+    };
+    let found = find_regex(rt, &regex, &text, start)?;
+    if regex.flags.global || regex.flags.sticky {
+        let next = found.as_ref().map_or(0, |found| found.end);
+        if let Value::Object(object) = this {
+            object
+                .borrow_mut()
+                .set_data("lastIndex", Value::Number(next as f64));
+        }
+    }
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let mut items = Vec::with_capacity(found.captures.len());
+    for capture in &found.captures {
+        items.push(match capture {
+            Some((start, end)) => Value::string(chars[*start..*end].iter().collect::<String>()),
+            None => Value::Undefined,
+        });
+    }
+    let array = rt.new_array(items);
+    {
+        let mut object = array.borrow_mut();
+        object.set_data("index", Value::Number(found.start as f64));
+        object.set_data("input", Value::string(text));
+        object.set_data("groups", Value::Undefined);
+    }
+    Ok(Some(Value::Object(array)))
+}
+
+fn install_regexp(rt: &mut Runtime) {
+    let proto = rt.intrinsics.regexp_proto.clone();
+    let _ = install_constructor(
+        rt,
+        "RegExp",
+        2,
+        &proto,
+        Rc::new(|rt, doc, _this, args| {
+            let pattern_value = arg(args, 0);
+            let flags_value = arg(args, 1);
+            let (source, flags) =
+                if let Some((source, existing_flags)) = regexp_info(&pattern_value) {
+                    let flags = if flags_value.is_undefined() {
+                        existing_flags
+                    } else {
+                        rt.js_to_string(doc, &flags_value)?
+                    };
+                    (source, flags)
+                } else {
+                    let source = if pattern_value.is_undefined() {
+                        String::new()
+                    } else {
+                        rt.js_to_string(doc, &pattern_value)?
+                    };
+                    let flags = if flags_value.is_undefined() {
+                        String::new()
+                    } else {
+                        rt.js_to_string(doc, &flags_value)?
+                    };
+                    (source, flags)
+                };
+            compile_regex(rt, &source, &flags)?;
+            Ok(Value::Object(rt.new_regexp_object(&source, &flags)))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "toString",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let Some((source, flags)) = regexp_info(&this) else {
+                return Err(rt.type_error("RegExp.prototype.toString requires a RegExp receiver"));
+            };
+            let _ = doc;
+            Ok(Value::string(format!("/{source}/{flags}")))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "test",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            Ok(Value::Bool(
+                regex_exec_impl(rt, doc, &this, args)?.is_some(),
+            ))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "exec",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            Ok(regex_exec_impl(rt, doc, &this, args)?.unwrap_or(Value::Null))
+        }),
     );
 }
 

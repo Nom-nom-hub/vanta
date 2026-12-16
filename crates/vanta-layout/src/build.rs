@@ -118,9 +118,12 @@ fn build_element(
     if tag.eq_ignore_ascii_case("img") && kind == BoxKind::Inline {
         kind = BoxKind::InlineBlock;
     }
-    // The root element and out-of-flow boxes are blockified per CSS display rules.
+    // The root element, floated boxes, and out-of-flow boxes are blockified
+    // per CSS display rules.
     if (is_root && kind == BoxKind::Inline)
         || (out_of_flow && matches!(kind, BoxKind::Inline | BoxKind::InlineBlock))
+        || (style.float != vanta_style::Float::None
+            && matches!(kind, BoxKind::Inline | BoxKind::InlineBlock))
     {
         kind = BoxKind::Block;
     }
@@ -205,12 +208,29 @@ fn build_element(
         }
     }
     if kind == BoxKind::Inline && children.iter().any(|child| is_block_level(&boxes[child.0])) {
-        diagnostics.push(LayoutDiagnostic {
-            kind: LayoutDiagnosticKind::UnsupportedBlockInsideInline,
-            node: Some(element),
+        let all_simple = children.iter().all(|child| {
+            let layout_box = &boxes[child.0];
+            !is_block_level(layout_box)
+                || (layout_box.kind == BoxKind::Block
+                    && layout_box
+                        .children
+                        .iter()
+                        .all(|grandchild| !is_block_level(&boxes[grandchild.0])))
         });
-        kind = BoxKind::InlineBlock;
-        boxes[id.0].kind = kind;
+        if all_simple {
+            for child in &children {
+                if is_block_level(&boxes[child.0]) {
+                    boxes[child.0].kind = BoxKind::InlineBlock;
+                }
+            }
+        } else {
+            diagnostics.push(LayoutDiagnostic {
+                kind: LayoutDiagnosticKind::UnsupportedBlockInsideInline,
+                node: Some(element),
+            });
+            kind = BoxKind::InlineBlock;
+            boxes[id.0].kind = kind;
+        }
     }
     boxes[id.0].children = children;
     if matches!(
@@ -326,7 +346,8 @@ fn is_block_level(layout_box: &LayoutBox) -> bool {
 
 fn make_anonymous(parent: BoxId, children: Vec<BoxId>, boxes: &mut Vec<LayoutBox>) -> BoxId {
     let id = BoxId(boxes.len());
-    let style = anonymous_style(&boxes[parent.0].style);
+    let mut style = anonymous_style(&boxes[parent.0].style);
+    style.vertical_align = vanta_style::VerticalAlign::Baseline;
     boxes.push(new_box(
         id,
         None,
@@ -350,7 +371,7 @@ fn wrap_inline_runs(parent: BoxId, boxes: &mut Vec<LayoutBox>) {
     let mut new_children = Vec::new();
     let mut run = Vec::new();
     for child in old_children {
-        if boxes[child.0].out_of_flow {
+        if boxes[child.0].out_of_flow || boxes[child.0].style.float != vanta_style::Float::None {
             flush_run(parent, parent_kind, &mut run, &mut new_children, boxes);
             new_children.push(child);
         } else if is_inline_level(&boxes[child.0]) {
@@ -403,6 +424,8 @@ fn anonymous_style(parent: &ComputedStyle) -> ComputedStyle {
     style.border = Sides::all(zero_border);
     style.box_sizing = BoxSizing::ContentBox;
     style.position = Position::Static;
+    style.float = vanta_style::Float::None;
+    style.clear = vanta_style::Clear::None;
     style.inset = Sides::all(ComputedLengthPercentageAuto::Auto);
     style.overflow_x = Overflow::Visible;
     style.overflow_y = Overflow::Visible;

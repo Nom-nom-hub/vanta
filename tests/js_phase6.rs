@@ -89,7 +89,6 @@ fn syntax_errors_are_negative_tested() {
         ("var x = ;", "unexpected"),
         ("function (", ""),
         ("`template ${x}`", "template"),
-        ("var r = /abc/;", "unexpected token"),
         ("class A {}", "class"),
         ("function* g() { yield 1; }", "generator"),
         ("let [a, b] = values;", "destructuring"),
