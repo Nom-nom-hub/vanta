@@ -1,0 +1,1 @@
+Set-Cookie: sid=x; Domain=example.com; Secure; SameSite=None; Max-Age=3600

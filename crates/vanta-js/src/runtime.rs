@@ -97,6 +97,21 @@ pub(crate) struct CallFrame {
     pub(crate) strict: bool,
 }
 
+/// Default maximum interpreter steps per top-level script or event-loop task.
+pub const DEFAULT_STEP_LIMIT: u64 = 2_000_000;
+
+/// Maximum number of elements accepted for an array length.
+pub const MAX_ARRAY_LENGTH: u32 = 1_000_000;
+
+/// Maximum captured console entries.
+pub const MAX_CONSOLE_ENTRIES: usize = 10_000;
+
+/// Maximum total UTF-8 bytes kept in captured console entries.
+pub const MAX_CONSOLE_BYTES: usize = 1024 * 1024;
+
+/// Maximum UTF-8 bytes stored for one captured console entry.
+pub const MAX_CONSOLE_ENTRY_BYTES: usize = 4096;
+
 /// The JavaScript runtime and event loop state.
 pub struct Runtime {
     pub(crate) global: ObjRef,
@@ -106,7 +121,12 @@ pub struct Runtime {
     pub(crate) max_call_depth: usize,
     pub(crate) max_microtasks_per_checkpoint: usize,
     pub(crate) max_timer_tasks: usize,
+    pub(crate) step_limit: u64,
+    pub(crate) steps_remaining: u64,
+    pub(crate) budget_exhausted: bool,
     pub(crate) console: Vec<ConsoleEntry>,
+    pub(crate) console_bytes: usize,
+    pub(crate) dropped_console_entries: u64,
     pub(crate) uncaught_errors: Vec<JsError>,
     pub(crate) node_cache: HashMap<NodeId, ObjRef>,
     pub(crate) style_cache: HashMap<NodeId, ObjRef>,
@@ -208,7 +228,12 @@ impl Runtime {
             max_call_depth: 256,
             max_microtasks_per_checkpoint: 10_000,
             max_timer_tasks: 10_000,
+            step_limit: DEFAULT_STEP_LIMIT,
+            steps_remaining: DEFAULT_STEP_LIMIT,
+            budget_exhausted: false,
             console: Vec::new(),
+            console_bytes: 0,
+            dropped_console_entries: 0,
             uncaught_errors: Vec::new(),
             node_cache: HashMap::new(),
             style_cache: HashMap::new(),
@@ -250,9 +275,50 @@ impl Runtime {
         &self.uncaught_errors
     }
 
-    /// Clears captured console entries.
+    /// Sets the interpreter step budget used for each top-level script or
+    /// event-loop task. The budget is reset at the start of each task; a value
+    /// of zero makes the next task fail immediately with a `RangeError`.
+    pub fn set_step_limit(&mut self, limit: u64) {
+        self.step_limit = limit;
+        self.steps_remaining = limit;
+        self.budget_exhausted = false;
+    }
+
+    /// Returns the configured interpreter step budget.
+    #[must_use]
+    pub const fn step_limit(&self) -> u64 {
+        self.step_limit
+    }
+
+    /// Returns console entries dropped because a capture limit was reached.
+    #[must_use]
+    pub const fn dropped_console_entries(&self) -> u64 {
+        self.dropped_console_entries
+    }
+
+    /// Returns total UTF-8 bytes currently retained for captured console output.
+    #[must_use]
+    pub const fn console_bytes(&self) -> usize {
+        self.console_bytes
+    }
+
+    /// Returns true when the current task stopped because its step budget ran out.
+    #[must_use]
+    pub const fn budget_exhausted(&self) -> bool {
+        self.budget_exhausted
+    }
+
+    /// Appends a host-originated console message (for example a CSP
+    /// violation). Still subject to the console entry/byte caps.
+    pub fn report_console(&mut self, level: ConsoleLevel, text: impl Into<String>) {
+        self.record_console(level, text.into());
+    }
+
+    /// Clears captured console entries and reset capture counters.
     pub fn clear_console(&mut self) {
         self.console.clear();
+        self.console_bytes = 0;
+        self.dropped_console_entries = 0;
     }
 
     /// Clears recorded uncaught errors.
@@ -266,8 +332,47 @@ impl Runtime {
         self.now_ms
     }
 
-    pub(crate) fn record_console(&mut self, level: ConsoleLevel, text: String) {
+    pub(crate) fn record_console(&mut self, level: ConsoleLevel, mut text: String) {
+        if self.console.len() >= MAX_CONSOLE_ENTRIES {
+            self.dropped_console_entries = self.dropped_console_entries.saturating_add(1);
+            return;
+        }
+        if text.len() > MAX_CONSOLE_ENTRY_BYTES {
+            let mut end = MAX_CONSOLE_ENTRY_BYTES;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.push_str("...");
+        }
+        if self
+            .console_bytes
+            .saturating_add(text.len())
+            .saturating_add(1)
+            > MAX_CONSOLE_BYTES
+        {
+            self.dropped_console_entries = self.dropped_console_entries.saturating_add(1);
+            return;
+        }
+        self.console_bytes = self.console_bytes.saturating_add(text.len() + 1);
         self.console.push(ConsoleEntry { level, text });
+    }
+
+    pub(crate) fn reset_step_budget(&mut self) {
+        self.steps_remaining = self.step_limit;
+        self.budget_exhausted = false;
+    }
+
+    pub(crate) fn consume_step(&mut self) -> Result<(), JsError> {
+        if self.budget_exhausted {
+            return Err(self.make_error(ErrorKind::RangeError, "execution step limit exceeded"));
+        }
+        if self.steps_remaining == 0 {
+            self.budget_exhausted = true;
+            return Err(self.make_error(ErrorKind::RangeError, "execution step limit exceeded"));
+        }
+        self.steps_remaining -= 1;
+        Ok(())
     }
 
     pub(crate) fn report_uncaught(&mut self, error: JsError) {
@@ -597,6 +702,7 @@ impl Runtime {
                 };
                 let mut out = Vec::with_capacity(length);
                 for index in 0..length {
+                    self.consume_step()?;
                     let key = index.to_string();
                     let item = self.get_property(doc, value, &key)?;
                     out.push(item);
@@ -616,6 +722,7 @@ impl Runtime {
         value: &Value,
         key: &str,
     ) -> Result<Value, JsError> {
+        self.consume_step()?;
         match value {
             Value::Null | Value::Undefined => {
                 let name = if value.is_null() { "null" } else { "undefined" };
@@ -729,6 +836,7 @@ impl Runtime {
         value: Value,
         strict: bool,
     ) -> Result<(), JsError> {
+        self.consume_step()?;
         let Value::Object(obj) = base else {
             if strict {
                 return Err(self.type_error(format!(
@@ -745,7 +853,7 @@ impl Runtime {
                     let new_len = match &value {
                         Value::Number(number) if number.is_finite() && *number >= 0.0 => {
                             let floor = number.trunc();
-                            if floor > f64::from(u32::MAX) {
+                            if floor > f64::from(MAX_ARRAY_LENGTH) {
                                 return Err(self.range_error("Invalid array length"));
                             }
                             floor as u32
@@ -764,14 +872,17 @@ impl Runtime {
                     let new_len = index
                         .checked_add(1)
                         .ok_or_else(|| self.range_error("Invalid array length"))?;
+                    if new_len > MAX_ARRAY_LENGTH {
+                        return Err(self.range_error("Invalid array length"));
+                    }
                     if key != "0" && key.starts_with('0') {
                         // non-canonical indices are ordinary string properties
                     } else {
                         borrow.define_property(key, Property::data(value));
-                        if let ObjectKind::Array { length } = &mut borrow.kind {
-                            if new_len > *length {
-                                *length = new_len;
-                            }
+                        if let ObjectKind::Array { length } = &mut borrow.kind
+                            && new_len > *length
+                        {
+                            *length = new_len;
                         }
                         return Ok(());
                     }
@@ -1011,12 +1122,13 @@ impl Runtime {
                             }
                             None => global_borrow.set_data(name.to_string(), value),
                         }
-                    } else if !exists && !has_property {
-                        if let Some(global) = current.borrow().global.clone() {
-                            global
-                                .borrow_mut()
-                                .set_data(name.to_string(), Value::Undefined);
-                        }
+                    } else if !exists
+                        && !has_property
+                        && let Some(global) = current.borrow().global.clone()
+                    {
+                        global
+                            .borrow_mut()
+                            .set_data(name.to_string(), Value::Undefined);
                     }
                 } else if !exists {
                     current.borrow_mut().bindings.insert(
@@ -1027,10 +1139,10 @@ impl Runtime {
                             initialized: true,
                         },
                     );
-                } else if let Some(value) = value {
-                    if let Some(binding) = current.borrow_mut().bindings.get_mut(name) {
-                        binding.value = value;
-                    }
+                } else if let Some(value) = value
+                    && let Some(binding) = current.borrow_mut().bindings.get_mut(name)
+                {
+                    binding.value = value;
                 }
                 return current;
             }

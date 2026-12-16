@@ -16,6 +16,10 @@ pub(crate) struct BuildResult {
     pub diagnostics: Vec<LayoutDiagnostic>,
 }
 
+/// Maximum DOM/box nesting depth accepted before layout returns a typed error
+/// instead of risking call-stack exhaustion on hostile markup.
+pub(crate) const MAX_LAYOUT_DEPTH: usize = 256;
+
 pub(crate) fn build_box_tree(
     document: &Document,
     styles: &StyleTree,
@@ -34,6 +38,7 @@ pub(crate) fn build_box_tree(
         styles,
         root_element,
         None,
+        0,
         &mut boxes,
         &mut diagnostics,
     )?;
@@ -47,14 +52,21 @@ pub(crate) fn build_box_tree(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_element(
     document: &Document,
     styles: &StyleTree,
     element: NodeId,
     parent: Option<BoxId>,
+    depth: usize,
     boxes: &mut Vec<LayoutBox>,
     diagnostics: &mut Vec<LayoutDiagnostic>,
 ) -> Result<Option<BoxId>, LayoutError> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Err(LayoutError::DepthLimitExceeded {
+            limit: MAX_LAYOUT_DEPTH,
+        });
+    }
     let Some(data) = document.element(element) else {
         return Ok(None);
     };
@@ -122,9 +134,15 @@ fn build_element(
                 ));
                 children.push(child_id);
             }
-        } else if let Some(child_id) =
-            build_element(document, styles, child, Some(id), boxes, diagnostics)?
-        {
+        } else if let Some(child_id) = build_element(
+            document,
+            styles,
+            child,
+            Some(id),
+            depth + 1,
+            boxes,
+            diagnostics,
+        )? {
             children.push(child_id);
         }
     }

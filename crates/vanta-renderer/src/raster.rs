@@ -108,11 +108,11 @@ impl Canvas {
         let mut pixels = vec![0u8; len];
         let background = color_to_rgba8(background);
         if background[3] == 255 {
-            for chunk in pixels.chunks_exact_mut(4) {
+            for chunk in pixels.as_chunks_mut::<4>().0 {
                 chunk.copy_from_slice(&background);
             }
         } else if background[3] > 0 {
-            for chunk in pixels.chunks_exact_mut(4) {
+            for chunk in pixels.as_chunks_mut::<4>().0 {
                 paint_pixel(chunk, background);
             }
         }

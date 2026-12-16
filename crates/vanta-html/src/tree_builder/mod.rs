@@ -879,10 +879,10 @@ impl TreeBuilder {
             }
         }
 
-        if self.is_html(target, "template") {
-            if let Some(contents) = self.doc.template_contents(target) {
-                return (contents, None);
-            }
+        if self.is_html(target, "template")
+            && let Some(contents) = self.doc.template_contents(target)
+        {
+            return (contents, None);
         }
         (target, reference)
     }

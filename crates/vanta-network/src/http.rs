@@ -202,7 +202,7 @@ fn validate_header_name(name: &str) -> Result<(), NetworkError> {
 fn validate_header_value(name: &str, value: &str) -> Result<(), NetworkError> {
     if value
         .bytes()
-        .any(|b| b == b'\r' || b == b'\n' || b == 0 || (b < 0x20 && b != b'\t') || b == 0x7f)
+        .any(|b| b == b'\r' || b == b'\n' || b == 0 || (b < 0x20 && b != b'\t') || b >= 0x7f)
     {
         return Err(NetworkError::InvalidHeader {
             name: name.to_string(),
@@ -295,6 +295,41 @@ pub fn encode_request(
     }
     validate_header_name("Host")?;
     validate_header_value("Host", host_header)?;
+    if headers.contains("Transfer-Encoding") {
+        return Err(NetworkError::InvalidHeader {
+            name: "Transfer-Encoding".to_string(),
+            reason: "Transfer-Encoding is not supported on requests".to_string(),
+        });
+    }
+    for forbidden in ["Proxy-Connection", "Keep-Alive", "TE", "Trailer", "Upgrade"] {
+        if headers.contains(forbidden) {
+            return Err(NetworkError::InvalidHeader {
+                name: forbidden.to_string(),
+                reason: "hop-by-hop request header is not allowed".to_string(),
+            });
+        }
+    }
+    if let Some(host) = headers.get("Host")
+        && !host.eq_ignore_ascii_case(host_header)
+    {
+        return Err(NetworkError::InvalidHeader {
+            name: "Host".to_string(),
+            reason: "Host header must match the request URL".to_string(),
+        });
+    }
+    if let Some(length) = headers.get("Content-Length") {
+        let expected = body.map_or(0, <[u8]>::len);
+        let matches = length
+            .trim()
+            .parse::<usize>()
+            .is_ok_and(|value| value == expected);
+        if !matches {
+            return Err(NetworkError::InvalidHeader {
+                name: "Content-Length".to_string(),
+                reason: "Content-Length does not match request body".to_string(),
+            });
+        }
+    }
     let mut out = Vec::with_capacity(256 + body.map_or(0, <[u8]>::len));
     out.extend_from_slice(method.as_str().as_bytes());
     out.push(b' ');
@@ -413,13 +448,15 @@ pub fn read_response_head<R: BufRead>(
     limits: &HttpLimits,
 ) -> Result<ResponseHead, NetworkError> {
     let mut skipped = 0usize;
+    let mut heads_used = 0usize;
     loop {
         let mut total = 0usize;
+        let remaining_head = limits.max_head_bytes.saturating_sub(heads_used);
         let first = read_line_limited(
             reader,
             limits.max_header_line_bytes,
             &mut total,
-            limits.max_head_bytes,
+            remaining_head,
         )?
         .ok_or_else(|| NetworkError::Protocol {
             message: "empty response".to_string(),
@@ -455,7 +492,7 @@ pub fn read_response_head<R: BufRead>(
                 reader,
                 limits.max_header_line_bytes,
                 &mut total,
-                limits.max_head_bytes,
+                limits.max_head_bytes.saturating_sub(heads_used),
             )?
             .ok_or_else(|| NetworkError::Protocol {
                 message: "unexpected EOF in headers".to_string(),
@@ -483,6 +520,7 @@ pub fn read_response_head<R: BufRead>(
             let value = value.trim_matches(|c: char| c == ' ' || c == '\t');
             headers.append(name.to_string(), value.to_string())?;
         }
+        heads_used = heads_used.saturating_add(total);
         if (100..200).contains(&status) {
             skipped += 1;
             if skipped > 4 || status == 101 {
@@ -534,6 +572,26 @@ pub fn read_response_body<R: BufRead>(
 
     let transfer_values = headers.get_all("Transfer-Encoding");
     let content_lengths = headers.get_all("Content-Length");
+    if no_body_status {
+        if !transfer_values.is_empty() {
+            return Err(NetworkError::Protocol {
+                message: "Transfer-Encoding is not valid on a bodyless response".to_string(),
+            });
+        }
+        for value in &content_lengths {
+            let value = value.trim();
+            if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(NetworkError::Protocol {
+                    message: "invalid Content-Length on bodyless response".to_string(),
+                });
+            }
+        }
+        if head.status == 204 && !content_lengths.is_empty() {
+            return Err(NetworkError::Protocol {
+                message: "204 response must not include Content-Length".to_string(),
+            });
+        }
+    }
     let body_bytes = if no_body_status {
         Vec::new()
     } else if !transfer_values.is_empty() {
@@ -647,9 +705,10 @@ fn read_chunked<R: BufRead>(reader: &mut R, limits: &HttpLimits) -> Result<Vec<u
             message: "chunk size overflow".to_string(),
         })?;
         if size == 0 {
-            // Trailer section until an empty line.
+            // Trailer section until an empty line; share the head budget.
+            let mut trailer_total = 0usize;
+            let mut trailer_lines = 0usize;
             loop {
-                let mut trailer_total = 0usize;
                 let trailer = read_line_limited(
                     reader,
                     limits.max_header_line_bytes,
@@ -659,22 +718,36 @@ fn read_chunked<R: BufRead>(reader: &mut R, limits: &HttpLimits) -> Result<Vec<u
                 .ok_or_else(|| NetworkError::Protocol {
                     message: "unexpected EOF in chunk trailers".to_string(),
                 })?;
+                trailer_lines += 1;
+                if trailer_lines > limits.max_headers {
+                    return Err(NetworkError::HeaderLimit {
+                        limit: limits.max_headers,
+                        what: "trailer count",
+                    });
+                }
                 let trailer_text = trim_crlf(trailer, "trailer")?;
                 if trailer_text.is_empty() {
                     return Ok(body);
                 }
             }
         }
-        if body.len() + size > limits.max_body_bytes {
+        let new_len = body
+            .len()
+            .checked_add(size)
+            .ok_or(NetworkError::BodyLimit {
+                limit: limits.max_body_bytes,
+                stage: "encoded",
+            })?;
+        if new_len > limits.max_body_bytes {
             return Err(NetworkError::BodyLimit {
                 limit: limits.max_body_bytes,
                 stage: "encoded",
             });
         }
         let start = body.len();
-        body.resize(start + size, 0);
+        body.resize(new_len, 0);
         reader
-            .read_exact(&mut body[start..])
+            .read_exact(&mut body[start..new_len])
             .map_err(|error| map_io("reading chunk data", &error))?;
         let mut crlf = [0u8; 2];
         reader

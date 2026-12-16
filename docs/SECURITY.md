@@ -266,8 +266,9 @@ no I/O, no script execution, no font-file parsing, and no `unsafe`
    storage with normal profiles.
 8. **Process isolation and sandboxing (Phase 9).** Renderer content runs in a
    less-privileged process with an OS sandbox, brokered network/file access, and
-   site isolation. See ADR-0007. Until then, do not describe the browser as
-   sandboxed.
+   site isolation. See ADR-0007. Phase 9 implemented policy/storage hardening
+   only; sandbox and site isolation remain undelivered. Do not describe the
+   browser as sandboxed.
 9. **Resource limits everywhere.** Every queue, parser, cache, and buffer that
    accepts attacker-controlled size has a limit or a justified streaming bound.
 10. **No secrets in source.** No credentials, tokens, or private keys in code,

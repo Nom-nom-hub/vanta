@@ -101,3 +101,12 @@ its owning crate with safe APIs and no `unsafe` in VANTA code.
   subsystems are not persisted yet.
 - Session restore only restores URLs/titles/active tab; per-tab back/forward
   stacks are not persisted.
+
+## Amendment (Phase 9, 2026-12-16)
+
+`rusqlite` was upgraded from `=0.39.0` to `=0.44.0` (bundled
+`libsqlite3-sys 0.41.0`) to resolve RUSTSEC-2026-0459 / CVE-2026-119375;
+workspace MSRV is now Rust 1.89 (see ADR-0039). Schema version 2 adds the
+origin-keyed `web_storage` table and migrates v1 profiles transactionally.
+`cargo audit` and `cargo deny check` pass on the resulting lockfile
+(`docs/DEPENDENCY_AUDIT.md`). The remainder of this ADR is unchanged.

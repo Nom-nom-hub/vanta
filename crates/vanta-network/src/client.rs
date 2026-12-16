@@ -11,7 +11,7 @@ use rustls::{ClientConnection, StreamOwned};
 
 use crate::cache::{CacheStatus, HttpCache, request_forbids_cache, request_forbids_store};
 use crate::compress::{gunzip, inflate_deflate_body};
-use crate::cookie::CookieJar;
+use crate::cookie::{CookieContext, CookieJar};
 use crate::error::{ErrorClass, NetworkError};
 use crate::http::{
     Headers, HttpLimits, HttpResponse, Method, encode_request, read_response_body,
@@ -64,6 +64,11 @@ pub struct Request {
     pub headers: Headers,
     /// Optional request body.
     pub body: Option<Vec<u8>>,
+    /// SameSite cookie context for this request.
+    pub cookie_context: CookieContext,
+    /// When false, no stored cookies are sent or accepted for this request
+    /// (CORS `credentials: omit` fetch semantics).
+    pub send_cookies: bool,
 }
 
 impl Request {
@@ -77,6 +82,8 @@ impl Request {
             url: Url::parse(url)?,
             headers: Headers::new(),
             body: None,
+            cookie_context: CookieContext::default(),
+            send_cookies: true,
         })
     }
 
@@ -105,6 +112,28 @@ impl Request {
     #[must_use]
     pub fn body(mut self, body: Vec<u8>) -> Self {
         self.body = Some(body);
+        self
+    }
+
+    /// Sets the SameSite cookie request context.
+    #[must_use]
+    pub fn cookie_context(mut self, context: CookieContext) -> Self {
+        self.cookie_context = context;
+        self
+    }
+
+    /// Suppresses sending stored cookies and storing response cookies for this
+    /// request (CORS credentials mode `omit`).
+    #[must_use]
+    pub fn omit_cookies(mut self) -> Self {
+        self.send_cookies = false;
+        self
+    }
+
+    /// Clears cookie suppression.
+    #[must_use]
+    pub fn send_cookies(mut self) -> Self {
+        self.send_cookies = true;
         self
     }
 }
@@ -391,6 +420,8 @@ impl Client {
         let mut url = request.url.without_fragment();
         let mut headers = request.headers;
         let mut body = request.body;
+        let cookie_context = request.cookie_context;
+        let send_cookies = request.send_cookies;
         let mut redirect_count = 0usize;
         let mut timing = RequestTiming::default();
         let mut visited = HashSet::new();
@@ -409,30 +440,38 @@ impl Client {
 
             let request_forbids = request_forbids_cache(&headers);
             let cache_enabled = self.cache.is_enabled() && method == Method::Get;
+            let request_has_cookies = headers.contains("Cookie")
+                || (send_cookies
+                    && self
+                        .cookies
+                        .cookie_header_with_context(&url, true, &cookie_context)
+                        .is_some());
             let mut conditional: Option<(Option<String>, Option<String>)> = None;
-            if cache_enabled && !request_forbids {
-                if let Some(entry) = self.cache.lookup(&url, &headers) {
-                    if entry.is_fresh(Instant::now()) {
-                        let status = entry.status();
-                        let headers = entry.headers().clone();
-                        let body = entry.body().to_vec();
-                        timing.total = overall_start.elapsed();
-                        return Ok(Response {
-                            status,
-                            headers,
-                            body,
-                            final_url: url,
-                            redirect_count,
-                            cache_status: CacheStatus::Hit,
-                            timing,
-                        });
-                    }
-                    if entry.etag().is_some() || entry.last_modified().is_some() {
-                        conditional = Some((
-                            entry.etag().map(str::to_string),
-                            entry.last_modified().map(str::to_string),
-                        ));
-                    }
+            if cache_enabled
+                && !request_forbids
+                && !request_has_cookies
+                && let Some(entry) = self.cache.lookup(&url, &headers)
+            {
+                if entry.is_fresh(Instant::now()) {
+                    let status = entry.status();
+                    let headers = entry.headers().clone();
+                    let body = entry.body().to_vec();
+                    timing.total = overall_start.elapsed();
+                    return Ok(Response {
+                        status,
+                        headers,
+                        body,
+                        final_url: url,
+                        redirect_count,
+                        cache_status: CacheStatus::Hit,
+                        timing,
+                    });
+                }
+                if entry.etag().is_some() || entry.last_modified().is_some() {
+                    conditional = Some((
+                        entry.etag().map(str::to_string),
+                        entry.last_modified().map(str::to_string),
+                    ));
                 }
             }
 
@@ -445,8 +484,11 @@ impl Client {
                     send_headers.set("If-Modified-Since", last_modified.clone())?;
                 }
             }
-            if !send_headers.contains("Cookie")
-                && let Some(cookie) = self.cookies.cookie_header(&url, true)
+            if send_cookies
+                && !send_headers.contains("Cookie")
+                && let Some(cookie) =
+                    self.cookies
+                        .cookie_header_with_context(&url, true, &cookie_context)
             {
                 send_headers.set("Cookie", cookie)?;
             }
@@ -454,7 +496,9 @@ impl Client {
             let (wire, hop_timing) =
                 self.send_request(method, &url, &send_headers, body.as_deref(), overall_start)?;
             timing.add(&hop_timing);
-            self.cookies.store_from_headers(&url, wire.headers());
+            if send_cookies {
+                self.cookies.store_from_headers(&url, wire.headers());
+            }
 
             if is_redirect(wire.status())
                 && let Some(location) = wire.headers().get("Location")
@@ -539,11 +583,15 @@ impl Client {
             }
 
             let decoded_body = decode_content(&wire, method, &self.options.limits)?;
+            let response_has_set_cookie = wire.headers().contains("Set-Cookie");
             if cache_enabled
                 && !request_forbids_store(&headers)
                 && !headers.contains("Authorization")
+                && !request_has_cookies
+                && !response_has_set_cookie
             {
                 let mut sanitized = wire.headers().clone();
+                sanitized.remove("Set-Cookie");
                 if wire.headers().contains("Content-Encoding") {
                     sanitized.remove("Content-Encoding");
                     sanitized.remove("Content-Length");

@@ -48,10 +48,10 @@ fn cpu_model() -> String {
         return "unknown".to_string();
     };
     for line in info.lines() {
-        if let Some(value) = line.strip_prefix("model name") {
-            if let Some((_, value)) = value.split_once(':') {
-                return value.trim().to_string();
-            }
+        if let Some(value) = line.strip_prefix("model name")
+            && let Some((_, value)) = value.split_once(':')
+        {
+            return value.trim().to_string();
         }
     }
     "unknown".to_string()

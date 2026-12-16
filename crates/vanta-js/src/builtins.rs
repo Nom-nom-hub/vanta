@@ -8,7 +8,7 @@ use vanta_dom::Document;
 use crate::dom;
 use crate::error::JsError;
 use crate::json;
-use crate::runtime::{ConsoleLevel, ErrorKind, Runtime};
+use crate::runtime::{ConsoleLevel, ErrorKind, MAX_ARRAY_LENGTH, Runtime};
 use crate::value::{
     BoundData, HostObject, NativeFn, ObjRef, Object, ObjectKind, PromiseData, Property, Value,
     number_to_string,
@@ -551,7 +551,10 @@ fn array_length(rt: &mut Runtime, doc: &mut Document, value: &Value) -> Result<u
     if !length.is_finite() || length <= 0.0 {
         return Ok(0);
     }
-    Ok((length.min(u32::MAX as f64) as usize).min(10_000_000))
+    if length > f64::from(MAX_ARRAY_LENGTH) {
+        return Err(rt.range_error("array length exceeds the supported limit"));
+    }
+    Ok(length as usize)
 }
 
 fn normalize_index(index: i64, length: usize) -> usize {
@@ -571,21 +574,21 @@ fn install_array(rt: &mut Runtime) {
         1,
         &proto,
         Rc::new(|rt, doc, _this, args| {
-            if args.len() == 1 {
-                if let Value::Number(number) = args[0] {
-                    if !number.is_finite()
-                        || number < 0.0
-                        || number.fract() != 0.0
-                        || number > f64::from(u32::MAX)
-                    {
-                        return Err(rt.range_error("Invalid array length"));
-                    }
-                    let length = number as u32;
-                    let mut object = Object::array(Some(rt.intrinsics.array_proto.clone()), length);
-                    object.class = "Array".to_string();
-                    let _ = doc;
-                    return Ok(Value::Object(Rc::new(RefCell::new(object))));
+            if args.len() == 1
+                && let Value::Number(number) = args[0]
+            {
+                if !number.is_finite()
+                    || number < 0.0
+                    || number.fract() != 0.0
+                    || number > f64::from(MAX_ARRAY_LENGTH)
+                {
+                    return Err(rt.range_error("Invalid array length"));
                 }
+                let length = number as u32;
+                let mut object = Object::array(Some(rt.intrinsics.array_proto.clone()), length);
+                object.class = "Array".to_string();
+                let _ = doc;
+                return Ok(Value::Object(Rc::new(RefCell::new(object))));
             }
             Ok(rt.new_array_value(args.to_vec()))
         }),
@@ -1042,48 +1045,81 @@ fn install_array(rt: &mut Runtime) {
             for index in 0..length {
                 items.push(rt.get_property(doc, &target, &index.to_string())?);
             }
-            // Stable insertion sort so comparison callbacks can return errors.
-            let mut sorted: Vec<Value> = Vec::with_capacity(items.len());
-            for item in items {
-                let mut position = sorted.len();
-                while position > 0 {
-                    let previous = &sorted[position - 1];
-                    let order = match &compare {
-                        Some(callback) => {
-                            let result = rt.call_value(
-                                doc,
-                                callback,
-                                Value::Undefined,
-                                &[previous.clone(), item.clone()],
-                            )?;
-                            rt.js_to_number(doc, &result)?
-                        }
-                        None => {
-                            let left = string_sort_key(rt, doc, previous)?;
-                            let right = string_sort_key(rt, doc, &item)?;
-                            if left < right {
-                                -1.0
-                            } else if left > right {
-                                1.0
-                            } else {
-                                0.0
-                            }
-                        }
-                    };
-                    if order > 0.0 {
-                        position -= 1;
-                    } else {
-                        break;
-                    }
-                }
-                sorted.insert(position, item);
-            }
-            for (index, item) in sorted.into_iter().enumerate() {
+            // Stable O(n log n) merge sort; comparator errors propagate.
+            merge_sort_values(rt, doc, &mut items, &compare)?;
+            for (index, item) in items.into_iter().enumerate() {
                 rt.set_property(doc, &target, &index.to_string(), item, true)?;
             }
             Ok(target)
         }),
     );
+}
+
+fn merge_sort_values(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    items: &mut [Value],
+    compare: &Option<Value>,
+) -> Result<(), JsError> {
+    if items.len() <= 1 {
+        return Ok(());
+    }
+    let mid = items.len() / 2;
+    merge_sort_values(rt, doc, &mut items[..mid], compare)?;
+    merge_sort_values(rt, doc, &mut items[mid..], compare)?;
+    let left = items[..mid].to_vec();
+    let right = items[mid..].to_vec();
+    let mut left_index = 0usize;
+    let mut right_index = 0usize;
+    let mut out_index = 0usize;
+    while left_index < left.len() && right_index < right.len() {
+        rt.consume_step()?;
+        let order = compare_sort_values(rt, doc, &left[left_index], &right[right_index], compare)?;
+        if order == std::cmp::Ordering::Greater {
+            items[out_index] = right[right_index].clone();
+            right_index += 1;
+        } else {
+            // Equal values take the left item first to keep the sort stable.
+            items[out_index] = left[left_index].clone();
+            left_index += 1;
+        }
+        out_index += 1;
+    }
+    if left_index < left.len() {
+        items[out_index..].clone_from_slice(&left[left_index..]);
+    } else if right_index < right.len() {
+        items[out_index..].clone_from_slice(&right[right_index..]);
+    }
+    Ok(())
+}
+
+fn compare_sort_values(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    left: &Value,
+    right: &Value,
+    compare: &Option<Value>,
+) -> Result<std::cmp::Ordering, JsError> {
+    if let Some(callback) = compare {
+        let result = rt.call_value(
+            doc,
+            callback,
+            Value::Undefined,
+            &[left.clone(), right.clone()],
+        )?;
+        let number = rt.js_to_number(doc, &result)?;
+        if number < 0.0 {
+            Ok(std::cmp::Ordering::Less)
+        } else if number > 0.0 {
+            Ok(std::cmp::Ordering::Greater)
+        } else {
+            Ok(std::cmp::Ordering::Equal)
+        }
+    } else {
+        let left_key = string_sort_key(rt, doc, left)?;
+        let right_key = string_sort_key(rt, doc, right)?;
+        Ok(left_key.cmp(&right_key))
+    }
 }
 
 fn string_sort_key(rt: &mut Runtime, doc: &mut Document, value: &Value) -> Result<String, JsError> {

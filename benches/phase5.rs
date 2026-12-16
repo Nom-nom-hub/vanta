@@ -193,8 +193,10 @@ fn main() {
     assert!(
         canvas
             .pixels()
-            .chunks_exact(4)
-            .any(|pixel| pixel != [255, 255, 255, 255]),
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| *pixel != [255, 255, 255, 255]),
         "medium page must contain painted pixels"
     );
     let mut tiny_canvas =

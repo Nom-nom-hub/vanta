@@ -293,3 +293,18 @@ SQLite schema version 1 (`PRAGMA user_version = 1`, ADR-0036):
   cheaper than a full repaint; GPU presentation is full-list on damage.
 - No window or process isolation, site isolation, CSP, permissions, or
   sandbox; browser chrome boundaries are enforced by draw order/clipping only.
+
+## 11. Phase 9 security integration update (2026-12-16)
+
+- `vanta-loader` parses enforcing CSP from document headers and meta tags,
+  screens planned stylesheets/scripts for CSP and mixed content, enforces
+  `crossorigin` CORS responses, and logs typed violations to the console.
+- Browser navigation passes link-click initiator site context for SameSite
+  cookies; page views expose `localStorage`/`sessionStorage` scoped to the
+  document origin with SQLite v2 persistence for localStorage.
+- `vanta-headless` (root binary) loads real URLs over the TLS-verifying stack,
+  renders a 1024×768 CPU PNG, and writes a text summary; the seven-page final
+  run is in `docs/COMPATIBILITY_PHASE9.md`.
+- Isolation remains single-process: no sandbox, site-isolated renderer, or
+  permissions UI exists. CSP hash/strict-dynamic/report-only/frame-ancestors
+  and inline style attributes are not enforced. See ADR-0037–ADR-0040.

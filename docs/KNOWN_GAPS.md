@@ -1,10 +1,10 @@
-# Known Gaps — Phase 7 (Networking) with Phases 1–6
+# Known Gaps — Phase 9 with Phases 1–8
 
-Status date: 2026-12-16. This file lists what the Phase 7 networking stack and
-loader, Phase 6 JavaScript engine, Phase 5 renderer, Phase 4 layout, and Phase
-3 CSS/style do not do, and where Phases 1–2 still have measured failures.
-Nothing here is claimed as working. Scope decisions are in ADR-0014 through
-ADR-0032.
+Status date: 2026-12-16. This file lists what the Phase 7–9 networking stack,
+loader, security layer, browser shell/storage, Phase 6 JavaScript engine, Phase
+5 renderer, Phase 4 layout, and Phase 3 CSS/style do not do, and where Phases
+1–2 still have measured failures. Nothing here is claimed as working. Scope
+decisions are in ADR-0014 through ADR-0040.
 
 ## 1. Missing capabilities
 
@@ -462,3 +462,46 @@ startup, memory-per-tab, or binary-size measurement was taken.
   shell tests (TLS failure paths use a local handshake-failure server; HTTPS
   success is covered only in Phase 7 network/loader tests, not via the window
   session).
+
+## Phase 9 security and real-site gaps
+
+- **Isolation is not delivered:** the browser is still a single process with one
+  UI/page thread, one network worker, no OS sandbox, no site-isolated renderer,
+  no permissions UI or permission policy, and no crash recovery. This is
+  stated plainly in `docs/specs/09-security-and-real-sites.md` and ADR-0040.
+- **CSP subset:** enforced for document scripts/styles and loader resources;
+  hashes, `strict-dynamic`, `report-only`, `frame-ancestors`, Trusted Types,
+  inline style attributes, `eval`/`new Function` blocking beyond script
+  insertion checks, and reporting endpoints are not implemented. Inline
+  `<style>` elements are checked (nonce-aware) but `style` attributes are not.
+- **CORS/same-origin:** checks apply to loader subresources with `crossorigin`
+  metadata; there is no JS Fetch/XHR, no preflight issuance (only validation
+  API), no redirect CORS method rewrite, and no `no-cors` opaque filtering
+  beyond rejecting disallowed cross-origin requests. Only simple GET loading
+  exists.
+- **Mixed content/secure context:** active mixed content is blocked and
+  `upgrade-insecure-requests` is honored; passive mixed content (images/media)
+  is not applicable because images/media are not loaded. `navigator`/powerful
+  APIs are largely absent, so only `window.isSecureContext`/helpers exist.
+- **Cookies/cache:** SameSite uses schemeful site and top-level link/navigation
+  contexts; partitioned cookies (CHIPS), persistent cookie/cache storage,
+  HSTS, cookie prefixes beyond `__Secure-`/`__Host-`, and cache invalidation
+  on unsafe methods remain absent. Cache entries are still in-memory.
+- **Request encoder residual (F-18 fixed; F-19 open):** caller headers are
+  validated (Host/Content-Length/hop-by-hop/non-ASCII), but one unusable
+  system trust certificate still disables the whole system trust store
+  (fail-closed, no verification bypass).
+- **Web Storage:** localStorage persists in SQLite schema v2 per origin and
+  sessionStorage is in-memory; no quota/eviction beyond key/value limits,
+  no storage events, no IndexedDB/Cache Storage, no private-profile cleanup.
+- **Availability limits:** JS step budget is deterministic per top-level
+  execution, not a wall-clock interrupt; layout depth limit is 256; array and
+  console caps bound memory but do not replace a real GC or memory limit.
+- **Dependencies/fuzzing:** `cargo audit` and `cargo deny check` pass and five
+  fuzz targets ran for 10 seconds each; there is no long-running fuzzing/CI
+  corpus, no MSRV CI matrix beyond local Rust 1.89+ build, and no proof of
+  absence of bugs.
+- **Real pages:** seven sites were fetched and rendered headlessly; real JS
+  subset failures, missing resources, and CSP blocks remain (see
+  `docs/COMPATIBILITY_PHASE9.md`). No interactive browser-window session,
+  GPU path, or modern-site compatibility claim was verified.

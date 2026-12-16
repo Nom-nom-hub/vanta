@@ -221,7 +221,7 @@ pub fn decode_png(bytes: &[u8], limits: &ImageLimits) -> Result<Image, ImageErro
                     return Err(ImageError::InvalidPalette);
                 }
                 let mut entries = Vec::with_capacity(data.len() / 3);
-                for chunk in data.chunks_exact(3) {
+                for chunk in data.as_chunks::<3>().0 {
                     entries.push([chunk[0], chunk[1], chunk[2]]);
                 }
                 palette = Some(entries);

@@ -121,10 +121,10 @@ pub(crate) fn quirks_mode_for_doctype(token: &DoctypeToken) -> QuirksMode {
         }
     }
 
-    if let Some(system) = system_id.as_deref() {
-        if system == "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd" {
-            return QuirksMode::Quirks;
-        }
+    if let Some(system) = system_id.as_deref()
+        && system == "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd"
+    {
+        return QuirksMode::Quirks;
     }
 
     QuirksMode::NoQuirks

@@ -9,6 +9,7 @@ members = [
     "crates/vanta-renderer",
     "crates/vanta-js",
     "crates/vanta-network",
+    "crates/vanta-security",
     "crates/vanta-loader",
     "crates/vanta-storage",
     "crates/vanta-browser",
@@ -19,7 +20,7 @@ resolver = "2"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MIT"
 authors = ["Nom-nom-hub"]
 repository = "https://github.com/Nom-nom-hub/vanta"
@@ -45,6 +46,7 @@ vanta-layout = { path = "crates/vanta-layout" }
 vanta-renderer = { path = "crates/vanta-renderer" }
 vanta-js = { path = "crates/vanta-js" }
 vanta-network = { path = "crates/vanta-network" }
+vanta-security = { path = "crates/vanta-security" }
 vanta-loader = { path = "crates/vanta-loader" }
 vanta-storage = { path = "crates/vanta-storage" }
 vanta-browser = { path = "crates/vanta-browser" }

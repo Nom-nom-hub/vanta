@@ -13,4 +13,5 @@ vanta-dom = { path = "../vanta-dom" }
 vanta-html = { path = "../vanta-html" }
 vanta-js = { path = "../vanta-js" }
 vanta-network = { path = "../vanta-network" }
+vanta-security = { path = "../vanta-security" }
 vanta-style = { path = "../vanta-style" }

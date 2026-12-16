@@ -1,11 +1,12 @@
 # VANTA Architecture
 
-Status: updated with Phase 8 implementation status (2026-12-16). Phases 0–8
-are implemented for their documented scopes; Phase 9 is planned. The Phase 8
-winit/GPU window path compiles and passes clippy but was not executed on the
-display-less build VM; headless browser behavior is tested. Layout, renderer,
-JavaScript, networking, and the Phase 8 shell/storage have explicit documented
-gaps in [KNOWN_GAPS.md](KNOWN_GAPS.md).
+Status: updated with Phase 9 implementation status (2026-12-16). Phases 0–9
+are implemented for their documented scopes; Phase 9's sandbox, permissions,
+and site-isolated processes are explicitly not delivered. The winit/GPU window
+path compiles and passes clippy but was not executed on the display-less build
+VM; headless browser behavior and real-URL headless runs are tested. Layout,
+renderer, JavaScript, networking, security, and the shell/storage have explicit
+documented gaps in [KNOWN_GAPS.md](KNOWN_GAPS.md).
 
 This document describes the whole browser architecture and clearly separates
 what exists in Phase 1 from what is planned. A subsystem described as
@@ -122,8 +123,12 @@ items.
 | --- | --- | --- | --- |
 | `vanta-testing` | 3+ | Shared test fixtures, conformance runners, snapshot helpers. Development only. | Test-only crates; never a runtime dependency |
 
-The Phase 8 crates (`vanta-storage`, `vanta-browser`, `vanta-app`) are active
-above; the planned table keeps only future crates and refinement notes. Any
+The Phase 8–9 crates (`vanta-security`, `vanta-storage`, `vanta-browser`,
+`vanta-app`) are active above; `vanta-security` depends only on
+`vanta-network` and has no third-party dependencies. Storage schema is v2
+(`web_storage`), MSRV is Rust 1.89, and `vanta-security` enforces CSP/CORS/
+mixed-content for loader resources only (no JS fetch). The planned table keeps
+only future crates and refinement notes. Any
 later split must preserve the dependency rules below.
 
 ## 4. Ownership and dependency rules

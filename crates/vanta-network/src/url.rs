@@ -136,13 +136,10 @@ impl Url {
         if let Some(q) = query {
             validate_component(q, input, "query")?;
         }
-        let fragment = fragment.map(|f| {
-            if validate_component(f, input, "fragment").is_ok() {
-                f.to_string()
-            } else {
-                String::new()
-            }
-        });
+        if let Some(f) = fragment {
+            validate_component(f, input, "fragment")?;
+        }
+        let fragment = fragment.map(str::to_string);
         let path = remove_dot_segments(&path);
         let query = query.map(str::to_string).filter(|q| !q.is_empty());
         let fragment = fragment.filter(|f| !f.is_empty());
@@ -270,6 +267,12 @@ impl Url {
         }
         let (before_fragment, fragment) = split_once_char(reference, '#');
         let (path_ref, query_ref) = split_once_char(before_fragment, '?');
+        if let Some(fragment) = fragment {
+            validate_component(fragment, reference, "fragment")?;
+        }
+        if let Some(query) = query_ref {
+            validate_component(query, reference, "query")?;
+        }
         let mut out = self.clone();
         out.fragment = fragment.map(str::to_string).filter(|f| !f.is_empty());
         if path_ref.is_empty() {
@@ -329,17 +332,17 @@ fn parse_authority(
         };
         let host = &rest[..close];
         let after = &rest[close + 1..];
-        if !host.contains(':')
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
-        {
+        if !host.contains(':') {
             return Err(NetworkError::invalid_url(input, "invalid IPv6 host"));
         }
+        let parsed: std::net::Ipv6Addr = host
+            .parse()
+            .map_err(|_| NetworkError::invalid_url(input, "invalid IPv6 host"))?;
+        let host = parsed.to_string();
         if after.is_empty() {
-            (host.to_string(), None)
+            (host, None)
         } else if let Some(port) = after.strip_prefix(':') {
-            (host.to_string(), Some(port))
+            (host, Some(port))
         } else {
             return Err(NetworkError::invalid_url(
                 input,

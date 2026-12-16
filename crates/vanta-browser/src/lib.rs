@@ -11,6 +11,7 @@ mod compose;
 mod error;
 mod navigation;
 mod page;
+mod web_storage;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,9 +20,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vanta_layout::Rect;
 use vanta_layout::Size;
-use vanta_loader::{LoadedPage, PageLoadOptions, assemble_page, prepare_document};
-use vanta_network::Url;
+use vanta_loader::{
+    FetchOutcome, LoadedPage, PageLoadOptions, PreparedDocument, WebStorageSetup,
+    assemble_page_with_storage, prepare_document,
+};
+use vanta_network::{CookieContext, Url};
 use vanta_renderer::{Canvas, DamageTracker, DisplayList, ImageStore, PaintStats};
+use vanta_security::cors::format_origin;
 use vanta_storage::{HistoryEntry, ProfileDb, SessionSnapshot, SessionTab, StorageError};
 use vanta_style::Color;
 
@@ -32,6 +37,7 @@ pub use chrome::{
 pub use compose::{FrameInput, TabLabel, compose_frame, fit_text, measure_text};
 pub use error::{BrowserError, LoadError};
 pub use page::{MouseUpResult, PageView};
+use web_storage::SharedWebStorage;
 
 use chrome::ChromeHit as Hit;
 use compose::FrameInput as ComposeInput;
@@ -350,6 +356,7 @@ pub struct BrowserSession {
     frame_dirty: bool,
     damage: DamageTracker,
     canvas: Option<Canvas>,
+    web_storage: SharedWebStorage,
 }
 
 impl BrowserSession {
@@ -439,6 +446,7 @@ impl BrowserSession {
             frame_dirty: true,
             damage: DamageTracker::new(),
             canvas: None,
+            web_storage: SharedWebStorage::new(),
         };
         session.mark_full_damage();
         // Restored active tab loads eagerly; other restored tabs stay lazy.
@@ -737,6 +745,7 @@ impl BrowserSession {
         for event in events {
             changed |= self.handle_worker_event(event);
         }
+        self.flush_web_storage();
         changed
     }
 
@@ -792,11 +801,7 @@ impl BrowserSession {
                         let prepared = prepare_document(fetched, &self.page_options);
                         if prepared.plan.fetches.is_empty() {
                             self.pending.remove(&job_id);
-                            let loaded = assemble_page(
-                                prepared,
-                                Vec::new(),
-                                self.page_options.execute_scripts,
-                            );
+                            let loaded = self.assemble_with_storage(prepared, Vec::new());
                             self.install_loaded(tab_id, loaded);
                             return true;
                         }
@@ -842,9 +847,45 @@ impl BrowserSession {
                     );
                     return true;
                 };
-                let loaded = assemble_page(prepared, outcomes, self.page_options.execute_scripts);
+                let loaded = self.assemble_with_storage(prepared, outcomes);
                 self.install_loaded(pending.tab_id, loaded);
                 true
+            }
+        }
+    }
+
+    fn assemble_with_storage(
+        &mut self,
+        prepared: PreparedDocument,
+        outcomes: Vec<FetchOutcome>,
+    ) -> LoadedPage {
+        let origin = format_origin(&prepared.final_url.origin());
+        self.flush_web_storage();
+        if let Some(profile) = &self.profile {
+            let result = self.web_storage.load_origin(profile, &origin);
+            if let Err(error) = result {
+                self.storage_error = Some(error.to_string());
+            }
+        }
+        let setup = WebStorageSetup {
+            origin,
+            host: self.web_storage.host(),
+        };
+        let loaded = assemble_page_with_storage(
+            prepared,
+            outcomes,
+            self.page_options.execute_scripts,
+            Some(setup),
+        );
+        self.flush_web_storage();
+        loaded
+    }
+
+    fn flush_web_storage(&mut self) {
+        if let Some(profile) = &mut self.profile {
+            let storage = &self.web_storage;
+            if let Err(error) = storage.flush(profile) {
+                self.storage_error = Some(error.to_string());
             }
         }
     }
@@ -1046,22 +1087,20 @@ impl BrowserSession {
         let restored_url = self.tabs[index].requested_url.clone();
         let is_restored = self.tabs[index].state == TabState::Restored;
         self.mark_full_damage();
-        if is_restored {
-            if let Some(url_text) = restored_url {
-                match Url::parse(&url_text) {
-                    Ok(url) => {
-                        self.start_navigation(index, url, false);
-                    }
-                    Err(error) => {
-                        let tab_id = self.tabs[index].id;
-                        self.set_tab_error(
-                            tab_id,
-                            LoadError::Network {
-                                url: url_text,
-                                error,
-                            },
-                        );
-                    }
+        if is_restored && let Some(url_text) = restored_url {
+            match Url::parse(&url_text) {
+                Ok(url) => {
+                    self.start_navigation(index, url, false);
+                }
+                Err(error) => {
+                    let tab_id = self.tabs[index].id;
+                    self.set_tab_error(
+                        tab_id,
+                        LoadError::Network {
+                            url: url_text,
+                            error,
+                        },
+                    );
                 }
             }
         }
@@ -1121,6 +1160,16 @@ impl BrowserSession {
     }
 
     fn start_navigation(&mut self, index: usize, url: Url, record_history: bool) {
+        self.start_navigation_with_context(index, url, record_history, None);
+    }
+
+    fn start_navigation_with_context(
+        &mut self,
+        index: usize,
+        url: Url,
+        record_history: bool,
+        context: Option<CookieContext>,
+    ) {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -1151,7 +1200,7 @@ impl BrowserSession {
         );
         let send_result = match &self.worker {
             Some(worker) => worker
-                .fetch_document(job_id, url)
+                .fetch_document(job_id, url, context.unwrap_or_default())
                 .map_err(|message| LoadError::Internal { message }),
             None => Err(LoadError::Internal {
                 message: self
@@ -1510,9 +1559,15 @@ impl BrowserSession {
             page.mouse_up(x - content.x, y - content.y)
         };
         let mut changed = result.changed;
+        self.flush_web_storage();
         self.mark_page_damage();
         if let Some(link) = result.link {
-            self.start_navigation(active, link, true);
+            let context = self.tabs[active]
+                .current_url
+                .as_deref()
+                .and_then(|url| Url::parse(url).ok())
+                .map(|document| CookieContext::top_level_from(&document, true));
+            self.start_navigation_with_context(active, link, true, context);
             changed = true;
         }
         changed

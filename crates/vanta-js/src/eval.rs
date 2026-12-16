@@ -58,6 +58,7 @@ impl Runtime {
                 ));
             }
         };
+        self.reset_step_budget();
         let global_env = self.global_env.clone();
         let saved_env = self.env.clone();
         self.env = global_env.clone();
@@ -77,7 +78,9 @@ impl Runtime {
         })();
         self.pop_frame();
         self.env = saved_env;
-        self.drain_microtasks(doc);
+        if !self.budget_exhausted {
+            self.drain_microtasks(doc);
+        }
         result
     }
 
@@ -166,6 +169,7 @@ impl Runtime {
         doc: &mut Document,
         stmt: &Stmt,
     ) -> Result<Control, JsError> {
+        self.consume_step()?;
         self.set_span(stmt.span);
         match &stmt.kind {
             StmtKind::Empty | StmtKind::Debugger => Ok(Control::Normal(Value::Undefined)),
@@ -369,6 +373,7 @@ impl Runtime {
         label: Option<&str>,
     ) -> Result<Control, JsError> {
         loop {
+            self.consume_step()?;
             let condition = self.eval_expr(doc, test)?;
             if !condition.truthy() {
                 break;
@@ -391,6 +396,7 @@ impl Runtime {
         label: Option<&str>,
     ) -> Result<Control, JsError> {
         loop {
+            self.consume_step()?;
             let flow = self.exec_stmt(doc, body)?;
             match self.loop_flow(flow, label)? {
                 None => {}
@@ -463,6 +469,7 @@ impl Runtime {
         self.env = current_env.clone();
         let result = (|| -> Result<Control, JsError> {
             loop {
+                self.consume_step()?;
                 if let Some(test) = test {
                     let condition = self.eval_expr(doc, test)?;
                     if !condition.truthy() {
@@ -520,6 +527,7 @@ impl Runtime {
         let saved_env = self.env.clone();
         let result = (|| -> Result<Control, JsError> {
             for item in items {
+                self.consume_step()?;
                 let iteration_env = match kind {
                     Some(VarKind::Let) | Some(VarKind::Const) => {
                         let env = Env::block(saved_env.clone());
@@ -586,7 +594,11 @@ impl Runtime {
         let mut outcome = match self.exec_block(doc, block) {
             Ok(control) => Ok(control),
             Err(error) => {
-                if let Some((param, catch_body)) = catch {
+                // The step-budget error is uncatchable so a thrown budget
+                // cannot be swallowed and looped on by hostile script code.
+                if self.budget_exhausted {
+                    Err(error)
+                } else if let Some((param, catch_body)) = catch {
                     let saved_env = self.env.clone();
                     let catch_env = Env::block(saved_env.clone());
                     if let Some(name) = param {
@@ -672,6 +684,7 @@ impl Runtime {
     }
 
     pub(crate) fn eval_expr(&mut self, doc: &mut Document, expr: &Expr) -> Result<Value, JsError> {
+        self.consume_step()?;
         self.set_span(expr.span);
         match &expr.kind {
             ExprKind::Number(value) => Ok(Value::Number(*value)),
@@ -681,6 +694,9 @@ impl Runtime {
             ExprKind::This => Ok(self.current_this()),
             ExprKind::Ident(name) => self.get_identifier(doc, name),
             ExprKind::Array(elements) => {
+                if elements.len() > crate::runtime::MAX_ARRAY_LENGTH as usize {
+                    return Err(self.range_error("array length exceeds the supported limit"));
+                }
                 let array_proto = self.intrinsics.array_proto.clone();
                 let mut object = Object::array(Some(array_proto), 0);
                 for (index, element) in elements.iter().enumerate() {

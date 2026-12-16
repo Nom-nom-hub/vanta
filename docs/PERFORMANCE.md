@@ -400,3 +400,26 @@ Observations:
 - Not measured: real window startup, idle CPU, memory per tab/process, real
   disk profile open/write latency, GPU frame time, compile time/binary size
   delta from bundled SQLite, or navigation over a real network.
+
+## Phase 9 headless real-page measurements (2026-12-16)
+
+Measured on the shared VM with `vanta-headless` (release build, 1024×768 CPU
+rasterizer, TLS verification on). Times are wall-clock load+render from the
+tool's summary output; no retry/median was computed, so treat them as one-run
+observations, not benchmarks. Full output paths and console/error details are
+in `docs/COMPATIBILITY_PHASE9.md`.
+
+| URL | Result | ms | Layout nodes | Errors |
+| --- | --- | ---: | ---: | ---: |
+| https://example.com/ | HTTP 200, PNG written | 675.132 | 16 | 1 |
+| https://en.wikipedia.org/wiki/Web_browser | HTTP 200, PNG written | 9560.717 | 19459 | 2 |
+| https://www.rust-lang.org/ | HTTP 200, PNG written | 733.400 | 639 | 3 |
+| https://developer.mozilla.org/en-US/ | HTTP 200, PNG written | 592.365 | 1987 | 1 (CSP) |
+| https://news.ycombinator.com/ | HTTP 200, PNG written | 1182.593 | 1201 | 1 |
+| https://www.bbc.com/news | HTTP 200, PNG written | 3785.669 | 1729 | 48 |
+| https://www.gnu.org/software/ | HTTP 200, PNG written | 662.673 | 1417 | 0 |
+
+All seven PNG files were 1024×768 and reported 3,146,804 bytes by
+`wc -c`. This measures reachability and crash-free headless rendering of real
+pages under the TLS-verifying stack; it is not a compatibility score. No new
+benchmark claims are made for the Phase 9 policy layer.

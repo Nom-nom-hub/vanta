@@ -1,8 +1,8 @@
 //! SQLite profile persistence for VANTA.
 //!
-//! Persistence is intentionally narrow: browsing history and the current
-//! session tab set. Cookies, cache, credentials, and page data are not stored
-//! here.
+//! Persistence covers browsing history, the current session tab set, and
+//! origin-keyed persistent web storage (`localStorage`). Cookies, cache,
+//! credentials, and other page data are not stored here.
 #![forbid(unsafe_code)]
 
 use std::fmt;
@@ -11,7 +11,17 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Current profile schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+///
+/// Version 1 added history and session tabs; version 2 adds the
+/// `web_storage` table keyed by serialized origin.
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// Maximum accepted origin string length in bytes for web storage.
+pub const MAX_STORAGE_ORIGIN_BYTES: usize = 4096;
+/// Maximum accepted key length in bytes for one web-storage entry.
+pub const MAX_STORAGE_KEY_BYTES: usize = 1024;
+/// Maximum accepted value length in bytes for one web-storage entry.
+pub const MAX_STORAGE_VALUE_BYTES: usize = 64 * 1024;
 
 /// One history visit row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,22 +125,30 @@ impl fmt::Debug for ProfileDb {
 impl ProfileDb {
     /// Opens or creates a profile database at `path`.
     ///
-    /// Creates the parent directory when missing. Existing profiles are
-    /// checked with `PRAGMA integrity_check`; databases with a newer schema
-    /// version are rejected.
+    /// Creates the parent directory when missing. On Unix the profile
+    /// directory is restricted to mode `0700` and the database (plus any
+    /// `-wal`/`-shm` siblings) to mode `0600`. Existing profiles are checked
+    /// with `PRAGMA integrity_check`; databases with a newer schema version
+    /// are rejected. Version 1 profiles are migrated transactionally to
+    /// version 2.
     ///
     /// # Errors
-    /// Returns [`StorageError`] when the file cannot be opened, is corrupt, or
-    /// has an unsupported schema.
+    /// Returns [`StorageError`] when the file cannot be opened, permissions
+    /// cannot be restricted, the profile is corrupt, or it has an unsupported
+    /// schema.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref();
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)?;
+            secure_profile_directory(parent)?;
         }
+        create_profile_file_mode(path)?;
         let conn = Connection::open(path)?;
-        Self::from_connection(conn, Some(path.to_path_buf()))
+        let db = Self::from_connection(conn, Some(path.to_path_buf()))?;
+        secure_profile_files(path)?;
+        Ok(db)
     }
 
     /// Opens an ephemeral in-memory profile (tests and private windows).
@@ -151,7 +169,9 @@ impl ProfileDb {
         }
         check_integrity(&conn)?;
         if version == 0 {
-            migrate_v1(&conn)?;
+            create_schema_v2(&conn)?;
+        } else if version == 1 {
+            migrate_v1_to_v2(&conn)?;
         }
         Ok(Self { conn, path })
     }
@@ -370,6 +390,117 @@ impl ProfileDb {
         Ok(())
     }
 
+    /// Reads one persistent origin-keyed web-storage value.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::InvalidInput`] for an invalid origin or key, or
+    /// a SQLite error.
+    pub fn storage_get(&self, origin: &str, key: &str) -> Result<Option<String>, StorageError> {
+        validate_storage_origin(origin)?;
+        validate_storage_key(key)?;
+        let value = self
+            .conn
+            .query_row(
+                "SELECT value FROM web_storage WHERE origin = ?1 AND key = ?2",
+                params![origin, key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value)
+    }
+
+    /// Writes one persistent origin-keyed web-storage value.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::InvalidInput`] for an invalid origin, key, or
+    /// oversized value, or a SQLite error.
+    pub fn storage_set(
+        &mut self,
+        origin: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), StorageError> {
+        validate_storage_origin(origin)?;
+        validate_storage_key(key)?;
+        validate_storage_value(value)?;
+        self.conn.execute(
+            "INSERT INTO web_storage (origin, key, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT(origin, key) DO UPDATE SET value = excluded.value",
+            params![origin, key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Removes one origin-keyed web-storage entry.
+    ///
+    /// Returns true when an entry existed.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::InvalidInput`] for an invalid origin or key, or
+    /// a SQLite error.
+    pub fn storage_remove(&mut self, origin: &str, key: &str) -> Result<bool, StorageError> {
+        validate_storage_origin(origin)?;
+        validate_storage_key(key)?;
+        let changed = self.conn.execute(
+            "DELETE FROM web_storage WHERE origin = ?1 AND key = ?2",
+            params![origin, key],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Removes every web-storage entry for one origin.
+    ///
+    /// Returns the number of removed entries.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::InvalidInput`] for an invalid origin, or a
+    /// SQLite error.
+    pub fn storage_clear_origin(&mut self, origin: &str) -> Result<usize, StorageError> {
+        validate_storage_origin(origin)?;
+        let changed = self
+            .conn
+            .execute("DELETE FROM web_storage WHERE origin = ?1", params![origin])?;
+        Ok(changed)
+    }
+
+    /// Lists stored keys for one origin in ascending key order.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::InvalidInput`] for an invalid origin, or a
+    /// SQLite error.
+    pub fn storage_keys(&self, origin: &str) -> Result<Vec<String>, StorageError> {
+        validate_storage_origin(origin)?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT key FROM web_storage WHERE origin = ?1 ORDER BY key ASC")?;
+        let rows = statement.query_map(params![origin], |row| row.get(0))?;
+        let mut keys = Vec::new();
+        for row in rows {
+            keys.push(row?);
+        }
+        Ok(keys)
+    }
+
+    /// Lists stored key/value pairs for one origin in ascending key order.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::InvalidInput`] for an invalid origin, or a
+    /// SQLite error.
+    pub fn storage_entries(&self, origin: &str) -> Result<Vec<(String, String)>, StorageError> {
+        validate_storage_origin(origin)?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT key, value FROM web_storage WHERE origin = ?1 ORDER BY key ASC")?;
+        let rows = statement.query_map(params![origin], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
     /// Returns the saved active tab position, if any.
     ///
     /// # Errors
@@ -411,7 +542,7 @@ fn check_integrity(conn: &Connection) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn migrate_v1(conn: &Connection) -> Result<(), StorageError> {
+fn create_schema_v2(conn: &Connection) -> Result<(), StorageError> {
     let transaction = conn.unchecked_transaction()?;
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS history (
@@ -428,9 +559,119 @@ fn migrate_v1(conn: &Connection) -> Result<(), StorageError> {
             title TEXT NOT NULL DEFAULT '',
             active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1))
         );
-        PRAGMA user_version = 1;",
+        CREATE TABLE IF NOT EXISTS web_storage (
+            origin TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value TEXT NOT NULL,
+            PRIMARY KEY (origin, key)
+        );
+        PRAGMA user_version = 2;",
     )?;
     transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_v1_to_v2(conn: &Connection) -> Result<(), StorageError> {
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS web_storage (
+            origin TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value TEXT NOT NULL,
+            PRIMARY KEY (origin, key)
+        );
+        PRAGMA user_version = 2;",
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn validate_storage_origin(origin: &str) -> Result<(), StorageError> {
+    if origin.trim().is_empty() {
+        return Err(StorageError::InvalidInput(
+            "web-storage origin must not be empty".to_string(),
+        ));
+    }
+    if origin.len() > MAX_STORAGE_ORIGIN_BYTES {
+        return Err(StorageError::InvalidInput(format!(
+            "web-storage origin exceeds {MAX_STORAGE_ORIGIN_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_storage_key(key: &str) -> Result<(), StorageError> {
+    if key.len() > MAX_STORAGE_KEY_BYTES {
+        return Err(StorageError::InvalidInput(format!(
+            "web-storage key exceeds {MAX_STORAGE_KEY_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_storage_value(value: &str) -> Result<(), StorageError> {
+    if value.len() > MAX_STORAGE_VALUE_BYTES {
+        return Err(StorageError::InvalidInput(format!(
+            "web-storage value exceeds {MAX_STORAGE_VALUE_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn secure_profile_directory(path: &Path) -> Result<(), StorageError> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)) {
+        Ok(()) => Ok(()),
+        // Existing directories owned by another account (for example a shared
+        // temp directory) cannot be narrowed; the profile files themselves are
+        // still opened and restricted to 0600.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(unix))]
+fn secure_profile_directory(_path: &Path) -> Result<(), StorageError> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_profile_file_mode(path: &Path) -> Result<(), StorageError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    drop(file);
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn create_profile_file_mode(_path: &Path) -> Result<(), StorageError> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn secure_profile_files(path: &Path) -> Result<(), StorageError> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    for suffix in ["-wal", "-shm"] {
+        let mut sibling = path.as_os_str().to_os_string();
+        sibling.push(suffix);
+        let sibling = PathBuf::from(sibling);
+        if sibling.exists() {
+            std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn secure_profile_files(_path: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
@@ -622,6 +863,172 @@ mod tests {
             ProfileDb::open(&newer),
             Err(StorageError::UnsupportedSchema(99))
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn origin_storage_roundtrip_isolation_and_validation() {
+        let mut db = ProfileDb::open_in_memory().expect("open memory profile");
+        let origin_a = "https://a.example";
+        let origin_b = "https://b.example";
+        db.storage_set(origin_a, "theme", "dark").expect("set a");
+        db.storage_set(origin_a, "lang", "en").expect("set lang");
+        db.storage_set(origin_b, "theme", "light").expect("set b");
+        assert_eq!(
+            db.storage_get(origin_a, "theme").expect("get").as_deref(),
+            Some("dark")
+        );
+        assert_eq!(
+            db.storage_get(origin_b, "theme").expect("get b"),
+            Some("light".into())
+        );
+        assert_eq!(db.storage_get(origin_b, "lang").expect("isolated"), None);
+        assert_eq!(
+            db.storage_keys(origin_a).expect("keys"),
+            vec!["lang", "theme"]
+        );
+        assert_eq!(
+            db.storage_entries(origin_a).expect("entries"),
+            vec![
+                ("lang".to_string(), "en".to_string()),
+                ("theme".to_string(), "dark".to_string())
+            ]
+        );
+        db.storage_set(origin_a, "theme", "solarized")
+            .expect("update");
+        assert_eq!(
+            db.storage_get(origin_a, "theme").expect("get updated"),
+            Some("solarized".into())
+        );
+        assert!(db.storage_remove(origin_a, "theme").expect("remove"));
+        assert!(!db.storage_remove(origin_a, "theme").expect("remove again"));
+        assert_eq!(db.storage_clear_origin(origin_b).expect("clear"), 1);
+        assert!(db.storage_keys(origin_b).expect("keys").is_empty());
+        assert_eq!(db.storage_keys(origin_a).expect("keys"), vec!["lang"]);
+
+        // SQL injection-like strings are stored literally via bound params.
+        let weird_key = "'); DROP TABLE web_storage;--";
+        db.storage_set(origin_a, weird_key, "value'; DELETE FROM history;--")
+            .expect("injection-like");
+        assert_eq!(
+            db.storage_get(origin_a, weird_key).expect("get weird"),
+            Some("value'; DELETE FROM history;--".to_string())
+        );
+        assert_eq!(
+            db.storage_keys(origin_a).expect("keys still intact").len(),
+            2
+        );
+
+        assert!(matches!(
+            db.storage_get("", "key"),
+            Err(StorageError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.storage_set(origin_a, &"k".repeat(MAX_STORAGE_KEY_BYTES + 1), "v"),
+            Err(StorageError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.storage_set(origin_a, "big", &"v".repeat(MAX_STORAGE_VALUE_BYTES + 1)),
+            Err(StorageError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.storage_get(&"o".repeat(MAX_STORAGE_ORIGIN_BYTES + 1), "key"),
+            Err(StorageError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn migrates_v1_profile_to_v2_without_losing_data() {
+        let dir = std::env::temp_dir().join(format!(
+            "vanta-storage-v1-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("v1.sqlite3");
+        {
+            let conn = Connection::open(&path).expect("raw sqlite");
+            conn.execute_batch(
+                "CREATE TABLE history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    url TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    visited_at_ms INTEGER NOT NULL
+                );
+                CREATE INDEX history_visited_at ON history (visited_at_ms DESC, id DESC);
+                CREATE TABLE session_tabs (
+                    position INTEGER PRIMARY KEY,
+                    url TEXT,
+                    title TEXT NOT NULL DEFAULT '',
+                    active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1))
+                );
+                INSERT INTO history (url, title, visited_at_ms)
+                    VALUES ('http://old.example/', 'Old', 7);
+                INSERT INTO session_tabs (position, url, title, active)
+                    VALUES (0, 'http://old.example/', 'Old', 1);
+                PRAGMA user_version = 1;",
+            )
+            .expect("seed v1");
+        }
+        let mut db = ProfileDb::open(&path).expect("migrate");
+        assert_eq!(db.schema_version().expect("version"), 2);
+        assert_eq!(
+            db.recent_history(1).expect("history")[0].url,
+            "http://old.example/"
+        );
+        assert_eq!(db.load_session().expect("session").tabs.len(), 1);
+        db.storage_set("http://old.example", "k", "v")
+            .expect("storage after migrate");
+        assert_eq!(
+            db.storage_get("http://old.example", "k").expect("get"),
+            Some("v".into())
+        );
+        db.integrity_check().expect("integrity");
+        drop(db);
+        let reopened = ProfileDb::open(&path).expect("reopen");
+        assert_eq!(reopened.schema_version().expect("version"), 2);
+        assert_eq!(
+            reopened
+                .storage_get("http://old.example", "k")
+                .expect("get reopen"),
+            Some("v".into())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_directory_and_database_permissions_are_restricted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "vanta-storage-perms-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        let profile_dir = dir.join("profile");
+        let path = profile_dir.join("vanta.sqlite3");
+        {
+            let db = ProfileDb::open(&path).expect("open profile");
+            assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
+        }
+        let dir_mode = std::fs::metadata(&profile_dir)
+            .expect("dir metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = std::fs::metadata(&path)
+            .expect("file metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

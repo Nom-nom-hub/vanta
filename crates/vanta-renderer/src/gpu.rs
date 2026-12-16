@@ -650,10 +650,10 @@ fn build_atlas(
             for (col_index, cell) in row.bytes().enumerate() {
                 let index =
                     ((y as usize + row_index) * ATLAS_SIZE as usize + x as usize + col_index) * 4;
-                if cell == b'#' {
-                    if let Some(pixel) = bytes.get_mut(index..index + 4) {
-                        pixel.copy_from_slice(&[255, 255, 255, 255]);
-                    }
+                if cell == b'#'
+                    && let Some(pixel) = bytes.get_mut(index..index + 4)
+                {
+                    pixel.copy_from_slice(&[255, 255, 255, 255]);
                 }
             }
         }

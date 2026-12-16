@@ -1,0 +1,52 @@
+[package]
+name = "vanta-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.85"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+vanta-network = { path = "../crates/vanta-network" }
+vanta-renderer = { path = "../crates/vanta-renderer" }
+
+# Keep the fuzz crate independent from the main workspace.
+[workspace]
+
+[[bin]]
+name = "http_response"
+path = "fuzz_targets/http_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "url_parser"
+path = "fuzz_targets/url_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cookie_parser"
+path = "fuzz_targets/cookie_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deflate"
+path = "fuzz_targets/deflate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "png_decoder"
+path = "fuzz_targets/png_decoder.rs"
+test = false
+doc = false
+bench = false

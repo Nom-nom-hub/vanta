@@ -3,6 +3,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::http::Headers;
+use crate::site::{Site, is_ip_address, is_public_suffix, site_for_url};
 use crate::url::{Scheme, Url};
 
 /// SameSite cookie attribute.
@@ -14,6 +15,45 @@ pub enum SameSite {
     Strict,
     /// None.
     None,
+}
+
+/// Request-time site context used for SameSite enforcement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieContext {
+    /// Schemeful site of the initiating document, when known. `None` means a
+    /// top-level navigation with no initiator (treated as same-site).
+    pub initiator: Option<Site>,
+    /// True when this request is a safe (GET/HEAD) top-level navigation.
+    pub top_level_safe_navigation: bool,
+}
+
+impl Default for CookieContext {
+    fn default() -> Self {
+        Self {
+            initiator: None,
+            top_level_safe_navigation: true,
+        }
+    }
+}
+
+impl CookieContext {
+    /// Subresource request initiated by a document at `document_url`.
+    #[must_use]
+    pub fn subresource(document_url: &Url) -> Self {
+        Self {
+            initiator: Some(site_for_url(document_url)),
+            top_level_safe_navigation: false,
+        }
+    }
+
+    /// Top-level navigation initiated by a document at `document_url`.
+    #[must_use]
+    pub fn top_level_from(document_url: &Url, safe_method: bool) -> Self {
+        Self {
+            initiator: Some(site_for_url(document_url)),
+            top_level_safe_navigation: safe_method,
+        }
+    }
 }
 
 /// One stored cookie.
@@ -86,7 +126,24 @@ impl CookieJar {
     /// `include_http_only` must be false for script-facing reads.
     #[must_use]
     pub fn cookies_for_url(&self, url: &Url, include_http_only: bool) -> Vec<&Cookie> {
+        self.cookies_for_url_with_context(url, include_http_only, &CookieContext::default())
+    }
+
+    /// Returns cookies visible for a URL under an explicit SameSite request
+    /// context, ordered by longer path then creation order.
+    #[must_use]
+    pub fn cookies_for_url_with_context(
+        &self,
+        url: &Url,
+        include_http_only: bool,
+        context: &CookieContext,
+    ) -> Vec<&Cookie> {
         let now = SystemTime::now();
+        let target_site = site_for_url(url);
+        let same_site = context
+            .initiator
+            .as_ref()
+            .is_none_or(|initiator| initiator == &target_site);
         let mut matched: Vec<&Cookie> = self
             .cookies
             .iter()
@@ -95,6 +152,11 @@ impl CookieJar {
             .filter(|cookie| !cookie.secure || url.scheme == Scheme::Https)
             .filter(|cookie| domain_matches(&url.host, &cookie.domain, cookie.host_only))
             .filter(|cookie| path_matches(&url.path, &cookie.path))
+            .filter(|cookie| match cookie.same_site {
+                SameSite::None => true,
+                SameSite::Strict => same_site,
+                SameSite::Lax => same_site || context.top_level_safe_navigation,
+            })
             .collect();
         matched.sort_by(|a, b| {
             b.path
@@ -109,7 +171,18 @@ impl CookieJar {
     /// cookies match.
     #[must_use]
     pub fn cookie_header(&self, url: &Url, include_http_only: bool) -> Option<String> {
-        let cookies = self.cookies_for_url(url, include_http_only);
+        self.cookie_header_with_context(url, include_http_only, &CookieContext::default())
+    }
+
+    /// Builds a `Cookie` header under an explicit SameSite request context.
+    #[must_use]
+    pub fn cookie_header_with_context(
+        &self,
+        url: &Url,
+        include_http_only: bool,
+        context: &CookieContext,
+    ) -> Option<String> {
+        let cookies = self.cookies_for_url_with_context(url, include_http_only, context);
         if cookies.is_empty() {
             return None;
         }
@@ -181,12 +254,16 @@ impl CookieJar {
             };
             if key.eq_ignore_ascii_case("Domain") {
                 let Some(val) = val else { continue };
+                if is_ip_address(&url.host) {
+                    return Err("Domain attribute is not allowed on IP hosts");
+                }
                 let candidate = val.trim_start_matches('.').to_ascii_lowercase();
                 if candidate.is_empty() || !host_matches_domain(&url.host, &candidate) {
                     return Err("domain does not match request host");
                 }
-                // Reject public-suffix-like single-label domains unless equal
-                // to the request host itself.
+                if is_public_suffix(&candidate) && candidate != url.host {
+                    return Err("Domain attribute is a public suffix");
+                }
                 if !candidate.contains('.') && candidate != url.host {
                     return Err("single-label domain attribute rejected");
                 }
@@ -247,6 +324,14 @@ impl CookieJar {
         if same_site == SameSite::None && !secure {
             return Err("SameSite=None requires Secure");
         }
+        if name.starts_with("__Secure-") && (!secure || url.scheme != Scheme::Https) {
+            return Err("__Secure- prefix requires Secure and HTTPS");
+        }
+        if name.starts_with("__Host-")
+            && (!secure || !host_only || path != "/" || url.scheme != Scheme::Https)
+        {
+            return Err("__Host- prefix requires Secure, HTTPS, no Domain, and Path=/");
+        }
         let expired = expires.is_some_and(|time| time <= now);
         // Remove any existing cookie with the same name/domain/path.
         self.cookies.retain(|cookie| {
@@ -261,14 +346,13 @@ impl CookieJar {
             .iter()
             .filter(|cookie| cookie.domain == domain)
             .count();
-        if domain_count >= self.max_cookies_per_domain {
-            if let Some(index) = self
+        if domain_count >= self.max_cookies_per_domain
+            && let Some(index) = self
                 .cookies
                 .iter()
                 .position(|cookie| cookie.domain == domain)
-            {
-                self.cookies.remove(index);
-            }
+        {
+            self.cookies.remove(index);
         }
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);

@@ -279,10 +279,10 @@ impl<'a> Lexer<'a> {
                         closed = true;
                         break;
                     }
-                    if let Some(c) = self.bump() {
-                        if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
-                            saw_line_break = true;
-                        }
+                    if let Some(c) = self.bump()
+                        && matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+                    {
+                        saw_line_break = true;
                     }
                 }
                 if !closed {

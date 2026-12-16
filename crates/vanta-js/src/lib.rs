@@ -24,11 +24,16 @@ pub mod source;
 /// Tokenizer types and entry point.
 pub mod token;
 mod value;
+mod web_storage;
 
 pub use error::{JsError, StackFrame};
 pub use host_event::HostEventInit;
 pub use parser::{ParserOptions, parse_script, parse_script_with};
-pub use runtime::{ConsoleEntry, ConsoleLevel, ErrorKind, Runtime};
+pub use runtime::{
+    ConsoleEntry, ConsoleLevel, DEFAULT_STEP_LIMIT, ErrorKind, MAX_ARRAY_LENGTH, MAX_CONSOLE_BYTES,
+    MAX_CONSOLE_ENTRIES, Runtime,
+};
 pub use source::{ParseError, ParseErrorKind, SourceFile, Span};
 pub use token::{Keyword, Punct, Token, TokenKind, tokenize};
 pub use value::{ObjRef, Property, PropertyKind, Value};
+pub use web_storage::{WebStorageHost, WebStorageKind};

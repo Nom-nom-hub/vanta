@@ -166,6 +166,7 @@ impl Runtime {
                     Some(handler) => {
                         match self.call_value(doc, &handler, Value::Undefined, &[payload]) {
                             Ok(value) => self.resolve_promise(&result_data, value),
+                            Err(error) if self.budget_exhausted => self.report_uncaught(error),
                             Err(error) => self.reject_promise(&result_data, error.value),
                         }
                     }
@@ -203,7 +204,12 @@ impl Runtime {
                 self.microtasks.clear();
                 break;
             }
+            self.reset_step_budget();
             self.run_job(doc, job);
+            if self.budget_exhausted {
+                self.microtasks.clear();
+                break;
+            }
         }
     }
 
@@ -220,11 +226,19 @@ impl Runtime {
         while let Some(index) = self.next_timer_index(target) {
             let timer = self.timers.remove(index);
             self.now_ms = timer.due_ms;
+            self.reset_step_budget();
             if let Err(error) = self.call_value(doc, &timer.callback, Value::Undefined, &timer.args)
             {
+                let exhausted = self.budget_exhausted;
                 self.report_uncaught(error);
+                if exhausted {
+                    break;
+                }
             }
             self.drain_microtasks(doc);
+            if self.budget_exhausted {
+                break;
+            }
         }
         if target > self.now_ms {
             self.now_ms = target;
@@ -256,6 +270,11 @@ impl Runtime {
     /// timer tasks run, which prevents an infinite timer loop from hanging.
     pub fn run_event_loop(&mut self, doc: &mut Document) -> Result<(), JsError> {
         self.drain_microtasks(doc);
+        if self.budget_exhausted {
+            let error = self.make_error(ErrorKind::RangeError, "execution step limit exceeded");
+            self.report_uncaught(error.clone());
+            return Err(error);
+        }
         let mut tasks = 0usize;
         while let Some((index, due_ms)) = self
             .timers
@@ -276,11 +295,20 @@ impl Runtime {
                 self.now_ms = due_ms;
             }
             let timer = self.timers.remove(index);
+            self.reset_step_budget();
             if let Err(error) = self.call_value(doc, &timer.callback, Value::Undefined, &timer.args)
             {
-                self.report_uncaught(error);
+                let exhausted = self.budget_exhausted;
+                self.report_uncaught(error.clone());
+                if exhausted {
+                    return Err(error);
+                }
             }
             self.drain_microtasks(doc);
+            if self.budget_exhausted {
+                let error = self.make_error(ErrorKind::RangeError, "execution step limit exceeded");
+                return Err(error);
+            }
         }
         Ok(())
     }

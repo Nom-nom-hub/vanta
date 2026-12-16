@@ -1,0 +1,13 @@
+[package]
+name = "vanta-security"
+description = "VANTA Phase 9 web security policy: same-origin/CORS, CSP, mixed content, secure contexts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+vanta-network = { path = "../vanta-network" }

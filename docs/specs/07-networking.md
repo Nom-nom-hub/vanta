@@ -384,3 +384,26 @@ parallelism/priority/defer/async/module/import/image/font support, no
 same-origin/CORS/CSP/mixed-content enforcement, no fuzzing or WPT/Fetch
 conformance suite, and no browser/render integration. No conformance or
 modern-site compatibility claim is made.
+
+## 11. Phase 9 networking update (2026-12-16)
+
+- Cookies: `CookieContext` (schemeful `Site` initiator + top-level safe
+  navigation) drives SameSite Strict/Lax/None selection in `Client::request`
+  and across redirects; subresources use `CookieContext::subresource(doc_url)`
+  and link clicks pass an initiating-document context. Public Suffix List data
+  (`site.rs`, vendored MPL-2.0 snapshot) backs `public_suffix`,
+  `registrable_domain`, `Site`, and public-suffix `Domain` rejection; IP-host
+  Domain rejection and `__Secure-`/`__Host-` prefix rules are enforced.
+- Cache privacy: requests carrying cookies (header or jar) skip cache lookup
+  and storage; responses with `Set-Cookie` are not stored; cached headers are
+  sanitized and 304 revalidation excludes `Set-Cookie`. `Request::omit_cookies`
+  supports anonymous CORS fetches.
+- Framing/URL/request hardening: checked chunk-size addition, shared 1xx and
+  trailer budgets, bodyless TE/CL validation, join query/fragment validation,
+  real IPv6 parsing via `Ipv6Addr`, and request encoder rejection of
+  caller `Transfer-Encoding`/hop-by-hop headers/mismatched Host or
+  Content-Length/non-ASCII header values.
+- Exports add `CookieContext`, `Request::omit_cookies`, `Request::send_cookies`,
+  and `vanta_network::site` helpers. HTTP/2/3, async, persistent cookies/cache,
+  and partition-key cache remain out of scope. Security policy (CSP/CORS/mixed
+  content) lives in the new `vanta-security` crate, not here.

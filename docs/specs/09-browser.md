@@ -220,10 +220,8 @@ Interfaces:
 
 ## 10. Phase status and failure modes
 
-Phase status: **not started**. Phase 8 depends on renderer Phase 5, browser
-APIs Phase 6/7, and storage. Some shell scaffolding may be built in Phase 5 to
-display test pages, but it is not a browser UI claim until Phase 8 work is
-complete and tested.
+Phase status: **implemented for documented Phase 8–9 scope** (2026-12-16);
+window/GPU runtime remains unverified on the display-less build VM.
 
 | Failure | Detection | Handling |
 | --- | --- | --- |
@@ -235,3 +233,22 @@ complete and tested.
 | UI freezes on network/storage work | Profiling and architecture rules | Move blocking work to workers; UI uses messages |
 | Renderer failure leaves blank window | Error propagation tests | Show explicit error state; report diagnostics |
 | Hidden network request on startup | Network trace/tests | No telemetry/update calls; all requests originate from user navigation |
+
+## 11. Phase 9 browser update (2026-12-16)
+
+- Navigation/subresource requests carry SameSite cookie contexts (document
+  site for subresources; initiating page site for page link clicks). The
+  worker fetches resources with CORS/preflight metadata and response headers;
+  CSP/CORS/mixed-content checks are applied in loader planning and assembly.
+- `PageView` enforces CSP for inline `<style>` elements (nonce-aware) and
+  reports violations to the JS console and `LoadedPage::errors`.
+- Origin Web Storage is installed into page runtimes from a shared
+  `SharedWebStorage` backend; `localStorage` persists per origin in SQLite v2
+  and `sessionStorage` is per browser session. `window.isSecureContext` is
+  exposed.
+- Headless real-URL tool `vanta-headless` is in `src/bin/vanta-headless.rs`;
+  results are in `docs/COMPATIBILITY_PHASE9.md`.
+- Browser/security limits: single process, no sandbox/site isolation, no
+  permissions UI/prompts, no JS fetch/XHR, no frame/iframe support, and CSP
+  inline style attributes are not enforced. See
+  `docs/specs/09-security-and-real-sites.md` and `docs/KNOWN_GAPS.md`.

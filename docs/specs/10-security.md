@@ -312,3 +312,35 @@ This policy applies to every subsystem specification:
 | Secret leakage in logs/storage | Review/tests | Redaction rules; no secret logging; parameterized storage |
 | Memory corruption | Safe Rust, `unsafe` policy | Forbid unreviewed unsafe; isolated review for exceptions |
 | Limit exceeded silently | Explicit limit diagnostics | Fail the operation and report; never mask as success |
+
+## 12. Phase 9 implementation update (2026-12-16)
+
+Implemented, tested security policy (see
+[09-security-and-real-sites.md](09-security-and-real-sites.md), ADR-0037–0040,
+and `docs/SECURITY_REVIEW_PHASE9.md` §4 for findings status):
+
+- First-party `vanta-security` crate: CSP parser/source-list enforcement
+  (documented subset, nonces, `upgrade-insecure-requests`), same-origin/CORS
+  response and preflight checks, mixed-content blocking, secure-context
+  helpers. No third-party dependencies.
+- Loader/browser enforcement: CSP headers+meta, `crossorigin` CORS with
+  credential-mode checks, active mixed-content blocking, `isSecureContext`,
+  inline `<style>` CSP filtering, typed page errors + console warnings.
+- Cookies/network: SameSite request contexts, vendored PSL, `__Secure-`/
+  `__Host-` prefixes, IP Domain rejection, cache privacy for Cookie/Set-Cookie,
+  framing/URL/request-encoder hardening.
+- Availability: JS step budget and console/array bounds, layout nesting depth
+  limit, trailer/1xx/chunk limits.
+- Storage: origin-keyed localStorage (SQLite schema v2) + in-memory
+  sessionStorage; profile permissions 0700/0600; rusqlite 0.44/libsqlite3-sys
+  0.41 advisory fix; MSRV 1.89.
+- Verification: `tests/security_phase9.rs` + `crates/vanta-js/tests/phase9_js.rs`,
+  short fuzz runs (`docs/FUZZING.md`), `cargo audit` + `cargo deny check`
+  passing (`docs/DEPENDENCY_AUDIT.md`), real-page headless run
+  (`docs/COMPATIBILITY_PHASE9.md`).
+
+**Still not implemented / not claimed:** OS sandbox, site-isolated processes,
+permissions UI/prompts, JS `fetch`/XHR, CSP hash/`strict-dynamic`/report-only/
+`frame-ancestors`/inline-style-attribute enforcement, Trusted Types, storage
+quotas/events, process isolation, crash recovery. The browser remains a single
+process; see the isolation statement in the Phase 9 spec.

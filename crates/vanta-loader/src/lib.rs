@@ -6,18 +6,32 @@
 //! `vanta-js`. All failures are recorded as typed page errors or returned.
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::fmt;
+use std::rc::Rc;
 
 use vanta_dom::{Document, NodeId};
-use vanta_js::{ConsoleEntry, JsError, Runtime};
-use vanta_network::{Client, RequestTiming, Url};
+use vanta_js::{ConsoleEntry, JsError, Runtime, WebStorageHost};
+use vanta_network::{Client, CookieContext, Request, RequestTiming, Url};
+use vanta_security::{
+    CorsCredentials, CorsMode, CorsViolation, CspPolicyList, CspViolation, MixedContentViolation,
+};
 use vanta_style::Stylesheet;
 
 mod prefetch;
 pub use prefetch::{
     FetchOutcome, FetchedDocument, FetchedResource, PlannedScript, PreparedDocument, ResourcePlan,
-    assemble_page, plan_resources, prepare_document,
+    SubresourceKind, assemble_page, assemble_page_with_storage, plan_resources, prepare_document,
 };
+
+/// Origin-scoped JavaScript Web Storage host installed while assembling a page.
+pub struct WebStorageSetup {
+    /// Serialized document origin (`scheme://host[:port]`) that namespaces all
+    /// keys written by this page.
+    pub origin: String,
+    /// Shared host implementation owned by the browser session.
+    pub host: Rc<RefCell<dyn WebStorageHost>>,
+}
 
 /// Options controlling page loading.
 #[derive(Debug, Clone, Copy)]
@@ -116,6 +130,21 @@ pub enum PageError {
         /// JavaScript error.
         error: JsError,
     },
+    /// A secure document attempted to load an insecure subresource.
+    MixedContent {
+        /// Typed mixed-content violation.
+        violation: MixedContentViolation,
+    },
+    /// Content Security Policy blocked an inline or external resource.
+    Csp {
+        /// Typed CSP violation.
+        violation: CspViolation,
+    },
+    /// A cross-origin CORS response or `crossorigin` load was denied.
+    Cors {
+        /// Typed CORS violation.
+        violation: CorsViolation,
+    },
     /// Internal loader mismatch.
     Internal {
         /// Error description.
@@ -146,6 +175,9 @@ impl fmt::Display for PageError {
                 write!(f, "{kind} at {origin}: {error}")
             }
             Self::EventLoop { error } => write!(f, "event loop error: {error}"),
+            Self::MixedContent { violation } => write!(f, "{violation}"),
+            Self::Csp { violation } => write!(f, "{violation}"),
+            Self::Cors { violation } => write!(f, "{violation}"),
             Self::Internal { message } => write!(f, "internal loader error: {message}"),
         }
     }
@@ -175,6 +207,10 @@ pub struct LoadedPage {
     pub html_errors: Vec<vanta_html::ParseError>,
     /// HTML diagnostics dropped after the parser cap.
     pub dropped_html_errors: u64,
+    /// Enforcing Content Security Policy parsed from headers and meta tags.
+    pub csp: CspPolicyList,
+    /// True when the final document URL is a secure context.
+    pub secure_context: bool,
 }
 
 impl std::fmt::Debug for LoadedPage {
@@ -278,7 +314,23 @@ impl PageLoader {
         &mut self,
         url: Url,
     ) -> Result<FetchedDocument, vanta_network::NetworkError> {
-        let response = self.client.get(&url.as_string())?;
+        self.fetch_document_with_context(url, CookieContext::default())
+    }
+
+    /// Fetches and text-decodes a document with an explicit SameSite cookie
+    /// navigation context (for example a link click initiated by the current
+    /// page). All returned data is `Send`.
+    ///
+    /// # Errors
+    /// Returns a typed network/text error when the document cannot be fetched
+    /// or decoded.
+    pub fn fetch_document_with_context(
+        &mut self,
+        url: Url,
+        context: CookieContext,
+    ) -> Result<FetchedDocument, vanta_network::NetworkError> {
+        let request = Request::get(&url.as_string())?.cookie_context(context);
+        let response = self.client.request(request)?;
         let final_url = response.final_url.clone();
         let status = response.status;
         let timing = response.timing.clone();
@@ -290,6 +342,7 @@ impl PageLoader {
             body_bytes,
             timing,
             html,
+            headers: response.headers.clone(),
         })
     }
 
@@ -297,8 +350,53 @@ impl PageLoader {
     #[must_use]
     pub fn fetch_resources(&mut self, plan: &ResourcePlan) -> Vec<FetchOutcome> {
         let mut outcomes = Vec::with_capacity(plan.fetches.len());
-        for url in &plan.fetches {
-            let outcome = match self.client.get(&url.as_string()) {
+        let cookie_context = plan
+            .document_url
+            .as_ref()
+            .map(CookieContext::subresource)
+            .unwrap_or_default();
+        let document_origin = plan
+            .document_url
+            .as_ref()
+            .map(|url| vanta_security::cors::format_origin(&url.origin()));
+        for fetch in &plan.fetches {
+            let url = &fetch.url;
+            let mut request = match Request::get(&url.as_string()) {
+                Ok(request) => request,
+                Err(error) => {
+                    outcomes.push(FetchOutcome::Network {
+                        url: url.clone(),
+                        error,
+                    });
+                    continue;
+                }
+            };
+            request = request.cookie_context(cookie_context.clone());
+            let cross_origin = plan
+                .document_url
+                .as_ref()
+                .is_some_and(|document| document.origin() != fetch.url.origin());
+            if cross_origin
+                && fetch.cors_mode == CorsMode::Cors
+                && fetch.cors_credentials == CorsCredentials::Omit
+            {
+                request = request.omit_cookies();
+            }
+            if fetch.cors_mode != CorsMode::NoCors
+                && let Some(origin) = &document_origin
+            {
+                match request.header("Origin", origin.clone()) {
+                    Ok(next) => request = next,
+                    Err(error) => {
+                        outcomes.push(FetchOutcome::Network {
+                            url: url.clone(),
+                            error,
+                        });
+                        continue;
+                    }
+                }
+            }
+            let outcome = match self.client.request(request) {
                 Ok(response) => {
                     if (200..300).contains(&response.status) {
                         match response.text() {
@@ -309,6 +407,7 @@ impl PageLoader {
                                     status: response.status,
                                     text,
                                     source_bytes,
+                                    headers: response.headers.clone(),
                                 })
                             }
                             Err(error) => FetchOutcome::Decode {

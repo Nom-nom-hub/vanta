@@ -1409,27 +1409,27 @@ impl<'a> Parser<'a> {
     fn parse_postfix(&mut self) -> Result<Expr, ParseError> {
         let expr = self.parse_lhs()?;
         let token = self.token().clone();
-        if !token.line_break_before {
-            if let TokenKind::Punct(Punct::PlusPlus | Punct::MinusMinus) = token.kind {
-                if !is_assign_target(&expr) {
-                    return Err(self.early("invalid target for postfix update", expr.span));
-                }
-                self.bump();
-                let op = if token.is_punct(Punct::PlusPlus) {
-                    UpdateOp::Increment
-                } else {
-                    UpdateOp::Decrement
-                };
-                let span = expr.span.join(token.span);
-                return Ok(Expr {
-                    kind: ExprKind::Update {
-                        op,
-                        prefix: false,
-                        target: Box::new(expr),
-                    },
-                    span,
-                });
+        if !token.line_break_before
+            && let TokenKind::Punct(Punct::PlusPlus | Punct::MinusMinus) = token.kind
+        {
+            if !is_assign_target(&expr) {
+                return Err(self.early("invalid target for postfix update", expr.span));
             }
+            self.bump();
+            let op = if token.is_punct(Punct::PlusPlus) {
+                UpdateOp::Increment
+            } else {
+                UpdateOp::Decrement
+            };
+            let span = expr.span.join(token.span);
+            return Ok(Expr {
+                kind: ExprKind::Update {
+                    op,
+                    prefix: false,
+                    target: Box::new(expr),
+                },
+                span,
+            });
         }
         Ok(expr)
     }

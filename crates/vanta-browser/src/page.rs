@@ -2,11 +2,12 @@
 //! host event dispatch.
 
 use vanta_dom::NodeId;
-use vanta_js::HostEventInit;
+use vanta_js::{ConsoleLevel, HostEventInit};
 use vanta_layout::{LayoutTree, SimpleFontMetrics, Size, layout_document};
-use vanta_loader::LoadedPage;
+use vanta_loader::{LoadedPage, PageError};
 use vanta_network::Url;
 use vanta_renderer::{DisplayList, ImageTable, build_display_list};
+use vanta_security::CspResource;
 use vanta_style::{
     MatchContext, MediaContext, Origin, Stylesheet, compute_styles, default_user_agent_stylesheet,
     parse_stylesheet,
@@ -52,10 +53,10 @@ impl PageView {
     /// Creates a page view and runs initial style, layout, and display-list
     /// construction.
     #[must_use]
-    pub fn new(loaded: LoadedPage, viewport: Size) -> Self {
+    pub fn new(mut loaded: LoadedPage, viewport: Size) -> Self {
         let mut stylesheets = Vec::with_capacity(loaded.stylesheets.len() + 1);
         stylesheets.push(default_user_agent_stylesheet());
-        collect_author_stylesheets(&loaded, &mut stylesheets);
+        collect_author_stylesheets(&mut loaded, &mut stylesheets);
         let mut page = Self {
             loaded,
             stylesheets,
@@ -394,7 +395,7 @@ impl PageView {
 
 /// Collects author stylesheets in document order from inline `<style>`
 /// elements and fetched `<link rel="stylesheet">` results.
-fn collect_author_stylesheets(loaded: &LoadedPage, stylesheets: &mut Vec<Stylesheet>) {
+fn collect_author_stylesheets(loaded: &mut LoadedPage, stylesheets: &mut Vec<Stylesheet>) {
     let mut pending: Vec<&vanta_loader::LoadedStylesheet> = loaded.stylesheets.iter().collect();
     let mut ordered = Vec::new();
     if let Some(root) = loaded.document.document_element() {
@@ -404,6 +405,24 @@ fn collect_author_stylesheets(loaded: &LoadedPage, stylesheets: &mut Vec<Stylesh
             };
             let name = element.local_name().to_ascii_lowercase();
             if name == "style" {
+                let nonce = loaded
+                    .document
+                    .get_attribute(node, "nonce")
+                    .ok()
+                    .flatten()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+                if let Err(violation) =
+                    loaded
+                        .csp
+                        .check_inline(CspResource::Style, &loaded.final_url, nonce.as_deref())
+                {
+                    loaded
+                        .runtime
+                        .report_console(ConsoleLevel::Warn, violation.to_string());
+                    loaded.errors.push(PageError::Csp { violation });
+                    continue;
+                }
                 if let Ok(Some(text)) = loaded.document.text_content(node)
                     && !text.trim().is_empty()
                 {

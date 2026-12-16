@@ -147,10 +147,10 @@ impl TreeBuilder {
         match name.as_str() {
             "html" => {
                 self.report_current(ParseErrorCode::UnexpectedStartTagInBody);
-                if !self.has_template_on_stack() {
-                    if let Some(top) = self.open.first().copied() {
-                        self.merge_attributes(top, &tag.attributes);
-                    }
+                if !self.has_template_on_stack()
+                    && let Some(top) = self.open.first().copied()
+                {
+                    self.merge_attributes(top, &tag.attributes);
                 }
                 Ok(None)
             }

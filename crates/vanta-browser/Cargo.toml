@@ -15,5 +15,6 @@ vanta-layout = { path = "../vanta-layout" }
 vanta-loader = { path = "../vanta-loader" }
 vanta-network = { path = "../vanta-network" }
 vanta-renderer = { path = "../vanta-renderer" }
+vanta-security = { path = "../vanta-security" }
 vanta-storage = { path = "../vanta-storage" }
 vanta-style = { path = "../vanta-style" }

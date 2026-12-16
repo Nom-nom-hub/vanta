@@ -180,6 +180,11 @@ pub enum LayoutError {
     MissingStyle(NodeId),
     /// Internal box reference was missing.
     MissingBox(BoxId),
+    /// DOM/box nesting exceeded the deterministic layout recursion limit.
+    DepthLimitExceeded {
+        /// Maximum nesting depth accepted by the layout engine.
+        limit: usize,
+    },
 }
 
 impl std::fmt::Display for LayoutError {
@@ -187,6 +192,9 @@ impl std::fmt::Display for LayoutError {
         match self {
             Self::MissingStyle(node) => write!(f, "missing computed style for node {node:?}"),
             Self::MissingBox(id) => write!(f, "missing layout box {}", id.index()),
+            Self::DepthLimitExceeded { limit } => {
+                write!(f, "layout nesting depth exceeded limit {limit}")
+            }
         }
     }
 }

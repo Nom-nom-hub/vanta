@@ -24,7 +24,7 @@ VANTA is an independent browser engine written from scratch in Rust. It does not
 | 6 | JavaScript | Complete for the documented subset | `vanta-js`: custom tokenizer, spanned parser/AST with early errors, tree-walking interpreter, objects/prototypes/closures, exceptions with stack traces, selected built-ins, DOM bindings over Phase 2 DOM, deterministic microtask/timer event loop. Explicit gaps (classes, generators, async/await, templates, regex, destructuring, `for...in`, BigInt, GC, test262, page-load wiring) are in `docs/KNOWN_GAPS.md`. |
 | 7 | Networking | Complete for the documented scope | `vanta-network`: first-party URL subset, HTTP/1.1 client, redirects, in-memory cookies/cache, gzip/deflate, keep-alive, limits/timeouts, typed errors; rustls TLS 1.2/1.3 with mandatory verification and OS/explicit trust roots; `vanta-loader` for document/stylesheet/script loading and page-load script execution. HTTP/2/3, streaming, same-origin/CORS/CSP, persistence, and conformance/fuzzing are explicit gaps in `docs/KNOWN_GAPS.md`. |
 | 8 | Browser | Complete for the documented Phase 8 scope; window/GPU runtime unverified on the build VM | `vanta-storage` (SQLite history + session tabs only), `vanta-browser` (tabs, address bar, navigation, back/forward/reload, loading indicator, plain error pages, unified host events, headless CPU paint), `vanta-app` + `vanta` binary (winit event loop/input, `SurfacePresenter`). Window compiled/linted but not run (no display/adapter); no bookmarks, downloads, private profiles, settings/history UI, or diagnostics panels. See `docs/specs/08-browser-shell.md` and `docs/KNOWN_GAPS.md`. |
-| 9 | Security and compatibility | Planned | Origin isolation, process/task isolation, CSP, secure cookies, permissions, sandboxing, conformance and malicious-content testing. Security work also runs continuously from Phase 1. |
+| 9 | Security and compatibility | Implemented for the documented scope; isolation/sandbox not delivered | `vanta-security` (CSP subset, CORS/same-origin, mixed content, secure contexts), SameSite/PSL cookies, cache privacy, request/URL/framing hardening, JS step budget, layout depth limit, origin Web Storage (SQLite v2), dependency audit/deny and fuzz targets, headless real-page run and compatibility report. No sandbox/site-isolated processes, permissions UI, or JS Fetch/XHR; window/GPU unverified. See `docs/specs/09-security-and-real-sites.md`, ADR-0037–0040, `docs/SECURITY_REVIEW_PHASE9.md`. |
 
 ## Dependency graph
 
@@ -398,7 +398,7 @@ long-term target and are not met in full:
 
 ## Phase 9 — Security and compatibility
 
-**Status:** Planned. Security foundations are built continuously from Phase 1 onward; this phase hardens and verifies them end to end.
+**Status:** Implemented for the documented Phase 9 scope (2026-12-16). Process/site isolation, sandboxing, and permissions UI are explicitly not delivered and documented as gaps; security work continues from Phase 1. See `docs/specs/09-security-and-real-sites.md` and `docs/SECURITY_REVIEW_PHASE9.md` §4.
 
 **Goal:** Enforce strong isolation, web security policies, and measured standards compatibility, including hostile content.
 

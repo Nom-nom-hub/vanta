@@ -624,3 +624,32 @@ the differential check; no display server or GPU adapter on the VM.
   test uses the public internet. HTTPS success through the browser session is
   not covered by these tests (Phase 7 covers TLS success in network/loader
   tests).
+
+## 13. Phase 9 results (2026-12-16)
+
+- `cargo fmt --all -- --check`: pass (rustfmt 1.11.0).
+- `cargo clippy --workspace --all-targets -- -D warnings`: pass (clippy 0.1.100).
+- `cargo test --workspace`: **269 tests passed, 0 failed, 0 ignored**.
+  - Unit tests (64): `vanta-core` 6, `vanta-dom` 2, `vanta-html` 32,
+    `vanta-network` 1, `vanta-renderer` 14, `vanta-storage` 9.
+  - Integration tests (205): `browser_phase8` 10, `css_parser` 6,
+    `css_selectors` 7, `css_style` 13, `css_tokenizer` 8, `dom` 9,
+    `dom_interfaces` 10, `error_recovery` 8, `events` 7, `fixtures` 2,
+    `fragments` 8, `js_node_diff` 1, `js_phase6` 12, `layout_phase4` 9,
+    `loader_phase7` 7, `network_phase7` 17, `render_phase5` 8,
+    `security_phase9` 12, `serializer` 9, `storage_phase8` 2, `tokenizer` 9,
+    `tree_construction` 16, `phase9_js` 8, `tls_phase7` 7.
+  - Phase 9 adds `tests/security_phase9.rs` (12: CSP, CORS, mixed content,
+    SameSite/PSL/prefix cookies, cache privacy, layout depth, web storage,
+    profile permissions), `crates/vanta-js/tests/phase9_js.rs` (8: step
+    budget, console/array bounds, merge sort, Web Storage, secure context),
+    and 3 `vanta-storage` origin storage/migration tests. The headless GPU
+    test still skips with a printed message (no adapter on the VM).
+- `cargo audit`: exit 0 (273 lockfile packages, 0 vulnerabilities).
+- `cargo deny check`: exit 0 (`advisories ok, bans ok, licenses ok, sources ok`).
+- Fuzzing: 5 cargo-fuzz targets built and short 10-second runs completed
+  (see `docs/FUZZING.md`).
+- Real-page tool: `vanta-headless` loaded 7 real HTTPS/HTTP sites; all exited
+  0 and produced 1024×768 PNG output (`docs/COMPATIBILITY_PHASE9.md`).
+- Standalone checks: network/TLS/loader tests, storage tests, and the final
+  security suite pass; see logs summarized in `docs/COMPATIBILITY_PHASE9.md`.

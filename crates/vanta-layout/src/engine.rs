@@ -800,16 +800,15 @@ impl Engine<'_> {
                     }
                     if let Some((space_box, space_text, space_width, space_lh)) =
                         pending_space.take()
+                        && !placed.is_empty()
                     {
-                        if !placed.is_empty() {
-                            placed.push(PlacedItem::Text {
-                                box_id: space_box,
-                                text: space_text,
-                                width: space_width,
-                                line_height: space_lh,
-                            });
-                            line_width += space_width;
-                        }
+                        placed.push(PlacedItem::Text {
+                            box_id: space_box,
+                            text: space_text,
+                            width: space_width,
+                            line_height: space_lh,
+                        });
+                        line_width += space_width;
                     }
                     placed.push(PlacedItem::Text {
                         box_id,
@@ -827,16 +826,15 @@ impl Engine<'_> {
                     let _ = line_height;
                     if let Some((space_box, space_text, space_width, space_lh)) =
                         pending_space.take()
+                        && !placed.is_empty()
                     {
-                        if !placed.is_empty() {
-                            placed.push(PlacedItem::Text {
-                                box_id: space_box,
-                                text: space_text,
-                                width: space_width,
-                                line_height: space_lh,
-                            });
-                            line_width += space_width;
-                        }
+                        placed.push(PlacedItem::Text {
+                            box_id: space_box,
+                            text: space_text,
+                            width: space_width,
+                            line_height: space_lh,
+                        });
+                        line_width += space_width;
                     }
                     placed.push(PlacedItem::Edge {
                         box_id,
@@ -874,16 +872,15 @@ impl Engine<'_> {
                     }
                     if let Some((space_box, space_text, space_width, space_lh)) =
                         pending_space.take()
+                        && !placed.is_empty()
                     {
-                        if !placed.is_empty() {
-                            placed.push(PlacedItem::Text {
-                                box_id: space_box,
-                                text: space_text,
-                                width: space_width,
-                                line_height: space_lh,
-                            });
-                            line_width += space_width;
-                        }
+                        placed.push(PlacedItem::Text {
+                            box_id: space_box,
+                            text: space_text,
+                            width: space_width,
+                            line_height: space_lh,
+                        });
+                        line_width += space_width;
                     }
                     placed.push(PlacedItem::Atomic {
                         box_id,

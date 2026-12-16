@@ -75,7 +75,7 @@ Promise.resolve(2).then(function (value) { globalThis.micro = value; });
 fn median(mut samples: Vec<f64>) -> f64 {
     samples.sort_by(|a, b| a.total_cmp(b));
     let mid = samples.len() / 2;
-    if samples.len() % 2 == 0 {
+    if samples.len().is_multiple_of(2) {
         (samples[mid - 1] + samples[mid]) / 2.0
     } else {
         samples[mid]
@@ -85,10 +85,10 @@ fn median(mut samples: Vec<f64>) -> f64 {
 fn cpu_model() -> String {
     if let Ok(text) = std::fs::read_to_string("/proc/cpuinfo") {
         for line in text.lines() {
-            if let Some(rest) = line.strip_prefix("model name") {
-                if let Some((_, value)) = rest.split_once(':') {
-                    return value.trim().to_string();
-                }
+            if let Some(rest) = line.strip_prefix("model name")
+                && let Some((_, value)) = rest.split_once(':')
+            {
+                return value.trim().to_string();
             }
         }
     }

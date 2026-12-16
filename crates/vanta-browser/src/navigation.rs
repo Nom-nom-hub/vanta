@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use vanta_loader::{FetchOutcome, FetchedDocument, PageLoader, ResourcePlan};
-use vanta_network::{NetworkError, Url};
+use vanta_network::{CookieContext, NetworkError, Url};
 
 /// Callback used to wake the UI event loop after a worker message is queued.
 pub(crate) type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -38,8 +38,15 @@ impl WakerSlot {
 }
 
 enum WorkerCommand {
-    FetchDocument { job_id: u64, url: Url },
-    FetchResources { job_id: u64, plan: ResourcePlan },
+    FetchDocument {
+        job_id: u64,
+        url: Url,
+        context: CookieContext,
+    },
+    FetchResources {
+        job_id: u64,
+        plan: ResourcePlan,
+    },
     Shutdown,
 }
 
@@ -81,9 +88,18 @@ impl NavigationWorker {
         })
     }
 
-    pub(crate) fn fetch_document(&self, job_id: u64, url: Url) -> Result<(), String> {
+    pub(crate) fn fetch_document(
+        &self,
+        job_id: u64,
+        url: Url,
+        context: CookieContext,
+    ) -> Result<(), String> {
         self.commands
-            .send(WorkerCommand::FetchDocument { job_id, url })
+            .send(WorkerCommand::FetchDocument {
+                job_id,
+                url,
+                context,
+            })
             .map_err(|_| "navigation worker is not running".to_string())
     }
 
@@ -129,9 +145,13 @@ fn worker_main(
     while let Ok(command) = commands.recv() {
         match command {
             WorkerCommand::Shutdown => break,
-            WorkerCommand::FetchDocument { job_id, url } => {
+            WorkerCommand::FetchDocument {
+                job_id,
+                url,
+                context,
+            } => {
                 let result = match loader.as_mut() {
-                    Some(active) => active.fetch_document(url),
+                    Some(active) => active.fetch_document_with_context(url, context),
                     None => Err(init_error.clone().unwrap_or(NetworkError::TrustStore {
                         message: "network loader initialization failed".to_string(),
                     })),

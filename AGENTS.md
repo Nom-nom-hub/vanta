@@ -95,25 +95,22 @@ Active crates (Phases 1–8):
 Phase 6 added `crates/vanta-js`; Phase 7 added `crates/vanta-network` and
 `crates/vanta-loader`; Phase 8 added `crates/vanta-storage`,
 `crates/vanta-browser`, and `crates/vanta-app`, plus the root `vanta` binary.
-`vanta-testing` remains planned, as do other long-term crates in
+Phase 9 added `crates/vanta-security`. `vanta-testing` remains planned, as do other long-term crates in
 `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`. Do **not** create empty crates or
 placeholder modules. Create a crate only when it contains real, tested code
 and its interfaces are specified.
 
-Current scope reminder: Phases 1–8 are implemented for their documented
+Current scope reminder: Phases 1–9 are implemented for their documented
 scopes: HTML/DOM/fragments (`vanta-core`, `vanta-dom`, `vanta-html`), CSS/style
 (`vanta-css`, `vanta-style`), layout (`vanta-layout`), renderer
-(`vanta-renderer`: display list, CPU reference rasterizer, 5×7 ASCII bitmap
-font, PNG subset decoder, dirty repaint, wgpu headless path, winit
-`SurfacePresenter`), JavaScript (`vanta-js`: first-party ES-subset runtime,
-DOM bindings, deterministic microtask/timer event loop), networking/loading
-(`vanta-network`: HTTP/1.1 subset, cookies/cache in memory, gzip/deflate,
-mandatory verified rustls TLS; `vanta-loader`: document -> stylesheets ->
-scripts), and the Phase 8 browser shell/storage (`vanta-storage`: SQLite
-history + session tabs only with bundled rusqlite; `vanta-browser`:
-toolkit-independent tabs/navigation/chrome/error pages/unified host events/
-headless paint; `vanta-app` + `vanta` binary: winit event loop/input mapping,
-`SurfacePresenter`). Known gaps are in `docs/KNOWN_GAPS.md`. Grid layout and
+(`vanta-renderer`), JavaScript (`vanta-js`), networking/loading
+(`vanta-network`: HTTP/1.1 subset, SameSite/PSL cookies, cache privacy;
+`vanta-loader`: CSP/CORS/mixed-content checks; `vanta-security`: CSP subset,
+CORS/same-origin, mixed content, secure contexts), and browser shell/storage
+(`vanta-storage`: SQLite schema v2 history, session tabs, origin web storage;
+`vanta-browser`: tabs, navigation, Web Storage, CSP inline style filtering;
+`vanta-app` + `vanta` binary: winit event loop/input mapping,
+`SurfacePresenter`; `vanta-headless` real-URL tool). Known gaps are in `docs/KNOWN_GAPS.md`. Grid layout and
 sticky positioning are explicit known gaps. Non-ASCII glyphs are not drawn;
 image formats beyond the PNG subset, real font shaping, and full CSS
 compositing are not present. The wgpu/winit window and GPU presentation paths
@@ -121,12 +118,17 @@ were compiled/linted but **not executed** on the GPU-less, display-less build
 VM; no window was observed. Browser chrome is limited to address bar, tabs,
 back/forward/reload, loading indicator, and plain error pages; no bookmarks,
 downloads, settings/history UI, private profiles, devtools, or in-flight
-network cancellation. Persistence is limited to history and session tabs. CSP,
-permissions, sandboxing, and site isolation are planned Phase 9 work and are
-not present. Only `vanta-renderer` (`wgpu`/`winit`), `vanta-network`
-(`rustls`/`rustls-native-certs`), and `vanta-storage` (`rusqlite` bundled
-SQLite) have third-party dependencies (`Cargo.lock`: 274 entries = 14
-workspace + 260 registry).
+network cancellation. Persistence is limited to history, session tabs, and origin `localStorage`
+(SQLite schema v2). Phase 9 adds `vanta-security`, SameSite/PSL cookies, cache
+privacy, JS step budget, layout depth limit, and headless real-page runs.
+Permissions prompts, OS sandboxing, and site-isolated processes are **not**
+present; the browser remains a single process. See
+`docs/specs/09-security-and-real-sites.md` and `docs/SECURITY_REVIEW_PHASE9.md`.
+Only `vanta-renderer` (`wgpu`/`winit`), `vanta-network`
+(`rustls`/`rustls-native-certs`), and `vanta-storage` (`rusqlite =0.44.0`
+bundled SQLite) have third-party dependencies (`Cargo.lock`: 273 entries = 15
+workspace + 258 registry). `vanta-security` has zero third-party deps. MSRV is
+Rust 1.89.
 
 ## 4. Ownership and coordination
 

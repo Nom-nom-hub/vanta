@@ -39,9 +39,48 @@ Nothing else in the candidate tables below has been added to the workspace. Thos
 
 ### Phase 8 dependency weight and safety record (measured)
 
-- **Resolved storage tree:** `cargo tree -p vanta-storage` (host target) has 12 packages including `vanta-storage`: `rusqlite`, `libsqlite3-sys 0.37.0`, `smallvec 1.16.6`, `fallible-iterator 0.3.0`, `fallible-streaming-iterator 0.1.9`, `bitflags 2.13.2`, `cc`, `shlex`, `find-msvc-tools`, `pkg-config`, `vcpkg`. `Cargo.lock` grew from 264 to 274 entries (+3 workspace crates, +7 registry entries: the host tree additions plus wasm-target lock entries `rsqlite-vfs 0.1.1` and `sqlite-wasm-rs 0.5.5`). `vanta-storage` has `#![forbid(unsafe_code)]`; SQLite FFI/`unsafe` is confined to the dependency, and all SQL values are bound parameters.
+- **Resolved storage tree (Phase 8 snapshot; superseded by the Phase 9 upgrade below):** `cargo tree -p vanta-storage` (host target) had 12 packages including `vanta-storage`: `rusqlite`, `libsqlite3-sys 0.37.0`, `smallvec 1.16.6`, `fallible-iterator 0.3.0`, `fallible-streaming-iterator 0.1.9`, `bitflags 2.13.2`, `cc`, `shlex`, `find-msvc-tools`, `pkg-config`, `vcpkg`. `Cargo.lock` grew from 264 to 274 entries (+3 workspace crates, +7 registry entries: the host tree additions plus wasm-target lock entries `rsqlite-vfs 0.1.1` and `sqlite-wasm-rs 0.5.5`). `vanta-storage` has `#![forbid(unsafe_code)]`; SQLite FFI/`unsafe` is confined to the dependency, and all SQL values are bound parameters.
 - **Licences (cargo metadata, exact locked versions):** `rusqlite`, `libsqlite3-sys`, `rsqlite-vfs`, `sqlite-wasm-rs`: MIT; `smallvec`, `bitflags`, `cc`, `shlex`, `find-msvc-tools`, `pkg-config`: MIT OR Apache-2.0; `fallible-iterator`, `fallible-streaming-iterator`, `vcpkg`: MIT/Apache-2.0; SQLite itself is public domain. All are permissive and compatible with MIT distribution. The full 260-entry registry tree was not individually audited with `cargo-deny`/`cargo audit` (tools unavailable here); no CVE claim is made.
 - **Compile/runtime weight:** bundled SQLite is compiled from the dependency; clean build duration, binary-size delta, disk profile latency, and memory cost were **not measured**. `cargo bench --bench phase8` rebuild took 2m23s on the VM including the new crates and bench profile, but this is not an isolated storage build measurement.
+
+
+### Phase 9 dependency and audit results (final, 2026-12-16)
+
+- **Tools run:** `cargo-audit 0.23.0` and `cargo-deny 0.22.3` (config
+  [`deny.toml`](../deny.toml)); RustSec database loaded 1,651 advisories. Full
+  commands, output and limitations are in [DEPENDENCY_AUDIT.md](DEPENDENCY_AUDIT.md).
+- **SQLite upgrade:** the initial Phase 9 audit found
+  **RUSTSEC-2026-0459 / CVE-2026-119375** in `libsqlite3-sys 0.37.0` (bundled
+  SQLite < 3.54.0). `vanta-storage` now pins `rusqlite = "=0.44.0"`
+  (`default-features = false, features = ["bundled"]`), resolving
+  `libsqlite3-sys 0.41.0` (bundled SQLite 3.54.0+). This needs Rust >= 1.89, so
+  workspace `rust-version` is now `1.89` (toolchain 1.100.1). All storage tests
+  (schema v2, v1→v2 migration, permissions, SQL injection, corrupt profiles)
+  pass. No new direct crate is used by `vanta-security`, `vanta-loader`, or
+  `vanta-browser` beyond workspace crates.
+- **Final `cargo audit`:** exit **0**; 273 crate dependencies scanned, 0
+  vulnerabilities, 0 warnings.
+- **Final `cargo deny check`:** exit **0** — `advisories ok, bans ok, licenses
+  ok, sources ok`. Bans still prints warnings only: duplicate-version warnings
+  across winit/wgpu/platform transitives, and internal workspace path
+  dependencies without a version while not all crates are marked
+  `publish = false` (follow-up: mark `publish = false` and move `wildcards` to
+  `deny`). The licence allow list covers permissive licences only; the
+  `MIT OR Apache-2.0 OR LGPL-2.1-or-later` metadata entry is used under
+  MIT/Apache-2.0.
+- **Vendored PSL data:** `crates/vanta-network/src/public_suffix_list.dat` is
+  the Mozilla Public Suffix List snapshot (352,550 bytes, 10,600 rules),
+  licensed **MPL-2.0** as data. It is included at compile time by
+  `vanta-network::site`, not a crate in `Cargo.lock`, and its source is
+  documented in ADR-0038. The PSL notice is retained here and in the source
+  file header; no MPL code is linked into VANTA.
+- **Fuzzing-only dependency:** `fuzz/Cargo.toml` (separate workspace outside
+  the root lockfile) depends on `libfuzzer-sys 0.4.13` (Apache-2.0 OR MIT) for
+  `cargo-fuzz` targets. It is never linked into VANTA binaries or the browser;
+  see [FUZZING.md](FUZZING.md). The root audit does not scan `fuzz/Cargo.lock`.
+- **Compile/runtime weight after upgrade:** not re-measured as an isolated
+  number; clean test build completed with the upgraded SQLite stack. Old
+  Phase 5–8 statements that audit tools were unavailable are superseded.
 
 ---
 ## Policy
@@ -170,6 +209,6 @@ The following ADRs are required before the related dependency may land:
 - Phase 4 metrics boundary is implemented (`FontMetrics` + `SimpleFontMetrics`, no third-party crate). Phase 5 chose the first-party bitmap font instead of a real font stack (ADR-0024); **open decision for a later phase:** adopting a real font stack (e.g. swash/rustybuzz/fontdue), shaping scope, and plugging real metrics into `FontMetrics` together with the glyph rasterizer.
 - Phase 5 GPU/window dependencies are decided and installed (ADR-0023: wgpu 31.0.1, winit 0.30.13; see the weight record above). **Still open:** release binary size, startup time, GPU runtime memory, Windows `dx12`/macOS `metal` backend feature decisions, and sRGB surface handling if a platform offers only sRGB formats.
 - Phase 7 is decided and installed (ADR-0031: rustls 0.23.49 with `ring` + `rustls-native-certs 0.8.5`, no insecure path; ADR-0032: first-party URL/HTTP/cookies/cache/compression and separate `vanta-loader`; no HTTP/2/3 or async runtime yet). **Still open:** HTTP/2/3 ADR, IDNA/WHATWG URL conformance, `httparse`/`h2`/`tokio` re-evaluation with measurements, loader parallelism/streaming, and fuzz targets for HTTP/inflate.
-- Phase 8: SQLite binding strategy (bundled vs system), storage schema/migration approach, settings storage format.
+- Phase 8: SQLite binding strategy (bundled vs system), storage schema/migration approach, settings storage format — decided in ADR-0036 (amended in Phase 9 for the `rusqlite 0.44.0` security upgrade; schema v2 adds origin Web Storage). Phase 9 decisions are in ADR-0037 through ADR-0040.
 
 Until those ADRs are accepted, none of these crates is an approved dependency.

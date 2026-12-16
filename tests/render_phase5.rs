@@ -328,7 +328,9 @@ fn should_paint_malformed_fixture_without_panicking() {
     );
     let dark_pixels = canvas
         .pixels()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[0] < 100 && p[1] < 100 && p[2] < 100)
         .count();
     assert!(dark_pixels > 50, "expected text pixels, got {dark_pixels}");

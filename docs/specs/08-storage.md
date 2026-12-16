@@ -203,8 +203,9 @@ Interfaces:
 
 ## 10. Phase status and failure modes
 
-Phase status: **not started**. Phase 8 begins once browser data models are
-defined in the browser phase plan and the SQLite dependency is approved.
+Phase status: **implemented for Phase 8–9 scope** (2026-12-16): schema v2
+with `history`, `session_tabs`, and origin-keyed `web_storage`; see the Phase 9
+update at the end of this file.
 
 | Failure | Detection | Handling |
 | --- | --- | --- |
@@ -215,3 +216,23 @@ defined in the browser phase plan and the SQLite dependency is approved.
 | Disk full/permission denied | Storage error propagation | Roll back transaction; surface error to browser UI |
 | Startup blocked by storage I/O | Startup benchmarks | Open asynchronously or lazily where safe; measure |
 | Sensitive values in logs | Code review and diagnostic tests | Redact cookies/auth fields; never log row secrets |
+
+## 11. Phase 9 implementation update (2026-12-16)
+
+- Schema v2 adds `web_storage(origin, key, value, ...)` keyed per canonical
+  origin (`scheme://host[:port]`) with bound parameters and key/value byte
+  limits; v1 profiles migrate transactionally to v2. Newer schema versions are
+  rejected; corrupt profiles remain fail-closed.
+- `ProfileDb::storage_get/set/remove/clear_origin/keys/entries` back browser
+  `localStorage`; `sessionStorage` is in-memory per browser session, not
+  persisted. Empty/invalid origins are rejected; clearing one origin cannot
+  affect another.
+- Unix profile directories are restricted to `0700` and DB/(WAL/SHM) files to
+  `0600`; an existing shared directory that rejects chmod is tolerated while
+  files remain `0600`.
+- Upgrade: `rusqlite = "=0.44.0"` (`bundled`), resolving
+  `libsqlite3-sys 0.41.0` (SQLite 3.54.0+), fixing RUSTSEC-2026-0459; workspace
+  MSRV raised to 1.89. `cargo audit` / `cargo deny check` pass on the final
+  lockfile. See ADR-0039 and ADR-0036 amendment.
+- Not implemented: storage quota/eviction beyond key/value limits, storage
+  events, IndexedDB, persistent sessionStorage, bookmarks/settings/downloads.
