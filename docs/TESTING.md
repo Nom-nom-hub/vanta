@@ -121,6 +121,9 @@ Run from the workspace root with a Rust toolchain installed.
 | Phase 7 benchmark | `cargo bench --bench phase7` |
 | Top-level network tests | `cargo test --test network_phase7` |
 | Top-level loader tests | `cargo test --test loader_phase7` |
+| Headless browser shell tests | `cargo test --test browser_phase8` |
+| SQLite storage tests | `cargo test --test storage_phase8` and `cargo test -p vanta-storage` |
+| Phase 8 benchmarks (headless) | `cargo bench --bench phase8` |
 | TLS tests (local CA fixture) | `cargo test -p vanta-network --test tls_phase7` |
 | Fetch one URL example | `cargo run --example fetch_url -- [--page] <url>` |
 | Top-level CSS tests | `cargo test --test css_tokenizer --test css_parser --test css_selectors --test css_style` |
@@ -485,6 +488,48 @@ regression test.
   timing, title, stylesheet/script counts, diagnostics, page errors, and
   console lines. The example has no verification-disabling flag.
 
+### 7.13 Phase 8 browser shell and storage
+
+All Phase 8 tests are headless; no display or GPU adapter is needed.
+
+- **`crates/vanta-storage` unit tests (6):** in-memory schema creation,
+  history append/order/limit, session replacement/ordering/active flag
+  validation, schema version reporting, invalid input rejection, and
+  integrity/error behavior; `#![forbid(unsafe_code)]`.
+- **`tests/storage_phase8.rs` (2):** file-backed profile history and session
+  tabs persist across reopen; corrupt files and unsupported newer schema are
+  rejected without overwriting data; SQL-injection-like URL/title strings are
+  stored as literal text via bound parameters.
+- **`tests/browser_phase8.rs` (10):** uses local loopback HTTP/raw TCP servers
+  only (including a TLS-handshake-failure server), a temporary SQLite profile,
+  and the toolkit-independent `BrowserSession`.
+  - Headless navigation renders real fetched HTML/CSS through layout and CPU
+    paint; page JS mutates DOM, styles update; chrome composition and page
+    viewport clip/translation; loading/final pixels differ appropriately.
+  - Unified host event dispatch invokes Rust DOM and JS listeners with shared
+    target/phase, cancellation and stop-propagation behavior.
+  - Window-coordinate click reaches page JS and Rust listeners; link click
+    navigates; canceled link click is suppressed; text input focuses an input,
+    emits `input` with `data`, and updates rendered value.
+  - Chrome buttons: back/forward traverse per-tab history, reload refetches;
+    address-bar editing/navigation, invalid-address error page; new tab,
+    select, close; loading indicator visible while fetching and gone after.
+  - Plain error pages for connection refusal and TLS handshake failure include
+    typed error classes, plain headings, and URL/error detail.
+  - SQLite session restore recreates saved tabs lazily (selecting a restored
+    tab loads it) and successful loads append history; corrupt profile leaves
+    an in-memory working session with a status notice.
+  - Wheel scroll updates `scroll_y` unless canceled; partial address damage
+    repaints only the dirty rect; resize and full repaint update geometry.
+- **Binary/CLI checks (manual, verified):** `cargo run -- --help` prints
+  usage/options and exits 0. Running the binary in this display-less VM exits
+  1 with the winit error that neither `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, nor
+  `DISPLAY` is set. **The window path, input mapping in `vanta-app`, and GPU
+  presentation were not executed or visually verified.**
+- **Benchmarks:** `cargo bench --bench phase8` measures headless startup work,
+  navigation to first layout over loopback, and full/dirty repaint; see
+  `docs/PERFORMANCE.md`.
+
 ## 8. Fuzzing and property testing (planned)
 
 - **Fuzzing:** `cargo-fuzz` targets for `parse_document`, `Tokenizer`, and
@@ -529,16 +574,16 @@ regression test.
 - Weaken an assertion, delete a test, or widen a tolerance to hide a regression.
 - Claim standards compliance from a small fixture set.
 
-## 12. Current Phase 7 results
+## 12. Current Phase 8 results
 
 Last run: 2026-12-16, Rust 1.100.1 (cargo 1.100.1), Node v24.22.1 present for
-the differential check.
+the differential check; no display server or GPU adapter on the VM.
 
-- `cargo test --workspace`: **225 tests passed, 0 failed, 0 ignored**.
+- `cargo test --workspace`: **243 tests passed, 0 failed, 0 ignored**.
   Breakdown: `vanta-core` 6 unit tests, `vanta-dom` 2 unit tests,
   `vanta-html` 32 unit tests, `vanta-network` 1 unit test,
-  `vanta-renderer` 11 unit tests, `tests/dom.rs` 9,
-  `tests/dom_interfaces.rs` 10, `tests/events.rs` 7,
+  `vanta-renderer` 11 unit tests, `vanta-storage` 6 unit tests,
+  `tests/dom.rs` 9, `tests/dom_interfaces.rs` 10, `tests/events.rs` 7,
   `tests/error_recovery.rs` 8, `tests/fixtures.rs` 2, `tests/fragments.rs` 8,
   `tests/serializer.rs` 9, `tests/tokenizer.rs` 9,
   `tests/tree_construction.rs` 16, `tests/css_tokenizer.rs` 8,
@@ -546,42 +591,36 @@ the differential check.
   `tests/css_style.rs` 13, `tests/layout_phase4.rs` 9,
   `tests/render_phase5.rs` 8, `tests/js_phase6.rs` 12,
   `tests/js_node_diff.rs` 1, `tests/network_phase7.rs` 17,
-  `tests/loader_phase7.rs` 7, and
-  `crates/vanta-network/tests/tls_phase7.rs` 7. The headless GPU test reports
-  `ok` by skipping with a printed message because this VM has no wgpu adapter;
-  it did not execute a GPU render (ADR-0027).
+  `tests/loader_phase7.rs` 7, `crates/vanta-network/tests/tls_phase7.rs` 7,
+  `tests/browser_phase8.rs` 10, and `tests/storage_phase8.rs` 2. The headless
+  GPU test reports `ok` by skipping with a printed message because this VM has
+  no wgpu adapter; it did not execute a GPU render (ADR-0027).
 - `cargo fmt --all -- --check`: pass (rustfmt 1.11.0).
 - `cargo clippy --workspace --all-targets -- -D warnings`: pass
   (clippy 0.1.100).
-- Focused Phase 7 runs during development:
-  `cargo test -p vanta --test network_phase7 -- --test-threads=1` 17 passed;
-  `cargo test -p vanta --test loader_phase7 -- --test-threads=1` 7 passed;
-  `cargo test -p vanta-network --test tls_phase7 -- --test-threads=1`
-  7 passed.
-- Phase 7 benchmarks: `cargo bench --bench phase7`: request build median
-  54.3 ns/request; Content-Length response parse 1.93 µs; chunked parse
+- Focused Phase 8 runs during development:
+  `cargo test --test browser_phase8 --test storage_phase8` 12 passed;
+  `cargo test -p vanta-storage` 6 unit tests passed.
+- `cargo build --bin vanta` succeeded. `./target/debug/vanta --help` printed
+  usage and exited 0. With no display, running the binary exited 1 with
+  `vanta: cannot create window event loop: ... neither WAYLAND_DISPLAY nor
+  WAYLAND_SOCKET nor DISPLAY is set.` No window or GPU frame was observed.
+- Phase 8 benchmark medians (`cargo bench --bench phase8`, headless CPU path,
+  AMD Ryzen 7 3800X, 2 logical CPUs, rustc 1.100.1): startup to first full
+  frame (blank tab, in-memory profile) **1.302 ms**; navigation to first layout
+  (loopback HTTP + CSS + layout) **4.559 ms**; full-window repaint 1024×768
+  **2.298 ms**; dirty address-field repaint **0.069 ms**; dirty page-viewport
+  repaint (scroll) **2.327 ms**. Details and methodology are in
+  `docs/PERFORMANCE.md`.
+- Phase 7 benchmark medians (unchanged, `cargo bench --bench phase7`): request
+  build 54.3 ns/request; Content-Length response parse 1.93 µs; chunked parse
   1.47 µs; gzip decode 9.49 µs (76 → 2564 bytes, 270.1 MB/s); deflate decode
   10.69 µs (64 → 2564 bytes, 239.8 MB/s); loopback keep-alive HTTP GET
-  22.32 µs/request. Details in `docs/PERFORMANCE.md`.
-- Manual example checks (not automated tests): local `fetch_url` returned
-  status 200, 247 bytes, 3.951 ms; local `--page` loaded 1 stylesheet and 2
-  scripts with console `app` and `inline updated`, 0 page errors;
-  `fetch_url https://example.com/` over the real network with the system trust
-  store returned status 200, 577 bytes, 27.494 ms total (TLS 12.752 ms).
-- External WPT tree-construction probe (`tools/tree_construction_probe.py
-  /tmp/tree-construction`): 1973 total, 1963 passed, 10 failed, 0 fragment
-  tests skipped (full documents 1757/1767; fragments 206/206). Failures:
-  six scripted tests need JavaScript execution in the parser and four
-  `webkit02.dat` tests expect `<selectedcontent>` behavior not present in the
-  reviewed live specification. These probes were not rerun during Phase 7;
-  Phase 7 did not change the HTML/CSS parsers.
-- External CSS parsing probe (`tools/css_parsing_probe.py
-  /tmp/css-parsing-tests`): 277 total, 277 passed, 0 failed across 9 files;
-  14 files skipped with printed reasons. Not rerun during Phase 7.
-- Phase 6 JS differential check: `tests/js_node_diff.rs` matched Node
-  v24.22.1 output byte-for-byte for `tests/fixtures/phase6_differential.js`.
-- Not verified: TLS interop against public sites is not in the automated
-  suite (only the manual example check above); HTTP parser/inflater fuzzing,
-  `cargo deny`/`cargo audit`, memory-per-connection, startup, and binary-size
-  measurements are absent. The winit window path was compiled and
-  clippy-checked, not run (no display server).
+  22.32 µs/request.
+- Earlier phase results remain valid: Phase 6 Node differential matched
+  byte-for-byte; external WPT tree-construction probe 1963/1973; external CSS
+  parsing probe 277/277. No claim of full conformance is made.
+- Phase 8 tests use only local loopback servers and temporary SQLite files; no
+  test uses the public internet. HTTPS success through the browser session is
+  not covered by these tests (Phase 7 covers TLS success in network/loader
+  tests).

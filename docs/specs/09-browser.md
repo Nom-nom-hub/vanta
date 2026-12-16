@@ -1,6 +1,21 @@
 # Subsystem specification: Browser shell (`vanta-browser`, `vanta-app`)
 
-Status: **planned — Phase 8**. No implementation exists yet.
+Status: **partially implemented in Phase 8** (2026-12-16). The delivered
+window, chrome, navigation, unified host events, SQLite history/session
+persistence, headless session, binary options, and verification boundary are
+specified in [08-browser-shell.md](08-browser-shell.md), with ADRs 0033–0036.
+
+> **Implementation note (Phase 8):** `vanta-browser` (toolkit-independent
+> session, tabs, address bar, chrome model, display-list composition, loading
+> indicator, error pages, event dispatch, SQLite calls, headless paint) and
+> `vanta-app` (winit event loop, input mapping, `SurfacePresenter` calls) are
+> implemented, plus the `vanta` binary. Only the first window feature set was
+> delivered: no bookmarks, downloads, private-profile windows, settings UI,
+> history UI, developer-tools panels, search provider, find-in-page, zoom,
+> clipboard/context menus, or accessibility tree. The winit/GPU window path
+> compiled and passed clippy but was **not run** on the build VM (no display
+> server or adapter); headless behavior was tested. The broader scope below is
+> the long-term target, not a claim of current functionality.
 
 ## 1. Purpose and ownership
 

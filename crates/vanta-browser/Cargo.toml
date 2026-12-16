@@ -1,0 +1,19 @@
+[package]
+name = "vanta-browser"
+description = "VANTA toolkit-independent browser session: tabs, chrome, navigation, unified events, persistence, and headless rendering."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+vanta-dom = { path = "../vanta-dom" }
+vanta-js = { path = "../vanta-js" }
+vanta-layout = { path = "../vanta-layout" }
+vanta-loader = { path = "../vanta-loader" }
+vanta-network = { path = "../vanta-network" }
+vanta-renderer = { path = "../vanta-renderer" }
+vanta-storage = { path = "../vanta-storage" }
+vanta-style = { path = "../vanta-style" }

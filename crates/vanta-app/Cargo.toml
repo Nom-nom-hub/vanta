@@ -1,0 +1,14 @@
+[package]
+name = "vanta-app"
+description = "VANTA winit browser window shell: event loop, input mapping, and GPU presentation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+vanta-browser = { path = "../vanta-browser" }
+vanta-renderer = { path = "../vanta-renderer" }
+winit = { version = "=0.30.13", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }

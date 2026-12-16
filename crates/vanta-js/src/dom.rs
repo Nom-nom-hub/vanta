@@ -1492,7 +1492,7 @@ pub(crate) fn dispatch_event_with_object(
     dispatch_event_inner(rt, doc, target, event, event_object)
 }
 
-fn invoke_listeners(
+pub(crate) fn invoke_listeners(
     rt: &mut Runtime,
     doc: &mut Document,
     node: NodeId,

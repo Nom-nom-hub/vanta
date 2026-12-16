@@ -1,0 +1,12 @@
+[package]
+name = "vanta-storage"
+description = "VANTA SQLite profile storage for history and session tabs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+rusqlite = { version = "=0.39.0", default-features = false, features = ["bundled"] }

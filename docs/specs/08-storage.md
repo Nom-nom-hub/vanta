@@ -1,6 +1,38 @@
 # Subsystem specification: Storage (`vanta-storage`)
 
-Status: **planned — Phase 8**. No implementation exists yet.
+Status: **partially implemented in Phase 8** (2026-12-16) for the narrowed
+scope: SQLite-backed browsing history and session tabs only, per
+[08-browser-shell.md](08-browser-shell.md), [ADR-0036](../ADR/ADR-0036-sqlite-profile-storage.md),
+and [ADR-0033](../ADR/ADR-0033-winit-window-shell-and-presenter.md).
+
+> **Implementation note (Phase 8):** `crates/vanta-storage` exists with schema
+> version 1 and only `history` and `session_tabs`. It uses bundled
+> `rusqlite 0.39.0`, bound parameters, a 2 s busy timeout, `PRAGMA
+> integrity_check`, and `PRAGMA user_version`. Opening a corrupt/unsupported
+> profile disables storage for that session with a visible status notice
+> instead of deleting data. The rest of this specification (bookmarks,
+> settings, downloads metadata, persisted cookies/cache, migrations beyond
+> version 1, private-profile deletion policy, encoding/key handling, and
+> backup tooling) is **not implemented** and remains planned. Schema:
+>
+> ```sql
+> CREATE TABLE history (
+>   id INTEGER PRIMARY KEY AUTOINCREMENT,
+>   url TEXT NOT NULL,
+>   title TEXT NOT NULL,
+>   visited_at_ms INTEGER NOT NULL
+> );
+> CREATE INDEX history_visited_at ON history (visited_at_ms DESC, id DESC);
+> CREATE TABLE session_tabs (
+>   position INTEGER PRIMARY KEY,
+>   url TEXT,
+>   title TEXT NOT NULL DEFAULT '',
+>   active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1))
+> );
+> ```
+>
+> Sections below that describe broader data, migrations, encryption, retention,
+> private profiles, or backup are future plans, not Phase 8 behavior.
 
 ## 1. Purpose and ownership
 

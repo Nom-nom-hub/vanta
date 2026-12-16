@@ -19,7 +19,7 @@ ADR-0032.
 | Streaming | No incremental/pull HTML or CSS parser tied to network input. | Complete strings must be available; fragment and stylesheet parsing are synchronous. |
 | Sanitizer | Serialization, `innerHTML`, and `outerHTML` are not HTML sanitizers and make no safety guarantee for embedding output in HTML. CSS parsing is not a sanitizer either. | Do not treat output as sanitized HTML/CSS. |
 | Fuzzing/property tests | No cargo-fuzz targets or property test suite are present. | Panic freedom is covered by hand-written edge cases and external fixture probes, not exhaustive fuzzing. |
-| Later subsystems | JavaScript exists for the documented Phase 6 subset only (see section 11); renderer exists for the documented Phase 5 scope only; layout exists for Phase 4 scope (grid and sticky are gaps below); networking and page loading exist for the documented Phase 7 subset only (see section 12). Storage, browser UI, CSP, permissions, sandboxing, and site isolation do not exist. | Phases 8–9 are planned; no compatibility claim exists. |
+| Later subsystems | JavaScript exists for the documented Phase 6 subset only (see section 11); renderer exists for the documented Phase 5 scope only; layout exists for Phase 4 scope (grid and sticky are gaps below); networking and page loading exist for the documented Phase 7 subset only (see section 12). Phase 8 adds browser shell code (headless session tested; winit/GPU window path compile/lint-only on this VM) and SQLite history/session persistence; CSP, permissions, sandboxing, and site isolation do not exist. | Phase 9 is planned; no compatibility claim exists. |
 
 ## 2. Phase 5 renderer gaps
 
@@ -298,7 +298,7 @@ Limits of this evidence:
   retargeting, or predefined event interface hierarchy in the DOM crate.
   `vanta-js` provides JS listeners in `Runtime.listeners`, a deterministic
   microtask/timer loop, and `Event` dispatch with DOM mutation allowed in
-  callbacks; the two listener systems are not unified.
+  callbacks. Phase 8 adds host-coordinated dispatch for browser input (one traversal invokes both Rust DOM and JS listeners with shared cancellation/propagation), but the listener stores remain separate and JS timer/microtask advancement is not pumped on wall-clock schedules while the browser window is idle.
 - A few legacy parse-error variants remain in the public `ParseErrorCode` enum
   for API stability even though the reviewed live specification no longer
   emits those paths (notably `UnexpectedStartTagInSelect`,
@@ -377,7 +377,7 @@ Summary of what is not implemented or limited:
 | Promises/event loop | Promise constructor/`then`/`catch`/`finally` only; no thenable adoption (resolving with a promise stores it as a value), no `all`/`race`/`allSettled`/`any`, no async/await, no unhandled-rejection reporting. Virtual clock has no HTML timer nesting clamp, no real wall-clock scheduling, no intervals, no worker/network task sources, no rendering integration. | Promise interop differs from browsers; timers only advance when the host calls `advance_time` or `run_event_loop`; unhandled rejections are silent. |
 | DOM bindings | No `innerHTML`/`outerHTML`, `style.cssText`, `dataset`, `children` live collections, `getElementsByClassName`/`TagName`, `closest`, `matches`, `contains`, `insertBefore`/`replaceChild` (JS wrappers expose `appendChild`/`removeChild`/`append`), `remove()`, `cloneNode`, `DocumentFragment`, `Text`/`Comment` constructors, or `window` sizing/location APIs. `style` supports only 16 camelCase properties plus three methods; values are not CSS-validated. `querySelectorAll` returns a snapshot array. `classList` invalid-token errors are mapped to `TypeError` rather than `DOMException`. No `NodeList`/`HTMLCollection`/`DOMException` classes. | Scripts using broader DOM APIs fail with `TypeError`/`undefined`; CSS validity and style errors only surface at re-style time. |
 | Events | Only `Event` (no `MouseEvent`, `KeyboardEvent`, `CustomEvent`, input events, `DOMContentLoaded`, `load`), no event classes hierarchy/`instanceof`, no inline `onclick` attributes, no default actions, no window event target, no shadow retargeting, no listener on non-Element/Document targets. JS listeners are separate from Phase 2 Rust listeners and host/preventDefault/passive details are minimal (no `inPassiveListener` beyond passive cancel block, no full signature/duplicate-callback edge cases with object listeners). `Event` created by host dispatch has no `isTrusted` distinction. | Real page interaction and Rust↔JS event interop are limited; tests dispatch synthetic events explicitly. |
-| Testing and integration | No test262 harness/score, no fuzzing/property suite, no real-page corpus, no `document.currentScript`, no ES modules, no source maps, no Node differential beyond one fixture (used only as test expectation, never a dependency), no browser/render loop integration. Phase 7 `PageLoader` adds page-load classic `<script>` execution after parsing, but not parser-integrated scheduling or module scripts. | No ECMAScript conformance percentage or real-website compatibility claim; Phase 8 shell integration remains future work. |
+| Testing and integration | No test262 harness/score, no fuzzing/property suite, no real-page corpus, no `document.currentScript`, no ES modules, no source maps, no Node differential beyond one fixture (used only as test expectation, never a dependency), no browser/render loop integration. Phase 7 `PageLoader` adds page-load classic `<script>` execution after parsing, but not parser-integrated scheduling or module scripts. | No ECMAScript conformance percentage or real-website compatibility claim; The Phase 8 shell executes page-load scripts through `PageLoader` only and does not pump JS timers/microtasks on wall-clock schedules while idle; DOM/JS event classes and default actions remain a narrow subset. |
 
 
 ## 12. Phase 7 networking and loader gaps
@@ -398,3 +398,67 @@ No conformance or modern-site compatibility claim is made.
 | Web security policy | No same-origin policy enforcement, CORS, CSP, mixed-content blocking, HSTS, referrer policy, permissions, sandboxing, or process/site isolation. Cookies/cache are not partitioned. JavaScript has no `fetch`/XHR/WebSocket API. | A page's loader will fetch cross-origin stylesheets/scripts without policy checks; this is a Phase 9 security gap, not a claim of browser security. |
 | Limits and robustness | Bounds exist for URL/head/header/line/chunk/body/redirect/cache/cookie/subresource counts and output decoding, but there is no fuzzing/property suite for the HTTP parser, URL parser, cookie parser, or first-party inflater. Chunked body with many small chunks is bounded by a 200,000 chunk-line cap; slowloris is bounded by per-read and overall deadlines but not benchmarked. No per-connection/startup memory or TLS benchmark measurements. | Unknown panics or pathological performance may exist in untested codecs; no memory/startup numbers for Phase 7. |
 | Dependency and audit gaps | `rustls`/`ring`/native-certs add 16 packages in the network tree (15 new lock entries); `ring`/`cc` contain native build/C/assembly and internal `unsafe`. `cargo-deny`/`cargo audit` were not available; the 253-package lockfile was not fully licence/advisory audited. No release binary size/startup measurement. | Licence/advisory compliance is manual and incomplete; fuzzing and CI gates remain open. |
+
+
+## 13. Phase 8 browser shell and storage gaps (verified 2026-12-16)
+
+**Verification boundary:** the build VM has no display server (`DISPLAY`,
+`WAYLAND_DISPLAY`, `WAYLAND_SOCKET` unset) and no usable GPU adapter. Running
+`vanta` exits with `cannot create window event loop: ... neither WAYLAND_DISPLAY
+nor WAYLAND_SOCKET nor DISPLAY is set.` `vanta-app` input mapping, window
+creation, GPU surface presentation, and visual layout of a real window were
+**not observed**. They compile and pass clippy; all executed Phase 8 tests and
+benchmarks use the headless session and CPU rasterizer. No idle-CPU, real
+startup, memory-per-tab, or binary-size measurement was taken.
+
+- **Navigation/network:** one sequential blocking fetch worker; no cancel/stop,
+  no queued-fetch preemption, no parallel subresource fetch or priority, no
+  streaming; a slow in-flight request delays subsequent navigations/back. DNS/
+  proxy/auth/HTTP2/HTTP3 and other network gaps remain as in Phase 7.
+- **Tabs/session:** one window; no tab reorder/drag, no tab overflow scrolling
+  (width clamps), no per-tab back/forward stack persistence, no crash/session
+  recovery beyond URL/title/active flag, no duplicate-tab handling, no "reopen
+  closed tab", no favicons or loading per-tab spinner (only the active tab's
+  toolbar loading bar).
+- **Chrome/UI:** flat ASCII bitmap labels only (no icons, non-ASCII labels
+  render as missing glyphs, long text truncated with `..`); no tooltip,
+  context menu, clipboard, selection, zoom, find-in-page, history/bookmarks/
+  downloads/settings UI, search engine, or devtools; no keyboard focus ring
+  beyond address-field selection/active tab styling; no accessible roles/names
+  or keyboard tab navigation inside chrome; no touch input; no Windows/macOS
+  window backend feature validation (manifest enables X11/Wayland features).
+- **Events/input:** IME preedit/composition is not implemented (only plain text
+  and committed IME text accepted); no key repeat handling distinctions, no
+  modifier properties in JS events, no `MouseEvent`/`KeyboardEvent`
+  constructors, no middle/right mouse buttons, no `dblclick`/pointer/touch
+  events, no form submission or editable control value/selection support, no
+  synthetic bubbling into browser chrome, no timers/wall-clock redraw from page
+  JS. Rust listeners run before JS listeners within the same node/capture
+  group.
+- **Page integration:** inline `<style>` and fetched `<link>` stylesheets are
+  applied; `@import`, dynamically inserted stylesheets, shadow DOM, images
+  (including `<img>` fetching and intrinsic sizing), fonts, iframes, media,
+  favicons, and full event classes are not. Page commands render only the
+  printable ASCII font set. CSP/CORS/same-origin/mixed-content/sandbox/site
+  isolation remain absent; chrome protection is draw-order/clipping only in a
+  single process/address space.
+- **Repaint:** damage-driven CPU repaint exists and is measured; GPU
+  presentation repaints the full composed display list on any damage. Dirty
+  page-viewport repaint still clips/replays page commands for nearly the whole
+  window and is barely cheaper than a full repaint.
+- **Storage:** only `history` and `session_tabs` in schema version 1. No
+  bookmarks, settings, downloads metadata, persisted cookies/cache, private
+  profile cleanup, encryption/key management, retention UI, or history UI; no
+  migration from future versions (newer schema rejected); no backup tooling;
+  profile writes happen synchronously on the UI thread; corrupt/unsupported
+  profiles disable storage for the session with a visible notice and are left
+  untouched. Profile open failure is not retried mid-session. No audit with
+  `cargo audit`/`cargo deny`; bundled SQLite binary-size/compile-time impact
+  was not isolated. `session_tabs` restores URLs/titles/active tab only.
+- **Testing:** no GUI/window test run on hardware display, no visual review,
+  no screenshot, no accessibility test, no test262/WPT page corpus, no
+  multi-window or long-session soak test, no CPU idle power/usage measurement,
+  no cross-platform window test, and no real HTTPS page navigation in the
+  shell tests (TLS failure paths use a local handshake-failure server; HTTPS
+  success is covered only in Phase 7 network/loader tests, not via the window
+  session).

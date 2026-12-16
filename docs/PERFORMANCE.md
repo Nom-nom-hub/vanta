@@ -363,3 +363,40 @@ measurement policy.
   of large/random payloads, cache lookup/eviction, cookie matching at scale,
   page-loader end-to-end time, per-connection memory, startup cost, or binary
   size.
+
+
+## Phase 8 browser shell measurements (2026-12-16)
+
+Run on the same build VM: AMD Ryzen 7 3800X, 2 logical CPUs, Rust 1.100.1,
+optimized bench profile. Harness: `benches/phase8.rs` (standard library only).
+Command: `cargo bench --bench phase8` (workspace bench build took 2m23s from a
+warm debug dependency cache). All measurements use the **headless CPU path**
+and synthetic local loopback serving; no window, display, or GPU adapter was
+available. Each figure is the median of the harness samples in one run; run-to
+-run variance was not quantified.
+
+| Workload | Median |
+|---|---|
+| Startup to first full frame: create blank-tab session (in-memory SQLite profile), lay out/compose chrome, CPU-paint 1024×768, take frame | **1.302 ms** |
+| Navigation to first layout: loopback HTTP fetch + HTML parse + inline `<style>` CSS + JS + style/layout/display-list (no full-window paint counted) | **4.559 ms** |
+| Repaint: full window 1024×768 (compose + CPU raster) | **2.298 ms** |
+| Repaint: dirty address field (one damage rectangle) | **0.069 ms** |
+| Repaint: dirty page viewport (one damage rectangle after scroll) | **2.327 ms** |
+
+Observations:
+
+- Startup work measured here is headless session/SQLite-in-memory and CPU
+  chrome paint only. It excludes winit window creation, GPU surface/adapter
+  init, and any OS window mapping; those paths were not run here.
+- Navigation time includes local loopback HTTP, parsing, CSS/JS/layout and
+  document assembly, but not waiting on a real network, DNS, TLS, process
+  startup, or GPU presentation.
+- Dirty address-field repaint is much cheaper than full repaint because its
+  damage is confined to a small chrome rect. Dirty page-viewport repaint is
+  nearly as expensive as full-window repaint because the page viewport covers
+  almost the whole window and CPU dirty painting clips/replays page commands.
+- GPU presentation currently repaints the whole composed display list on any
+  damage, so these partial-paint numbers do **not** apply to the GPU path.
+- Not measured: real window startup, idle CPU, memory per tab/process, real
+  disk profile open/write latency, GPU frame time, compile time/binary size
+  delta from bundled SQLite, or navigation over a real network.

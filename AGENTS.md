@@ -65,12 +65,12 @@ not merge.
 
 ## 3. Workspace map
 
-Active crates (Phases 1–7):
+Active crates (Phases 1–8):
 
 | Path | Responsibility |
 | --- | --- |
-| `Cargo.toml` (root) | Workspace definition and the small `vanta` facade crate |
-| `src/` | Facade re-exports for the active crates; no engine logic |
+| `Cargo.toml` (root) | Workspace definition, the small `vanta` facade crate, and the `vanta` binary (`src/main.rs` -> `vanta_app::run_cli`) |
+| `src/` | Facade re-exports for the active crates and the thin `vanta` binary entry point; no engine logic |
 | `crates/vanta-core/` | Shared low-level types: byte spans, source locations |
 | `crates/vanta-dom/` | Arena-backed document tree, document-tagged `NodeId` handles, DOM interface views, traversal, checked mutations, attributes/class list, events foundation |
 | `crates/vanta-html/` | HTML input handling, tokenizer, character references, tree builder, fragment parsing/`innerHTML`/`outerHTML`, serializer, diagnostics |
@@ -78,11 +78,14 @@ Active crates (Phases 1–7):
 | `crates/vanta-style/` | `@media` subset, stylesheet/inline parsing, cascade, inheritance, CSS-wide keywords, computed values for 53 supported longhands including Phase 4 layout properties |
 | `crates/vanta-layout/` | Box tree and box model, block flow/margin collapsing, inline formatting/line breaking/white-space, `FontMetrics`/`SimpleFontMetrics`, relative/absolute/fixed positioning, flexbox, overflow/scroll/clip metrics and offsets, basic paint order, layout diagnostics, snapshot |
 | `crates/vanta-js/` | First-party JavaScript subset engine (tokenizer, parser/AST, early errors, tree-walking interpreter, built-ins, Phase 2 DOM bindings, deterministic event loop); no third-party dependencies, `#![forbid(unsafe_code)]`; gaps in `docs/specs/06-javascript.md` and `docs/KNOWN_GAPS.md` |
-| `crates/vanta-renderer/` | Display list from layout paint order, CPU reference rasterizer, dirty regions, built-in 5×7 ASCII bitmap font, in-house PNG/DEFLATE decoder with limits, wgpu headless + winit window paths (`#![forbid(unsafe_code)]`; GPU/window third-party deps `wgpu =31.0.1`, `winit =0.30.13` confined here) |
+| `crates/vanta-renderer/` | Display list from layout paint order, CPU reference rasterizer, dirty regions, built-in 5×7 ASCII bitmap font, in-house PNG/DEFLATE decoder with limits, wgpu headless + readback renderer, winit window runner, and `SurfacePresenter` (`#![forbid(unsafe_code)]`; `wgpu =31.0.1` and `winit =0.30.13` confined here, while `vanta-app` uses winit's event loop) |
 | `crates/vanta-network/` | First-party URL subset, HTTP/1.1 client, keep-alive pool, redirects, in-memory cookies/cache, bounded gzip/zlib/DEFLATE decoder, mandatory rustls TLS verification with OS/explicit trust roots (`#![forbid(unsafe_code)]`; third-party deps `rustls =0.23.49`, `rustls-native-certs =0.8.5` confined here) |
-| `crates/vanta-loader/` | Page loader and script execution wiring: document fetch/parse, linked stylesheets, inline/external scripts in document order through `vanta-js::Runtime::run_script`, event loop drain, typed page errors (`#![forbid(unsafe_code)]`; no third-party deps) |
-| `tests/` | Top-level integration tests and fixtures that use the public facade/APIs (`render_phase5.rs`, PNG fixtures; `network_phase7.rs`/`loader_phase7.rs` with local HTTP server support in `tests/support/mod.rs`; TLS fixtures under `tests/fixtures/tls/`, network fixtures under `tests/fixtures/network/`) |
-| `benches/` | Reproducible benchmark harnesses (`phase1`, `phase3`, `phase4`, `phase5`, `phase6`, and `phase7` benchmarks) |
+| `crates/vanta-loader/` | Page loader and script execution wiring: document fetch/parse, linked stylesheets, inline/external scripts in document order through `vanta-js::Runtime::run_script`, event loop drain, typed page errors, plus Send two-phase fetch helpers used by the browser worker (`#![forbid(unsafe_code)]`; no third-party deps) |
+| `crates/vanta-storage/` | SQLite profile schema v1 (`history` and `session_tabs` only), integrity/version checks, transactional saves, typed `StorageError`; bundled `rusqlite =0.39.0` confined here (`#![forbid(unsafe_code)]`) |
+| `crates/vanta-browser/` | Toolkit-independent `BrowserSession`: tabs, navigation/URL history, address-bar editing, first-party chrome model/composition, loading bar, trusted error pages, unified host event dispatch over DOM/JS hooks, damage tracking, SQLite save/restore wiring, headless CPU paint; no `winit`/`wgpu` deps (`#![forbid(unsafe_code)]`) |
+| `crates/vanta-app/` | winit 0.30.13 event loop, window lifecycle, resize/input/text/IME-commit mapping, shortcuts, wake-proxy redraw scheduling, `SurfacePresenter` calls, CLI parsing and profile path selection (`#![forbid(unsafe_code)]`) |
+| `tests/` | Top-level integration tests and fixtures that use the public facade/APIs (`render_phase5.rs`, PNG fixtures; `network_phase7.rs`/`loader_phase7.rs` with local HTTP server support in `tests/support/mod.rs`; `browser_phase8.rs` headless browser/chrome/events/pages; `storage_phase8.rs` SQLite profile tests; TLS fixtures under `tests/fixtures/tls/`, network fixtures under `tests/fixtures/network/`) |
+| `benches/` | Reproducible benchmark harnesses (`phase1`, `phase3`, `phase4`, `phase5`, `phase6`, `phase7`, and `phase8` benchmarks) |
 | `examples/` | `parse_html`, `dump_tree`, `dump_css`, `render_window`, `run_js`, and `fetch_url` runnable diagnostics/probe tools |
 | `tools/` | Development-only scripts (`generate_entities.py`, external WPT `tree_construction_probe.py`, external `css-parsing-tests` `css_parsing_probe.py`) |
 | `docs/` | Architecture, ADRs, subsystem specs, security, testing, performance, roadmap |
@@ -90,44 +93,40 @@ Active crates (Phases 1–7):
 | `docs/specs/` | Detailed subsystem specifications |
 
 Phase 6 added `crates/vanta-js`; Phase 7 added `crates/vanta-network` and
-`crates/vanta-loader`. Planned crates from the long-term architecture
-(`vanta-storage`, `vanta-browser`, `vanta-app`, `vanta-testing`) are
-documented in `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`. Do **not** create
-empty crates or placeholder modules for them. Create a crate only when it
-contains real, tested code and its interfaces are specified.
+`crates/vanta-loader`; Phase 8 added `crates/vanta-storage`,
+`crates/vanta-browser`, and `crates/vanta-app`, plus the root `vanta` binary.
+`vanta-testing` remains planned, as do other long-term crates in
+`docs/ARCHITECTURE.md` and `docs/ROADMAP.md`. Do **not** create empty crates or
+placeholder modules. Create a crate only when it contains real, tested code
+and its interfaces are specified.
 
-Current scope reminder: Phases 1–7 are the HTML subsystem, the Rust-level DOM
-layer (interfaces, mutations, traversal, events foundation, fragment
-parsing/`innerHTML`/`outerHTML`), the CSS/style subsystem (CSS Syntax
-tokenizer/parser, selector subset and matching, `@media` subset, cascade,
-inheritance, and computed values for the documented 53-longhand property set
-including layout properties), the layout subsystem (`vanta-layout`: box
-model, block/inline/flex formatting, positioning, overflow/scroll, snapshot),
-the renderer subsystem (`vanta-renderer`: display list, CPU reference
-rasterizer, 5×7 ASCII bitmap text, PNG subset decoder, dirty repaint, wgpu
-headless + winit window paths), the JavaScript subsystem (`vanta-js`:
-first-party ES-subset tokenizer/parser/AST/early errors/interpreter,
-built-ins, Phase 2 DOM bindings, deterministic microtask/timer event loop),
-and the networking/loading subsystem (`vanta-network`: first-party URL subset,
-HTTP/1.1, cookies, cache, gzip/deflate, limits/timeouts, mandatory rustls TLS
-verification; `vanta-loader`: document -> stylesheets -> scripts in dependency
-order with `vanta-js` execution), implemented for the documented scope with
-known gaps listed in `docs/KNOWN_GAPS.md`. Grid layout and sticky positioning
-are explicit known gaps. Non-ASCII glyphs are not drawn (counted as missing);
+Current scope reminder: Phases 1–8 are implemented for their documented
+scopes: HTML/DOM/fragments (`vanta-core`, `vanta-dom`, `vanta-html`), CSS/style
+(`vanta-css`, `vanta-style`), layout (`vanta-layout`), renderer
+(`vanta-renderer`: display list, CPU reference rasterizer, 5×7 ASCII bitmap
+font, PNG subset decoder, dirty repaint, wgpu headless path, winit
+`SurfacePresenter`), JavaScript (`vanta-js`: first-party ES-subset runtime,
+DOM bindings, deterministic microtask/timer event loop), networking/loading
+(`vanta-network`: HTTP/1.1 subset, cookies/cache in memory, gzip/deflate,
+mandatory verified rustls TLS; `vanta-loader`: document -> stylesheets ->
+scripts), and the Phase 8 browser shell/storage (`vanta-storage`: SQLite
+history + session tabs only with bundled rusqlite; `vanta-browser`:
+toolkit-independent tabs/navigation/chrome/error pages/unified host events/
+headless paint; `vanta-app` + `vanta` binary: winit event loop/input mapping,
+`SurfacePresenter`). Known gaps are in `docs/KNOWN_GAPS.md`. Grid layout and
+sticky positioning are explicit known gaps. Non-ASCII glyphs are not drawn;
 image formats beyond the PNG subset, real font shaping, and full CSS
-compositing are not present. The wgpu and winit paths were compiled/linted
-but not executed on the GPU-less, display-less build VM. `vanta-js` provides
-the documented Phase 6 subset only (see its spec and KNOWN_GAPS: no classes,
-generators, async/await, templates, regex literals, destructuring, GC,
-test262 runner, Web IDL layer, or live collections). Networking is limited to
-the documented Phase 7 subset (no HTTP/2/3, no WHATWG URL/Fetch/Encoding
-conformance, no persistent cookies/cache, no CORS/CSP/same-origin enforcement,
-and sequential loader with no parser-integrated/defer/async/module scripts or
-image/font/iframe fetching); storage, browser UI, CSP, permissions, sandboxing,
-and site isolation are planned work, not present functionality. Only
-`vanta-renderer` (`wgpu`/`winit`) and `vanta-network` (`rustls`/
-`rustls-native-certs`) have third-party dependencies (`Cargo.lock`: 264
-entries = 11 workspace + 253 registry).
+compositing are not present. The wgpu/winit window and GPU presentation paths
+were compiled/linted but **not executed** on the GPU-less, display-less build
+VM; no window was observed. Browser chrome is limited to address bar, tabs,
+back/forward/reload, loading indicator, and plain error pages; no bookmarks,
+downloads, settings/history UI, private profiles, devtools, or in-flight
+network cancellation. Persistence is limited to history and session tabs. CSP,
+permissions, sandboxing, and site isolation are planned Phase 9 work and are
+not present. Only `vanta-renderer` (`wgpu`/`winit`), `vanta-network`
+(`rustls`/`rustls-native-certs`), and `vanta-storage` (`rusqlite` bundled
+SQLite) have third-party dependencies (`Cargo.lock`: 274 entries = 14
+workspace + 260 registry).
 
 ## 4. Ownership and coordination
 

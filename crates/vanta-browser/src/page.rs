@@ -1,0 +1,447 @@
+//! Loaded page view: style, layout, display list, hit testing, and unified
+//! host event dispatch.
+
+use vanta_dom::NodeId;
+use vanta_js::HostEventInit;
+use vanta_layout::{LayoutTree, SimpleFontMetrics, Size, layout_document};
+use vanta_loader::LoadedPage;
+use vanta_network::Url;
+use vanta_renderer::{DisplayList, ImageTable, build_display_list};
+use vanta_style::{
+    MatchContext, MediaContext, Origin, Stylesheet, compute_styles, default_user_agent_stylesheet,
+    parse_stylesheet,
+};
+
+/// Outcome of releasing the mouse over a page.
+#[derive(Debug, Clone, Default)]
+pub struct MouseUpResult {
+    /// Resolved link URL when an uncanceled click activated `<a href>`.
+    pub link: Option<Url>,
+    /// True when page state or layout was recomputed.
+    pub changed: bool,
+}
+
+/// State for one loaded document in a tab.
+pub struct PageView {
+    /// DOM, JavaScript runtime, fetch metadata, and errors.
+    pub loaded: LoadedPage,
+    /// User-agent stylesheet followed by fetched author stylesheets.
+    pub stylesheets: Vec<Stylesheet>,
+    /// Page viewport size in CSS pixels.
+    pub viewport: Size,
+    /// Latest layout tree, when layout succeeded.
+    pub layout: Option<LayoutTree>,
+    /// Latest page display list in page coordinates (including scroll offset).
+    pub display_list: DisplayList,
+    /// Vertical scroll offset in CSS pixels.
+    pub scroll_y: f32,
+    /// Currently hovered element.
+    pub hovered: Option<NodeId>,
+    /// Currently focused element.
+    pub focused: Option<NodeId>,
+    /// Element currently pressed by the mouse.
+    pub active: Option<NodeId>,
+    pressed: Option<NodeId>,
+    /// Style or layout failure recorded while rebuilding (shown as diagnostic).
+    pub rebuild_error: Option<String>,
+    /// Last host dispatch error, when a dispatch could not be performed.
+    pub event_error: Option<String>,
+}
+
+impl PageView {
+    /// Creates a page view and runs initial style, layout, and display-list
+    /// construction.
+    #[must_use]
+    pub fn new(loaded: LoadedPage, viewport: Size) -> Self {
+        let mut stylesheets = Vec::with_capacity(loaded.stylesheets.len() + 1);
+        stylesheets.push(default_user_agent_stylesheet());
+        collect_author_stylesheets(&loaded, &mut stylesheets);
+        let mut page = Self {
+            loaded,
+            stylesheets,
+            viewport,
+            layout: None,
+            display_list: DisplayList {
+                viewport,
+                background: vanta_style::Color::rgba(255, 255, 255, 1.0),
+                commands: Vec::new(),
+                diagnostics: Vec::new(),
+            },
+            scroll_y: 0.0,
+            hovered: None,
+            focused: None,
+            active: None,
+            pressed: None,
+            rebuild_error: None,
+            event_error: None,
+        };
+        page.rebuild();
+        page
+    }
+
+    /// Updates the viewport size and recomputes style and layout.
+    pub fn set_viewport(&mut self, viewport: Size) {
+        self.viewport = viewport;
+        self.rebuild();
+    }
+
+    /// Recomputes style, layout, display list, and clamps the scroll offset.
+    pub fn rebuild(&mut self) {
+        let mut context = MatchContext::new();
+        if let Some(hovered) = self.hovered {
+            let mut current = Some(hovered);
+            while let Some(node) = current {
+                context.hovered.insert(node);
+                current = self.loaded.document.parent(node);
+            }
+        }
+        if let Some(focused) = self.focused {
+            context.focused.insert(focused);
+        }
+        if let Some(active) = self.active {
+            context.active.insert(active);
+        }
+        let media = MediaContext::screen(self.viewport.width, self.viewport.height);
+        let styles =
+            match compute_styles(&self.loaded.document, &self.stylesheets, &media, &context) {
+                Ok(styles) => styles,
+                Err(error) => {
+                    self.rebuild_error = Some(format!("style computation failed: {error}"));
+                    self.layout = None;
+                    self.display_list.commands.clear();
+                    self.display_list.viewport = self.viewport;
+                    return;
+                }
+            };
+        let tree = match layout_document(
+            &self.loaded.document,
+            &styles,
+            self.viewport,
+            &SimpleFontMetrics::new(),
+        ) {
+            Ok(tree) => tree,
+            Err(error) => {
+                self.rebuild_error = Some(format!("layout failed: {error}"));
+                self.layout = None;
+                self.display_list.commands.clear();
+                self.display_list.viewport = self.viewport;
+                return;
+            }
+        };
+        self.display_list = build_display_list(&tree, &ImageTable::new());
+        self.layout = Some(tree);
+        self.rebuild_error = None;
+        let max_scroll = self.max_scroll_y();
+        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+    }
+
+    /// Maximum vertical scroll offset for the current layout.
+    #[must_use]
+    pub fn max_scroll_y(&self) -> f32 {
+        let Some(tree) = &self.layout else {
+            return 0.0;
+        };
+        let bottom = tree
+            .boxes
+            .iter()
+            .map(|layout_box| layout_box.border_box.bottom())
+            .fold(self.viewport.height, f32::max);
+        (bottom - self.viewport.height).max(0.0)
+    }
+
+    /// True when the document can scroll vertically.
+    #[must_use]
+    pub fn scrollable(&self) -> bool {
+        self.max_scroll_y() > 0.0
+    }
+
+    /// Sets the scroll offset, clamping to the valid range.
+    pub fn set_scroll_y(&mut self, scroll_y: f32) {
+        self.scroll_y = scroll_y.clamp(0.0, self.max_scroll_y());
+    }
+
+    /// Hit-tests a point in page viewport coordinates (excluding chrome).
+    #[must_use]
+    pub fn hit_test_viewport(&self, x: f32, y: f32) -> Option<NodeId> {
+        self.hit_test_document(x, y + self.scroll_y)
+    }
+
+    /// Hit-tests a point in document coordinates (scroll offset excluded).
+    #[must_use]
+    pub fn hit_test_document(&self, x: f32, y: f32) -> Option<NodeId> {
+        let tree = self.layout.as_ref()?;
+        for box_id in tree.paint_order.iter().rev() {
+            let Some(layout_box) = tree.get(*box_id) else {
+                continue;
+            };
+            let rect = layout_box.border_box;
+            if rect.width <= 0.0 || rect.height <= 0.0 {
+                continue;
+            }
+            if x < rect.x || y < rect.y || x >= rect.right() || y >= rect.bottom() {
+                continue;
+            }
+            let Some(node) = layout_box.node else {
+                continue;
+            };
+            if matches!(
+                layout_box.kind,
+                vanta_layout::BoxKind::Text | vanta_layout::BoxKind::AnonymousBlock
+            ) {
+                if let Some(element) = self.element_ancestor(node) {
+                    return Some(element);
+                }
+            } else {
+                return Some(node);
+            }
+        }
+        None
+    }
+
+    fn element_ancestor(&self, node: NodeId) -> Option<NodeId> {
+        let mut current = Some(node);
+        while let Some(candidate) = current {
+            if self.loaded.document.element(candidate).is_some() {
+                return Some(candidate);
+            }
+            current = self.loaded.document.parent(candidate);
+        }
+        None
+    }
+
+    fn fallback_target(&self) -> Option<NodeId> {
+        self.loaded
+            .document
+            .document_element()
+            .or_else(|| Some(self.loaded.document.root()))
+    }
+
+    fn dispatch(&mut self, target: NodeId, init: &HostEventInit<'_>) -> bool {
+        let result =
+            self.loaded
+                .runtime
+                .dispatch_host_event(&mut self.loaded.document, target, init);
+        match result {
+            Ok(not_canceled) => not_canceled,
+            Err(error) => {
+                self.event_error = Some(error.to_string());
+                true
+            }
+        }
+    }
+
+    fn is_focusable(&self, node: NodeId) -> bool {
+        let Some(element) = self.loaded.document.element(node) else {
+            return false;
+        };
+        let name = element.local_name().to_ascii_lowercase();
+        match name.as_str() {
+            "input" | "textarea" | "button" | "select" => true,
+            "a" => matches!(
+                self.loaded.document.get_attribute(node, "href"),
+                Ok(Some(value)) if !value.trim().is_empty()
+            ),
+            _ => false,
+        }
+    }
+
+    fn anchor_href(&self, node: NodeId) -> Option<String> {
+        let mut current = Some(node);
+        while let Some(candidate) = current {
+            if let Some(element) = self.loaded.document.element(candidate)
+                && element.local_name().eq_ignore_ascii_case("a")
+                && let Ok(Some(href)) = self.loaded.document.get_attribute(candidate, "href")
+                && !href.trim().is_empty()
+            {
+                return Some(href.trim().to_string());
+            }
+            current = self.loaded.document.parent(candidate);
+        }
+        None
+    }
+
+    /// Dispatches a `mousemove` event and updates hover state.
+    pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        let hit = self.hit_test_viewport(x, y);
+        let target = hit.or_else(|| self.fallback_target());
+        if let Some(target) = target {
+            let init = HostEventInit::new("mousemove", true, true)
+                .with_pointer(f64::from(x), f64::from(y));
+            self.dispatch(target, &init);
+        }
+        let hover_changed = hit != self.hovered;
+        self.hovered = hit;
+        self.rebuild();
+        hover_changed
+    }
+
+    /// Dispatches `mousedown`, updates focus/active state, and stores the
+    /// pressed target for click synthesis.
+    pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        let hit = self.hit_test_viewport(x, y);
+        self.pressed = hit;
+        self.active = hit;
+        let new_focus = hit.filter(|node| self.is_focusable(*node));
+        if new_focus != self.focused {
+            let old_focus = self.focused;
+            if let Some(old) = old_focus {
+                let init = HostEventInit::new("blur", false, false);
+                self.dispatch(old, &init);
+            }
+            self.focused = new_focus;
+            if let Some(new) = new_focus {
+                let init = HostEventInit::new("focus", false, false);
+                self.dispatch(new, &init);
+            }
+        }
+        let target = hit.or_else(|| self.fallback_target());
+        if let Some(target) = target {
+            let init = HostEventInit::new("mousedown", true, true)
+                .with_pointer(f64::from(x), f64::from(y));
+            self.dispatch(target, &init);
+        }
+        self.rebuild();
+        true
+    }
+
+    /// Dispatches `mouseup` and, when down and up share a target, `click`.
+    /// Returns a resolved link URL when an uncanceled click activates `<a>`.
+    pub fn mouse_up(&mut self, x: f32, y: f32) -> MouseUpResult {
+        let up_target = self.hit_test_viewport(x, y);
+        let down_target = self.pressed.take();
+        self.active = None;
+        if let Some(target) = up_target.or_else(|| self.fallback_target()) {
+            let init =
+                HostEventInit::new("mouseup", true, true).with_pointer(f64::from(x), f64::from(y));
+            self.dispatch(target, &init);
+        }
+        let mut link = None;
+        if let (Some(down), Some(up)) = (down_target, up_target)
+            && down == up
+        {
+            let init =
+                HostEventInit::new("click", true, true).with_pointer(f64::from(x), f64::from(y));
+            let not_canceled = self.dispatch(up, &init);
+            if not_canceled
+                && let Some(href) = self.anchor_href(up)
+                && let Ok(url) = self.loaded.final_url.join(&href)
+            {
+                link = Some(url);
+            }
+        }
+        self.rebuild();
+        MouseUpResult {
+            link,
+            changed: true,
+        }
+    }
+
+    /// Cancels pointer press state (for example when the pointer leaves the
+    /// page viewport while pressed).
+    pub fn cancel_pointer(&mut self) {
+        self.pressed = None;
+        self.active = None;
+    }
+
+    /// Dispatches a cancelable `wheel` event; scrolls when not canceled.
+    pub fn wheel(&mut self, x: f32, y: f32, delta_y: f32) -> bool {
+        let hit = self.hit_test_viewport(x, y);
+        let target = hit.or_else(|| self.fallback_target());
+        let mut not_canceled = true;
+        if let Some(target) = target {
+            let init = HostEventInit::new("wheel", true, true)
+                .with_pointer(f64::from(x), f64::from(y))
+                .with_wheel_delta(f64::from(delta_y));
+            not_canceled = self.dispatch(target, &init);
+        }
+        if not_canceled {
+            self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, self.max_scroll_y());
+        }
+        self.rebuild();
+        true
+    }
+
+    /// Dispatches `keydown` to the focused element, or the document element
+    /// when nothing is focused.
+    pub fn key_down(&mut self, key: &str) -> bool {
+        let target = self.focused.or_else(|| self.fallback_target());
+        let Some(target) = target else {
+            return false;
+        };
+        let init = HostEventInit::new("keydown", true, true).with_key(key);
+        self.dispatch(target, &init);
+        self.rebuild();
+        true
+    }
+
+    /// Dispatches `input` with text data to the focused element.
+    pub fn text_input(&mut self, text: &str) -> bool {
+        let Some(target) = self.focused else {
+            return false;
+        };
+        let init = HostEventInit::new("input", true, false).with_data(text);
+        self.dispatch(target, &init);
+        self.rebuild();
+        true
+    }
+
+    /// Consumes and returns the runtime's captured console lines as a string.
+    #[must_use]
+    pub fn console_output(&self) -> String {
+        self.loaded.runtime.console_output()
+    }
+}
+
+/// Collects author stylesheets in document order from inline `<style>`
+/// elements and fetched `<link rel="stylesheet">` results.
+fn collect_author_stylesheets(loaded: &LoadedPage, stylesheets: &mut Vec<Stylesheet>) {
+    let mut pending: Vec<&vanta_loader::LoadedStylesheet> = loaded.stylesheets.iter().collect();
+    let mut ordered = Vec::new();
+    if let Some(root) = loaded.document.document_element() {
+        for node in loaded.document.descendants(root) {
+            let Some(element) = loaded.document.element(node) else {
+                continue;
+            };
+            let name = element.local_name().to_ascii_lowercase();
+            if name == "style" {
+                if let Ok(Some(text)) = loaded.document.text_content(node)
+                    && !text.trim().is_empty()
+                {
+                    ordered.push(parse_stylesheet(&text, Origin::Author));
+                }
+            } else if name == "link" {
+                let is_stylesheet = loaded
+                    .document
+                    .get_attribute(node, "rel")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|rel| {
+                        rel.split_ascii_whitespace()
+                            .any(|token| token.eq_ignore_ascii_case("stylesheet"))
+                    });
+                if !is_stylesheet {
+                    continue;
+                }
+                let href = loaded
+                    .document
+                    .get_attribute(node, "href")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let target = loaded.final_url.join(href.trim()).ok();
+                if let Some(index) = pending.iter().position(|stylesheet| {
+                    target.as_ref().is_some_and(|url| &stylesheet.url == url)
+                }) {
+                    let matched = pending.remove(index);
+                    ordered.push(matched.stylesheet.clone());
+                }
+            }
+        }
+    }
+    ordered.extend(
+        pending
+            .into_iter()
+            .map(|stylesheet| stylesheet.stylesheet.clone()),
+    );
+    stylesheets.extend(ordered);
+}

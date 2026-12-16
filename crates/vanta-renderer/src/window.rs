@@ -298,7 +298,7 @@ pub fn run_window(
     Ok(())
 }
 
-fn is_srgb_format(format: wgpu::TextureFormat) -> bool {
+pub(crate) fn is_srgb_format(format: wgpu::TextureFormat) -> bool {
     matches!(
         format,
         wgpu::TextureFormat::Rgba8UnormSrgb

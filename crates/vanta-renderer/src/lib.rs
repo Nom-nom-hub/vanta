@@ -15,6 +15,7 @@ pub mod gpu;
 pub mod image;
 pub mod inflate;
 pub mod png;
+pub mod present;
 pub mod raster;
 pub mod window;
 
@@ -27,5 +28,6 @@ pub use font::{BuiltInFont, GLYPH_HEIGHT, GLYPH_WIDTH};
 pub use gpu::{GpuError, GpuReadback, GpuRenderer};
 pub use image::{Image, ImageError, ImageLimits, ImageStore};
 pub use png::decode_png;
+pub use present::SurfacePresenter;
 pub use raster::{Canvas, PaintStats};
 pub use window::{WindowConfig, WindowError, run_window};

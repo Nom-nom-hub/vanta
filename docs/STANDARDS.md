@@ -180,7 +180,20 @@ VANTA targets web standards where they are testable and practical, and records l
 
 - **Standards:** SQLite file format and SQL semantics; WHATWG HTML session history/navigation where applicable; web storage standards (later) when exposed to pages.
 - **Approach:** migration tests, crash-safe write tests (temp file + rename where applicable), private-profile isolation tests, navigation state-machine tests. Browser UI smoke tests depend on available display/GPU environment and must report skips rather than false passes.
-- **Non-claims:** no browser shell or storage layer yet.
+- **Implemented (Phase 8, verified scope):** first-party browser chrome model
+  and display-list composition; URL-to-loader-to-DOM/style/layout/display-list
+  navigation; winit window/event-loop/input mapping code; typed plain error
+  pages for network/TLS/HTTP/invalid-address failures; host-coordinated event
+  dispatch shared by Rust DOM listeners and JS listeners; SQLite schema v1
+  (history and session tabs only) with parameterized SQL and integrity checks.
+  Window/GPU presentation is **not** runtime-verified on the display-less
+  build VM; only headless session, CPU paint, and real local HTTP/TLS failure
+  paths were executed. No claim of platform window-convention conformance.
+- **Non-claims:** no WHATWG navigation/session-history conformance, no session
+  history traversal across pages beyond the shell's per-tab URL stack, no
+  bookmarks/settings/downloads/cookies/cache persistence, no private-profile
+  isolation, no CSP/sandbox, no accessibility conformance, no SQLite migration
+  test suite beyond version rejection/creation, and no storage encryption.
 
 ### Security and compatibility (Phase 9 and continuous)
 

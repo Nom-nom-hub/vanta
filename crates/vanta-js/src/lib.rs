@@ -14,6 +14,7 @@ mod env;
 mod error;
 mod eval;
 mod event_loop;
+mod host_event;
 mod json;
 /// Recursive-descent parser.
 pub mod parser;
@@ -25,6 +26,7 @@ pub mod token;
 mod value;
 
 pub use error::{JsError, StackFrame};
+pub use host_event::HostEventInit;
 pub use parser::{ParserOptions, parse_script, parse_script_with};
 pub use runtime::{ConsoleEntry, ConsoleLevel, ErrorKind, Runtime};
 pub use source::{ParseError, ParseErrorKind, SourceFile, Span};

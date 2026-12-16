@@ -23,7 +23,7 @@ VANTA is an independent browser engine written from scratch in Rust. It does not
 | 5 | Rendering | Complete for the documented scope; GPU/window runtime unverified on the build VM | `vanta-renderer`: display list from layout, CPU reference rasterizer, first-party 5×7 ASCII bitmap text, first-party PNG/DEFLATE decoder, axis-aligned clipping, source-over alpha, basic z-order paint, dirty-region repaint, wgpu headless + winit window paths (compile/lint verified; no adapter/display existed to execute them), tests, fixtures, benchmarks, ADRs. Gaps in `docs/KNOWN_GAPS.md`. |
 | 6 | JavaScript | Complete for the documented subset | `vanta-js`: custom tokenizer, spanned parser/AST with early errors, tree-walking interpreter, objects/prototypes/closures, exceptions with stack traces, selected built-ins, DOM bindings over Phase 2 DOM, deterministic microtask/timer event loop. Explicit gaps (classes, generators, async/await, templates, regex, destructuring, `for...in`, BigInt, GC, test262, page-load wiring) are in `docs/KNOWN_GAPS.md`. |
 | 7 | Networking | Complete for the documented scope | `vanta-network`: first-party URL subset, HTTP/1.1 client, redirects, in-memory cookies/cache, gzip/deflate, keep-alive, limits/timeouts, typed errors; rustls TLS 1.2/1.3 with mandatory verification and OS/explicit trust roots; `vanta-loader` for document/stylesheet/script loading and page-load script execution. HTTP/2/3, streaming, same-origin/CORS/CSP, persistence, and conformance/fuzzing are explicit gaps in `docs/KNOWN_GAPS.md`. |
-| 8 | Browser | Planned | Address bar, navigation, tabs, history, bookmarks, downloads, private profiles, settings, diagnostics. |
+| 8 | Browser | Complete for the documented Phase 8 scope; window/GPU runtime unverified on the build VM | `vanta-storage` (SQLite history + session tabs only), `vanta-browser` (tabs, address bar, navigation, back/forward/reload, loading indicator, plain error pages, unified host events, headless CPU paint), `vanta-app` + `vanta` binary (winit event loop/input, `SurfacePresenter`). Window compiled/linted but not run (no display/adapter); no bookmarks, downloads, private profiles, settings/history UI, or diagnostics panels. See `docs/specs/08-browser-shell.md` and `docs/KNOWN_GAPS.md`. |
 | 9 | Security and compatibility | Planned | Origin isolation, process/task isolation, CSP, secure cookies, permissions, sandboxing, conformance and malicious-content testing. Security work also runs continuously from Phase 1. |
 
 ## Dependency graph
@@ -351,7 +351,27 @@ integration/TLS tests plus one cache unit test and `benches/phase7.rs`.
 
 ## Phase 8 — Browser
 
-**Status:** Planned.
+**Status:** Complete for the documented Phase 8 scope (2026-12-16); window/GPU
+runtime is compile/lint-verified only on the display-less build VM. Scope and
+non-claims: `docs/specs/08-browser-shell.md`, ADR-0033 to ADR-0036.
+
+**Delivered:** winit window/event-loop shell with damage-driven redraw and
+input mapping; first-party chrome (tab strip, address bar, back/forward,
+reload, loading indicator, status strip); trusted error pages for network/TLS/
+HTTP/invalid-address failures; URL -> loader -> DOM/CSS/layout/display-list
+navigation with background fetch worker; unified host event dispatch for Rust
+DOM and JS listeners plus link activation, scrolling, focus, and address
+editing; SQLite persistence for history and session tabs only (bundled
+rusqlite); headless `BrowserSession` tests and a `vanta` CLI binary; benchmarks
+for startup work, navigation to first layout, and repaint cost.
+
+**Not delivered (deferred, tracked in KNOWN_GAPS):** bookmarks, downloads and
+metadata, private profiles, settings UI, history UI, developer diagnostics
+panels, in-flight network cancellation, favicons/images, IME composition,
+platform window backend validation, idle-CPU/memory-per-tab measurements.
+
+The original broader Phase 8 deliverables and exit criteria below remain the
+long-term target and are not met in full:
 
 **Goal:** Turn engine subsystems into a usable browser application with navigation and user data.
 

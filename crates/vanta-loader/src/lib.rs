@@ -9,10 +9,15 @@
 use std::fmt;
 
 use vanta_dom::{Document, NodeId};
-use vanta_html::parse_document;
 use vanta_js::{ConsoleEntry, JsError, Runtime};
 use vanta_network::{Client, RequestTiming, Url};
-use vanta_style::{Origin, Stylesheet, parse_stylesheet};
+use vanta_style::Stylesheet;
+
+mod prefetch;
+pub use prefetch::{
+    FetchOutcome, FetchedDocument, FetchedResource, PlannedScript, PreparedDocument, ResourcePlan,
+    assemble_page, plan_resources, prepare_document,
+};
 
 /// Options controlling page loading.
 #[derive(Debug, Clone, Copy)]
@@ -111,6 +116,11 @@ pub enum PageError {
         /// JavaScript error.
         error: JsError,
     },
+    /// Internal loader mismatch.
+    Internal {
+        /// Error description.
+        message: String,
+    },
 }
 
 impl fmt::Display for PageError {
@@ -136,6 +146,7 @@ impl fmt::Display for PageError {
                 write!(f, "{kind} at {origin}: {error}")
             }
             Self::EventLoop { error } => write!(f, "event loop error: {error}"),
+            Self::Internal { message } => write!(f, "internal loader error: {message}"),
         }
     }
 }
@@ -258,369 +269,97 @@ impl PageLoader {
         self.load_url(parsed)
     }
 
-    /// Loads a page from a parsed URL.
+    /// Fetches and text-decodes a document. All returned data is `Send`.
     ///
     /// # Errors
     /// Returns a typed network/text error when the document itself cannot be
     /// fetched or decoded.
-    pub fn load_url(&mut self, url: Url) -> Result<LoadedPage, vanta_network::NetworkError> {
+    pub fn fetch_document(
+        &mut self,
+        url: Url,
+    ) -> Result<FetchedDocument, vanta_network::NetworkError> {
         let response = self.client.get(&url.as_string())?;
         let final_url = response.final_url.clone();
         let status = response.status;
         let timing = response.timing.clone();
         let body_bytes = response.body.len();
         let html = response.text()?;
-        let parsed = parse_document(&html);
-        let mut document = parsed.document;
-        document.set_url(final_url.as_string());
-        let html_errors = parsed.errors;
-        let dropped_html_errors = parsed.dropped_errors;
-        let mut runtime = Runtime::new();
-        let mut stylesheets = Vec::new();
-        let mut scripts = Vec::new();
-        let mut errors = Vec::new();
-        let mut subresource_fetches = 0usize;
-
-        let link_refs = collect_link_stylesheets(&document, &mut errors);
-        let script_refs = collect_scripts(&document, &mut errors);
-
-        if self.options.load_stylesheets {
-            for link in link_refs {
-                let target = match final_url.join(&link.href) {
-                    Ok(url) => url,
-                    Err(error) => {
-                        errors.push(PageError::Url {
-                            reference: link.href,
-                            error,
-                        });
-                        continue;
-                    }
-                };
-                if subresource_fetches >= self.options.max_subresources {
-                    errors.push(PageError::SubresourceLimit {
-                        url: target.as_string(),
-                    });
-                    continue;
-                }
-                subresource_fetches += 1;
-                match self.client.get(&target.as_string()) {
-                    Ok(response) => {
-                        if !(200..300).contains(&response.status) {
-                            errors.push(PageError::HttpStatus {
-                                url: response.final_url,
-                                status: response.status,
-                            });
-                            continue;
-                        }
-                        let stylesheet_url = response.final_url.clone();
-                        match response.text() {
-                            Ok(css) => {
-                                let source_bytes = css.len();
-                                let stylesheet = parse_stylesheet(&css, Origin::Author);
-                                stylesheets.push(LoadedStylesheet {
-                                    url: stylesheet_url,
-                                    source_bytes,
-                                    stylesheet,
-                                });
-                            }
-                            Err(error) => errors.push(PageError::Network {
-                                url: stylesheet_url,
-                                error,
-                            }),
-                        }
-                    }
-                    Err(error) => errors.push(PageError::Network { url: target, error }),
-                }
-            }
-        }
-
-        for script_ref in script_refs {
-            if !self.options.execute_scripts {
-                scripts.push(LoadedScript {
-                    url: None,
-                    inline: script_ref.src.is_none(),
-                    source_bytes: 0,
-                    executed: false,
-                    skip_reason: Some("script execution disabled".to_string()),
-                });
-                continue;
-            }
-            if let Some(script_type) = &script_ref.script_type
-                && !is_javascript_mime(script_type)
-            {
-                scripts.push(LoadedScript {
-                    url: None,
-                    inline: script_ref.src.is_none(),
-                    source_bytes: 0,
-                    executed: false,
-                    skip_reason: Some(format!("unsupported script type '{script_type}'")),
-                });
-                continue;
-            }
-            let (source, url, inline, origin) = if let Some(src) = &script_ref.src {
-                let target = match final_url.join(src) {
-                    Ok(url) => url,
-                    Err(error) => {
-                        errors.push(PageError::Url {
-                            reference: src.clone(),
-                            error,
-                        });
-                        scripts.push(LoadedScript {
-                            url: None,
-                            inline: false,
-                            source_bytes: 0,
-                            executed: false,
-                            skip_reason: Some("invalid script URL".to_string()),
-                        });
-                        continue;
-                    }
-                };
-                if subresource_fetches >= self.options.max_subresources {
-                    errors.push(PageError::SubresourceLimit {
-                        url: target.as_string(),
-                    });
-                    scripts.push(LoadedScript {
-                        url: Some(target),
-                        inline: false,
-                        source_bytes: 0,
-                        executed: false,
-                        skip_reason: Some("subresource limit".to_string()),
-                    });
-                    continue;
-                }
-                subresource_fetches += 1;
-                match self.client.get(&target.as_string()) {
-                    Ok(response) => {
-                        if !(200..300).contains(&response.status) {
-                            errors.push(PageError::HttpStatus {
-                                url: response.final_url.clone(),
-                                status: response.status,
-                            });
-                            scripts.push(LoadedScript {
-                                url: Some(response.final_url),
-                                inline: false,
-                                source_bytes: 0,
-                                executed: false,
-                                skip_reason: Some(format!("HTTP status {}", response.status)),
-                            });
-                            continue;
-                        }
-                        let script_url = response.final_url.clone();
-                        let origin = script_url.as_string();
-                        match response.text() {
-                            Ok(source) => (source, Some(script_url), false, origin),
-                            Err(error) => {
-                                errors.push(PageError::Network {
-                                    url: script_url.clone(),
-                                    error,
-                                });
-                                scripts.push(LoadedScript {
-                                    url: Some(script_url),
-                                    inline: false,
-                                    source_bytes: 0,
-                                    executed: false,
-                                    skip_reason: Some("script decoding failed".to_string()),
-                                });
-                                continue;
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(PageError::Network {
-                            url: target.clone(),
-                            error,
-                        });
-                        scripts.push(LoadedScript {
-                            url: Some(target),
-                            inline: false,
-                            source_bytes: 0,
-                            executed: false,
-                            skip_reason: Some("script fetch failed".to_string()),
-                        });
-                        continue;
-                    }
-                }
-            } else {
-                let source = script_ref.inline_text.unwrap_or_default();
-                let origin = final_url.as_string();
-                (source, None, true, origin)
-            };
-            let source_bytes = source.len();
-            let origin_for_error = origin.clone();
-            let result = runtime.run_script(&mut document, &source, &origin);
-            match result {
-                Ok(_value) => scripts.push(LoadedScript {
-                    url,
-                    inline,
-                    source_bytes,
-                    executed: true,
-                    skip_reason: None,
-                }),
-                Err(error) => {
-                    errors.push(PageError::Script {
-                        origin: origin_for_error,
-                        inline,
-                        error,
-                    });
-                    scripts.push(LoadedScript {
-                        url,
-                        inline,
-                        source_bytes,
-                        executed: false,
-                        skip_reason: Some("script threw or failed to parse".to_string()),
-                    });
-                }
-            }
-        }
-
-        if self.options.execute_scripts
-            && let Err(error) = runtime.run_event_loop(&mut document)
-        {
-            errors.push(PageError::EventLoop { error });
-        }
-
-        Ok(LoadedPage {
-            document,
-            runtime,
+        Ok(FetchedDocument {
             final_url,
             status,
             body_bytes,
             timing,
-            stylesheets,
-            scripts,
-            errors,
-            html_errors,
-            dropped_html_errors,
+            html,
         })
     }
-}
 
-struct LinkRef {
-    href: String,
-}
-
-struct ScriptRef {
-    src: Option<String>,
-    script_type: Option<String>,
-    inline_text: Option<String>,
-}
-
-fn collect_link_stylesheets(document: &Document, errors: &mut Vec<PageError>) -> Vec<LinkRef> {
-    let mut links = Vec::new();
-    let Some(root) = document.document_element() else {
-        return links;
-    };
-    for node in document.descendants(root) {
-        let Some(element) = document.element(node) else {
-            continue;
-        };
-        if !element.local_name().eq_ignore_ascii_case("link") {
-            continue;
-        }
-        let rel = match document.get_attribute(node, "rel") {
-            Ok(Some(value)) => value,
-            Ok(None) => continue,
-            Err(error) => {
-                errors.push(PageError::Dom {
-                    node,
-                    message: error.to_string(),
-                });
-                continue;
-            }
-        };
-        if !rel
-            .split_ascii_whitespace()
-            .any(|token| token.eq_ignore_ascii_case("stylesheet"))
-        {
-            continue;
-        }
-        match document.get_attribute(node, "href") {
-            Ok(Some(href)) if !href.trim().is_empty() => links.push(LinkRef {
-                href: href.trim().to_string(),
-            }),
-            Ok(_) => {}
-            Err(error) => errors.push(PageError::Dom {
-                node,
-                message: error.to_string(),
-            }),
-        }
-    }
-    links
-}
-
-fn collect_scripts(document: &Document, errors: &mut Vec<PageError>) -> Vec<ScriptRef> {
-    let mut scripts = Vec::new();
-    let Some(root) = document.document_element() else {
-        return scripts;
-    };
-    for node in document.descendants(root) {
-        let Some(element) = document.element(node) else {
-            continue;
-        };
-        if !element.local_name().eq_ignore_ascii_case("script") {
-            continue;
-        }
-        let src = match document.get_attribute(node, "src") {
-            Ok(Some(value)) => Some(value),
-            Ok(None) => None,
-            Err(error) => {
-                errors.push(PageError::Dom {
-                    node,
-                    message: error.to_string(),
-                });
-                continue;
-            }
-        };
-        let script_type = match document.get_attribute(node, "type") {
-            Ok(Some(value)) => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_ascii_lowercase())
+    /// Fetches planned subresources in order and returns plain outcomes.
+    #[must_use]
+    pub fn fetch_resources(&mut self, plan: &ResourcePlan) -> Vec<FetchOutcome> {
+        let mut outcomes = Vec::with_capacity(plan.fetches.len());
+        for url in &plan.fetches {
+            let outcome = match self.client.get(&url.as_string()) {
+                Ok(response) => {
+                    if (200..300).contains(&response.status) {
+                        match response.text() {
+                            Ok(text) => {
+                                let source_bytes = text.len();
+                                FetchOutcome::Ok(FetchedResource {
+                                    final_url: response.final_url,
+                                    status: response.status,
+                                    text,
+                                    source_bytes,
+                                })
+                            }
+                            Err(error) => FetchOutcome::Decode {
+                                url: response.final_url,
+                                error,
+                            },
+                        }
+                    } else {
+                        FetchOutcome::HttpStatus {
+                            url: response.final_url,
+                            status: response.status,
+                        }
+                    }
                 }
-            }
-            Ok(None) => None,
-            Err(error) => {
-                errors.push(PageError::Dom {
-                    node,
-                    message: error.to_string(),
-                });
-                None
-            }
-        };
-        let inline_text = if src.is_some() {
-            None
-        } else {
-            match document.text_content(node) {
-                Ok(text) => Some(text.unwrap_or_default()),
-                Err(error) => {
-                    errors.push(PageError::Dom {
-                        node,
-                        message: error.to_string(),
-                    });
-                    Some(String::new())
-                }
-            }
-        };
-        scripts.push(ScriptRef {
-            src,
-            script_type,
-            inline_text,
-        });
+                Err(error) => FetchOutcome::Network {
+                    url: url.clone(),
+                    error,
+                },
+            };
+            outcomes.push(outcome);
+        }
+        outcomes
     }
-    scripts
+
+    /// Loads a page from a parsed URL.
+    ///
+    /// # Errors
+    /// Returns a typed network/text error when the document itself cannot be
+    /// fetched or decoded. Subresource and script failures are recorded in
+    /// `LoadedPage::errors` or the runtime's uncaught error list.
+    pub fn load_url(&mut self, url: Url) -> Result<LoadedPage, vanta_network::NetworkError> {
+        let fetched = self.fetch_document(url)?;
+        let prepared = prepare_document(fetched, &self.options);
+        let outcomes = self.fetch_resources(&prepared.plan);
+        Ok(assemble_page(
+            prepared,
+            outcomes,
+            self.options.execute_scripts,
+        ))
+    }
 }
 
 fn is_javascript_mime(value: &str) -> bool {
-    let essence = value.split(';').next().unwrap_or(value).trim();
-    matches!(
-        essence,
-        "text/javascript"
-            | "application/javascript"
-            | "application/ecmascript"
-            | "text/ecmascript"
-            | "text/jscript"
-            | "text/livescript"
-    )
+    let essence = value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    essence == "text/javascript"
+        || essence == "application/javascript"
+        || essence == "application/ecmascript"
+        || essence == "text/ecmascript"
 }

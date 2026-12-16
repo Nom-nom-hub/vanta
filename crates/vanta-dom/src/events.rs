@@ -170,6 +170,43 @@ impl Event {
     pub fn is_dispatching(&self) -> bool {
         self.dispatching
     }
+
+    /// Sets target and current target state for host-coordinated dispatch.
+    ///
+    /// This is used by higher-level event systems that dispatch to both Rust
+    /// DOM listeners and JavaScript listeners along one shared event path.
+    pub fn set_host_dispatch_state(
+        &mut self,
+        target: NodeId,
+        current_target: Option<NodeId>,
+        phase: EventPhase,
+    ) {
+        if self.target.is_none() {
+            self.target = Some(target);
+        }
+        self.current_target = current_target;
+        self.event_phase = phase;
+    }
+
+    /// Marks a cancelable event as canceled by a peer listener.
+    ///
+    /// Host-coordinated dispatch uses this to share `preventDefault()` state
+    /// between Rust DOM listeners and JavaScript listeners.
+    pub fn mark_canceled(&mut self) {
+        if self.cancelable && !self.in_passive_listener {
+            self.canceled = true;
+        }
+    }
+
+    /// Resets transient per-dispatch state after host-coordinated dispatch.
+    pub fn finish_host_dispatch(&mut self) {
+        self.event_phase = EventPhase::None;
+        self.current_target = None;
+        self.in_passive_listener = false;
+        self.stop_propagation = false;
+        self.stop_immediate_propagation = false;
+        self.dispatching = false;
+    }
 }
 
 /// Listener registration options.
@@ -347,6 +384,30 @@ impl Document {
         event.stop_immediate_propagation = false;
         event.dispatching = false;
         Ok(!event.default_prevented())
+    }
+
+    /// Invokes Rust DOM listeners on one node for one phase.
+    ///
+    /// This low-level entry point exists for unified host dispatch, which
+    /// traverses the event path once and coordinates Rust listeners with
+    /// JavaScript listeners. Normal callers should use
+    /// [`Document::dispatch_event`]. The caller must set the event phase and
+    /// current target with [`Event::set_host_dispatch_state`].
+    ///
+    /// # Errors
+    /// Returns [`DomError::ForeignNode`] or [`DomError::UnknownNode`] when
+    /// `target` is not in this document.
+    pub fn invoke_event_listeners_at(
+        &mut self,
+        target: NodeId,
+        event: &mut Event,
+        capture: bool,
+    ) -> Result<(), DomError> {
+        if self.record(target).is_none() {
+            return Err(self.error_for(target));
+        }
+        self.invoke_listeners(target, event, capture);
+        Ok(())
     }
 
     fn invoke_listeners(&mut self, node: NodeId, event: &mut Event, capture: bool) {
