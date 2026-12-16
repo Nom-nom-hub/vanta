@@ -1,8 +1,8 @@
 # Performance Measurement
 
 Status date: 2026-12-16. This file records measured baseline results for the
-Phase 2 HTML/DOM worktree (document-tagged 8-byte `NodeId`) and the Phase 3
-CSS/style worktree. No speedup claim is made; these are measurements on one
+Phase 2 HTML/DOM worktree (document-tagged 8-byte `NodeId`), the Phase 3
+CSS/style worktree, and the Phase 4 layout worktree. No speedup claim is made; these are measurements on one
 shared cloud VM. Numbers must not be extrapolated to other hardware.
 
 ## Recorded Phase 2 run
@@ -146,11 +146,59 @@ Caveats and scope limits for this run:
 - Any future optimizer must use the same harness and corpus with before/after
   measurements recorded here before it is called an improvement.
 
+## Phase 4 layout measured run
+
+- **Git revision:** Phase 4 worktree on local `main` on top of the local Phase
+  3 commit `feabd395a1b0e01895045239dc8f38c7a0288795` (measured before the
+  Phase 4 commit).
+- **Date:** 2026-12-16
+- **Compiler:** `rustc 1.100.1 (20ddd0171 2026-11-25)` (cargo 1.100.1)
+- **Build profile:** `cargo bench` (`bench` profile, optimized, derived from
+  release)
+- **Machine:** AMD Ryzen 7 3800X 8-Core Processor, 2 logical CPUs exposed to the
+  VM; x86_64; Linux 7.0.0-38-generic; Ubuntu 24.04.5 LTS
+- **Command:** `cargo bench --bench phase4`
+- **Method:** single-threaded `std::time::Instant` harness in
+  `benches/phase4.rs` using the public facade and
+  `vanta::layout::SimpleFontMetrics`; layout only on precomputed style trees
+  (HTML parse + style computation are excluded). Adaptive warmup selects a
+  batch size so each timed sample covers at least 10 ms; 15 samples per
+  workload; throughput uses median latency and HTML fixture bytes. Fixtures
+  are the same synthetic generators as `benches/phase3.rs`, at a fixed
+  1024x768 viewport.
+- **Workloads:**
+  - `layout-tiny`: 593 B generated HTML, 19 elements, 8 cards plus document
+    elements; 36 layout boxes.
+  - `layout-medium`: 13,837 B generated HTML, 387 elements, 192 cards with
+    inline label spans; 772 layout boxes (including anonymous wrappers and
+    text boxes).
+  - `layout-inline-only`: 80 B document with one inline-styled element and
+    document elements; 5 layout boxes.
+
+### Measured results (Phase 4)
+
+| Workload | Bytes | Median ns/op | Mean ns/op | Min ns/op | P95 ns/op | Median MiB/s | Batch | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `layout-tiny` | 593 | 19,850.2 | 19,828.9 | 19,672.0 | 19,937.2 | 28.49 | 256 | 19 elements, 36 boxes |
+| `layout-medium` | 13,837 | 406,544.1 | 406,953.6 | 401,518.8 | 411,147.6 | 32.46 | 32 | 387 elements, 772 boxes |
+| `layout-inline-only` | 80 | 2,303.1 | 2,318.7 | 2,287.8 | 2,437.9 | 33.13 | 4,096 | 4 elements, 5 boxes |
+
+Caveats and scope limits for this run:
+
+- These are one-run baseline numbers on a shared VM with two logical CPUs;
+  run-to-run noise is significant and no speedup or comparison claim is made.
+- Layout recomputes the whole box tree and geometry on every call. No
+  incremental relayout, layout cache, or allocation accounting exists yet.
+- Inputs are synthetic and deterministic. Grid and sticky fallbacks are not
+  separately benchmarked; real-world pages and WPT/reftest suites are not
+  benchmarked.
+
 ## Reproduce
 
 ```sh
 cargo bench --bench phase1
 cargo bench --bench phase3
+cargo bench --bench phase4
 ```
 
 The benchmark prints the CPU model, Rust version, logical CPU count, method,

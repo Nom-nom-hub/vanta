@@ -1,8 +1,9 @@
 # Subsystem specification: CSS and style (`vanta-css`, `vanta-style`)
 
-Status: **implemented for the documented Phase 3 scope** (2026-12-16).
-Known gaps are in [../KNOWN_GAPS.md](../KNOWN_GAPS.md). Decisions are recorded
-in ADR-0014 through ADR-0017.
+Status: **implemented for the documented Phase 3 scope, extended with the
+layout-needed property set in Phase 4** (2026-12-16). Known gaps are in
+[../KNOWN_GAPS.md](../KNOWN_GAPS.md). Decisions are recorded in ADR-0014
+through ADR-0021 (ADR-0017 carries the Phase 4 amendment).
 
 ## 1. Purpose and ownership
 
@@ -33,8 +34,15 @@ Implemented Phase 3 scope:
 - `@media` subset and `@media` flattening; all other at-rules parsed by the
   syntax layer and skipped by the style parser with `UnsupportedAtRule`.
 - Cascade origins/importance, inline styles, specificity, source order,
-  `inherit`/`initial`/`unset`, and computed values for 30 longhands and the
-  documented shorthands (ADR-0016, ADR-0017).
+  `inherit`/`initial`/`unset`, and computed values for 53 longhands and the
+  documented shorthands (ADR-0016, ADR-0017 as amended in Phase 4). The
+  original Phase 3 baseline had 30 longhands; Phase 4 added layout-needed
+  properties: `box-sizing`, `position`, `top`/`right`/`bottom`/`left`,
+  `overflow-x`/`overflow-y`, `flex-direction`, `flex-wrap`,
+  `justify-content`, `align-items`, `align-self`, `align-content`,
+  `flex-grow`, `flex-shrink`, `flex-basis`, `order`, `row-gap`,
+  `column-gap`, `z-index`, `white-space`, `line-height`, plus shorthands
+  `inset`, `overflow`, `flex`, `flex-flow`, and `gap`.
 - Optional user-agent stylesheet as data, `display: none` layout-exclusion
   markers, iterative connected-tree style computation, and automatic style
   recomputation after DOM mutation (no invalidation cache).
@@ -47,9 +55,8 @@ Non-goals and unsupported features:
 - CSS cascade layers, animations/transitions, custom properties, `revert`/
   `revert-layer`, `calc()`/`min()`/`max()`/`clamp()`, full CSS Color 4/5
   functions and full named-color table.
-- Layout-affecting properties beyond the documented set (`position`,
-  `line-height`, `flex`/`grid` subproperties, etc.) and any script API
-  (`querySelector`).
+- Any script API (`querySelector`), CSS Grid placement/track properties,
+  transforms, and layout properties beyond the documented 53-longhand set.
 - Byte/streaming CSS input, resource fetching, and `@import` resolution.
 
 ## 3. Inputs, outputs, and interfaces
@@ -75,8 +82,10 @@ Outputs:
   and `InlineStyle { declarations, diagnostics, dropped_diagnostics }`.
 - `StyleTree` (map from `NodeId` to `ComputedStyle`) plus
   `StyleDiagnostic`/`StyleError` results from `compute_styles`.
-- `ComputedStyle` contains every supported longhand with typed computed
-  values and the `layout_excluded` flag.
+- `ComputedStyle` contains every supported longhand (53 properties) with
+  typed computed values, including layout-required box/position/overflow/
+  flex/alignment/gap/z-index/white-space/line-height fields, and the
+  `layout_excluded` flag.
 
 Interface principles:
 
@@ -179,9 +188,10 @@ Interface principles:
 
 ## 10. Phase status and failure modes
 
-Phase status: **complete for the documented Phase 3 scope**. Layout and all
-later phases remain planned. Full details of omitted features are in
-[../KNOWN_GAPS.md](../KNOWN_GAPS.md).
+Phase status: **complete for the documented Phase 3 scope**, with the
+property set extended in Phase 4; layout itself is specified in
+[04-layout.md](04-layout.md). Renderer and later phases remain planned. Full
+details of omitted features are in [../KNOWN_GAPS.md](../KNOWN_GAPS.md).
 
 | Failure | Detection | Handling |
 | --- | --- | --- |

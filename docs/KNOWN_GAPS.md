@@ -1,8 +1,9 @@
-# Known Gaps — Phase 3
+# Known Gaps — Phase 4
 
-Status date: 2026-12-16. This file lists what Phase 3 CSS/style does not do
-and where Phase 1–2 still has measured failures. Nothing here is claimed as
-working. Scope decisions are in ADR-0014 through ADR-0017.
+Status date: 2026-12-16. This file lists what Phase 4 layout and Phase 3
+CSS/style do not do, and where Phase 1–2 still has measured failures.
+Nothing here is claimed as working. Scope decisions are in ADR-0014 through
+ADR-0021.
 
 ## 1. Missing capabilities
 
@@ -17,11 +18,27 @@ working. Scope decisions are in ADR-0014 through ADR-0017.
 | Streaming | No incremental/pull HTML or CSS parser tied to network input. | Complete strings must be available; fragment and stylesheet parsing are synchronous. |
 | Sanitizer | Serialization, `innerHTML`, and `outerHTML` are not HTML sanitizers and make no safety guarantee for embedding output in HTML. CSS parsing is not a sanitizer either. | Do not treat output as sanitized HTML/CSS. |
 | Fuzzing/property tests | No cargo-fuzz targets or property test suite are present. | Panic freedom is covered by hand-written edge cases and external fixture probes, not exhaustive fuzzing. |
-| Later subsystems | Layout, renderer, JavaScript, networking, storage, browser UI, CSP, permissions, sandboxing, and site isolation do not exist. | Planned Phases 4–9; no compatibility claim exists. |
+| Later subsystems | Renderer, JavaScript, networking, storage, browser UI, CSP, permissions, sandboxing, and site isolation do not exist. Layout exists only for the documented Phase 4 scope; grid and sticky are gaps below. | Planned Phases 5–9; no compatibility claim exists. |
 
-## 2. Phase 3 CSS and style gaps
+## 2. Phase 4 layout gaps
 
-### 2.1 CSS syntax and parser
+| Area | Gap | Effect |
+| --- | --- | --- |
+| Grid layout | `display: grid` is parsed/computed and builds a `GridFallback` box, but there are no grid tracks, placement, spanning, gaps, alignment, or track sizing. `UnsupportedDisplayGrid` is reported. | Grid containers are laid out as normal block containers; never claim grid layout. |
+| Sticky positioning | `position: sticky` is parsed/computed, but layout leaves the box in normal flow and reports `UnsupportedPositionSticky`. No inset/sticky constraints or scroll-edge behavior. | Sticky elements do not stick. |
+| Flexbox beyond supported properties | Flexbox implements all flex properties in `vanta-style`, but has no min/max sizes, `aspect-ratio`, `flex-basis: content`, percentage gaps, baseline alignment, `safe`/`unsafe` overflow alignment, or column wrapping when container height is auto. Shrink redistribution is an iterative clamp loop capped at 8 passes. | Core flexbox cases are tested; full CSS Flexbox conformance is not claimed. |
+| Inline formatting | No bidi, shaping, kerning, text-decoration, vertical-align/baseline alignment, break-word/hyphenation, floats, replaced elements/images, or full white-space segment rules. Greedy wrapping breaks only at collapsible spaces; preserved spaces in `pre`/`pre-wrap` are not break opportunities in the same way as browsers. Inline elements contribute horizontal margin/padding/border edges only; vertical inline edges are excluded from line height. `text-align: justify` falls back to start with `UnsupportedTextAlignJustify`. | Text geometry approximates simple Latin inline flow; complex scripts and inline vertical boxes are not accurate. |
+| Block formatting | No floats, clearance, `min-*`/`max-*` sizes (not in style set), or writing modes. Margin collapsing covers sibling, parent/first/last-child, and empty-block collapse-through cases; other CSS margin-collapse exception combinations are not exhaustively implemented. | Normal block pages work; floats and advanced sizing are unsupported. |
+| Positioning | Absolute/fixed auto margins are treated as zero (not distributed); static position for unusual inline out-of-flow cases is approximate; over-constrained insets use left/top precedence; percentage heights require a definite containing block; no transforms, `inset` logical writing modes, or `z-index` beyond basic stacking contexts. | Basic absolute/fixed/relative cases work; edge-case CSS positioning is approximate. |
+| Overflow and scrolling | Scrollable overflow is the union of boxes with fixed subtrees excluded; negative overflow is not scrollable, scrollbars do not consume layout space, `hidden`/`clip` boxes cannot be programmatically scrolled by offsets, and nested clip propagation is simplified. | Simple scroll extents/clipping work; full CSS Overflow is not implemented. |
+| Paint order | Basic stacking contexts from root, positioned/flex items with numeric `z-index`; no complete CSS stacking order for all in-flow/inline layers, opacity, transforms, or blend modes. | Only basic z-order tests are supported; Phase 5 must not treat this as full compositing order. |
+| Robustness and limits | Box tree traversal/layout is recursive with no explicit depth cap or box-count limit; very deep DOMs can overflow the call stack. Extreme finite CSS lengths can overflow `f32` sums because geometry is not saturation-clamped. No panic/unwind guard exists for layout internals. | Typical documents work; hostile extreme inputs need limits before browser exposure. |
+| Relayout | Every `layout_document` call recomputes the whole tree from DOM + styles. No incremental relayout, dirty regions, or layout caching. | Correct for a fixed snapshot; performance work remains future work. |
+| Fonts/text | `SimpleFontMetrics` is a deterministic quarter-em table for tests; no font loading, system font matching, shaping, or glyph metrics exist. | Layout text widths are test metrics, not real font measurements. |
+
+## 3. Phase 3 CSS and style gaps
+
+### 3.1 CSS syntax and parser
 
 - **Exact nested spans:** component values do not retain per-token spans.
   Top-level rule/declaration spans are exact, but constructs nested inside
@@ -46,7 +63,7 @@ working. Scope decisions are in ADR-0014 through ADR-0017.
   stylesheets and CSS Color 3/4/5 fixtures. This is not full WPT CSS or full
   CSS Syntax conformance.
 
-### 2.2 Selectors and matching
+### 3.2 Selectors and matching
 
 - **Unsupported selector features:** namespace prefixes, column combinator
   `||`, pseudo-elements (`::before` etc.), unknown pseudo-classes, and
@@ -78,7 +95,7 @@ working. Scope decisions are in ADR-0014 through ADR-0017.
   reflected on the next call, but there is no incremental invalidation or
   caching.
 
-### 2.3 Cascade, inheritance, and values
+### 3.3 Cascade, inheritance, and values
 
 - **CSS Color:** only 3/4/6/8-digit hex, comma and modern `rgb()`/`rgba()` and
   `hsl()`/`hsla()`, `transparent`, `currentColor`, and 22 named colors
@@ -97,18 +114,22 @@ working. Scope decisions are in ADR-0014 through ADR-0017.
 - **Cascade layers and animations:** no cascade layers, transitions,
   animations, or animation origin. `@layer` is skipped. There is no custom
   property (`--*`) support or `var()`.
-- **Unsupported properties:** properties outside the documented 30 longhands
-  and listed shorthands (`line-height`, `position`, flex/grid subproperties,
-  etc.) produce `UnsupportedProperty` diagnostics and are ignored. `display`
-  computes `none`/`inline`/`block`/`inline-block`/`flex`/`grid` but performs
-  no layout, and only `display: none` marks `layout_excluded`.
+- **Unsupported properties:** properties outside the documented 53 longhands
+  and listed shorthands produce `UnsupportedProperty` diagnostics and are
+  ignored. Phase 3 originally shipped 30 longhands; Phase 4 added layout-needed
+  properties (`box-sizing`, `position`, `top`/`right`/`bottom`/`left`,
+  `overflow-x`/`overflow-y`, `flex-*`, `justify-content`, `align-*`, `order`,
+  `row-gap`/`column-gap`, `z-index`, `white-space`, `line-height`) and
+  shorthands `inset`, `overflow`, `flex`, `flex-flow`, `gap`. `display`
+  computes `none`/`inline`/`block`/`inline-block`/`flex`/`grid`; `grid` layout
+  is a known gap above, and only `display: none` marks `layout_excluded`.
 - **Initial values:** width/height are `auto`, margins/paddings are 0, borders
   initial to `medium none currentColor` which computes width 0 and black.
 - **Invalid declarations:** dropped with a span-level diagnostic; the rest of
   the block applies. Diagnostics are capped at 256 (shared default) with
   dropped counts reported in `Stylesheet`/`InlineStyle`/style results.
 
-### 2.4 Media queries
+### 3.4 Media queries
 
 - Supported media types: `all`, `screen`, `print`; other identifiers parse as
   `Unknown` and never match. Supported qualifiers: `not`, `only`; supported
@@ -123,7 +144,7 @@ working. Scope decisions are in ADR-0014 through ADR-0017.
   individual unknown features as false. This differs from browser behavior
   and is recorded as a gap.
 
-### 2.5 Style computation
+### 3.5 Style computation
 
 - Only elements connected to the document root are styled; detached nodes and
   template contents are skipped. No selector-based `querySelector` API is
@@ -138,7 +159,7 @@ working. Scope decisions are in ADR-0014 through ADR-0017.
   a full rule × element scan per call; large sheets/DOMs can be slow and are
   covered by benchmarks rather than an optimized matcher.
 
-## 3. External WPT tree-construction probe (Phase 1–2)
+## 4. External WPT tree-construction probe (Phase 1–2)
 
 Probe command (development-only, not part of `cargo test`):
 
@@ -165,7 +186,7 @@ and report fragment counts separately. The 10 remaining failures are:
 | `scripted_adoption01.dat#0`; `scripted_ark.dat#0`; `scripted_foster01.dat#0`, `#1`; `scripted_webkit01.dat#0`, `#1` | 6 | Require JavaScript execution / `document.write` during parsing. Out of Phase 2 scope. |
 | `webkit02.dat#44`–`#47` | 4 | Upstream experimental `<selectedcontent>` expectations not present in the reviewed live parsing specification. |
 
-## 4. External CSS parsing probe (Phase 3)
+## 5. External CSS parsing probe (Phase 3)
 
 Probe command (development-only, not part of `cargo test`):
 
@@ -209,7 +230,7 @@ Limits of this evidence:
   suite or a full CSS Syntax conformance run.
 - No claim of CSS Color 4/5 or browser-grade CSS compatibility is made.
 
-## 5. Serializer notes
+## 6. Serializer notes
 
 - **Doctype identifiers:** the serializer emits `<!DOCTYPE name>` only. Public
   and system identifiers remain in the DOM but are not emitted, matching the
@@ -234,7 +255,7 @@ Limits of this evidence:
   and case, implied elements, error recovery, escaping) means parse → serialize
   is canonical output, not a copy of malformed source.
 
-## 6. DOM and parser limits
+## 7. DOM and parser limits
 
 - `NodeId` is 8 bytes: a 64-bit packed handle with a document owner id in the
   high 32 bits and a one-based arena index in the low 32 bits. `Option<NodeId>`
@@ -272,7 +293,7 @@ Limits of this evidence:
 - Serialization deep-nesting evidence is a 4,000-element integration test; the
   serializer itself uses an explicit work stack.
 
-## 7. Measurement gaps
+## 8. Measurement gaps
 
 - `benches/phase1.rs` uses synthetic deterministic pages (33 B, 3,221 B,
   4,359 B malformed, and 275,001 B medium) on one shared cloud VM with two
@@ -281,6 +302,12 @@ Limits of this evidence:
   medium, 6,510 B malformed) and DOM fixtures (19 elements tiny, 387 elements
   medium, inline-only element) on the same shared VM. Measured numbers are in
   `docs/PERFORMANCE.md`; no speedup is claimed and VM noise is significant.
+- `benches/phase4.rs` measures layout only on precomputed styles for the same
+  Phase 3 fixtures: `layout-tiny` (593 B HTML, 19 elements, 36 boxes;
+  median 19,850.2 ns/op, 28.49 MiB/s), `layout-medium` (13,837 B HTML,
+  387 elements, 772 boxes; median 406,544.1 ns/op, 32.46 MiB/s), and
+  `layout-inline-only` (80 B, 4 elements, 5 boxes; median 2,303.1 ns/op,
+  33.13 MiB/s). No layout WPT/reftest corpus or memory counter exists.
 - There are no memory/allocation-counter, startup-time, or idle-CPU benchmarks.
   Tokenize/parse timings include result allocation and drop; style-medium
   includes full rule matching and style computation for all connected
@@ -289,9 +316,9 @@ Limits of this evidence:
 - Dominance/rule-filtering optimizations, caching, and invalidation have no
   benchmark before/after evidence yet and are not implemented.
 
-## 8. Verification not present yet
+## 9. Verification not present yet
 
 - No CI configuration is committed yet.
 - No fuzzing or property-based tests are active.
 - No browser harness, screenshot comparison, or webpage compatibility corpus
-  exists yet.
+  exists yet, and no WPT/reftest layout conformance suite has been run.

@@ -51,6 +51,172 @@ pub enum CssWideKeyword {
     Unset,
 }
 
+/// Box sizing model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BoxSizing {
+    /// Width and height apply to the content box.
+    ContentBox,
+    /// Width and height include padding and border.
+    BorderBox,
+}
+
+/// CSS `position` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Position {
+    /// Normal flow.
+    Static,
+    /// Normal flow, then offset visually.
+    Relative,
+    /// Out of flow, positioned against nearest positioned ancestor or viewport.
+    Absolute,
+    /// Out of flow, positioned against the viewport.
+    Fixed,
+    /// Parsed value; layout reports it as unsupported in this phase.
+    Sticky,
+}
+
+/// Overflow behavior for one axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Overflow {
+    /// Content is not clipped and may overflow.
+    Visible,
+    /// Content is clipped to the padding box.
+    Hidden,
+    /// Content is clipped to the padding box.
+    Clip,
+    /// Content is clipped and scrollable.
+    Scroll,
+    /// Content is clipped and scrollable when it overflows.
+    Auto,
+}
+
+/// Flex main axis direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlexDirection {
+    /// Left-to-right row.
+    Row,
+    /// Right-to-left row.
+    RowReverse,
+    /// Top-to-bottom column.
+    Column,
+    /// Bottom-to-top column.
+    ColumnReverse,
+}
+
+/// Flex line wrapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlexWrap {
+    /// Single line.
+    NoWrap,
+    /// Multiple lines in the cross-start to cross-end direction.
+    Wrap,
+    /// Multiple lines in reverse cross direction.
+    WrapReverse,
+}
+
+/// Main-axis distribution of flex items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JustifyContent {
+    /// Pack at main-start.
+    FlexStart,
+    /// Pack at main-end.
+    FlexEnd,
+    /// Pack in the center.
+    Center,
+    /// Distribute space between items.
+    SpaceBetween,
+    /// Distribute space around items with half-size ends.
+    SpaceAround,
+    /// Distribute space evenly including ends.
+    SpaceEvenly,
+}
+
+/// Cross-axis alignment for flex items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AlignItems {
+    /// Stretch auto cross sizes to the line.
+    Stretch,
+    /// Align to cross-start.
+    FlexStart,
+    /// Align to cross-end.
+    FlexEnd,
+    /// Align to center.
+    Center,
+}
+
+/// Per-item cross-axis alignment override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AlignSelf {
+    /// Use the container's `align-items`.
+    Auto,
+    /// Stretch auto cross size.
+    Stretch,
+    /// Align to cross-start.
+    FlexStart,
+    /// Align to cross-end.
+    FlexEnd,
+    /// Align to center.
+    Center,
+}
+
+/// Multi-line flex cross-axis distribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AlignContent {
+    /// Stretch lines to fill the cross size.
+    Stretch,
+    /// Pack at cross-start.
+    FlexStart,
+    /// Pack at cross-end.
+    FlexEnd,
+    /// Pack in the center.
+    Center,
+    /// Distribute space between lines.
+    SpaceBetween,
+    /// Distribute space around lines.
+    SpaceAround,
+    /// Distribute space evenly across lines.
+    SpaceEvenly,
+}
+
+/// Whitespace handling mode for inline formatting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WhiteSpace {
+    /// Collapse whitespace and allow wrapping.
+    Normal,
+    /// Collapse whitespace and do not wrap.
+    NoWrap,
+    /// Preserve spaces and newlines; do not wrap.
+    Pre,
+    /// Preserve spaces and newlines; allow wrapping.
+    PreWrap,
+    /// Collapse spaces, preserve newlines, and allow wrapping.
+    PreLine,
+}
+
+/// Specified `line-height` value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpecifiedLineHeight {
+    /// `normal` (font metrics decide line height).
+    Normal,
+    /// Unitless multiplier of the element's font size.
+    Number(f32),
+    /// Length.
+    Length(Length),
+    /// Percentage of the element's font size.
+    Percent(f32),
+}
+
+/// Computed `line-height` value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LineHeight {
+    /// `normal` (font metrics decide line height).
+    Normal,
+    /// Unitless multiplier.
+    Number(f32),
+    /// Resolved CSS pixels.
+    Px(f32),
+}
+
 /// Supported length units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LengthUnit {
@@ -488,11 +654,57 @@ pub enum LonghandProperty {
     BorderBottomColor,
     /// `border-left-color`.
     BorderLeftColor,
+    /// `box-sizing`.
+    BoxSizing,
+    /// `position`.
+    Position,
+    /// `top`.
+    Top,
+    /// `right`.
+    Right,
+    /// `bottom`.
+    Bottom,
+    /// `left`.
+    Left,
+    /// `overflow-x`.
+    OverflowX,
+    /// `overflow-y`.
+    OverflowY,
+    /// `flex-direction`.
+    FlexDirection,
+    /// `flex-wrap`.
+    FlexWrap,
+    /// `justify-content`.
+    JustifyContent,
+    /// `align-items`.
+    AlignItems,
+    /// `align-self`.
+    AlignSelf,
+    /// `align-content`.
+    AlignContent,
+    /// `flex-grow`.
+    FlexGrow,
+    /// `flex-shrink`.
+    FlexShrink,
+    /// `flex-basis`.
+    FlexBasis,
+    /// `order`.
+    Order,
+    /// `row-gap`.
+    RowGap,
+    /// `column-gap`.
+    ColumnGap,
+    /// `z-index`.
+    ZIndex,
+    /// `white-space`.
+    WhiteSpace,
+    /// `line-height`.
+    LineHeight,
 }
 
 impl LonghandProperty {
     /// All longhands in canonical declaration order.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 53] = [
         Self::Color,
         Self::BackgroundColor,
         Self::FontFamily,
@@ -523,6 +735,29 @@ impl LonghandProperty {
         Self::BorderRightColor,
         Self::BorderBottomColor,
         Self::BorderLeftColor,
+        Self::BoxSizing,
+        Self::Position,
+        Self::Top,
+        Self::Right,
+        Self::Bottom,
+        Self::Left,
+        Self::OverflowX,
+        Self::OverflowY,
+        Self::FlexDirection,
+        Self::FlexWrap,
+        Self::JustifyContent,
+        Self::AlignItems,
+        Self::AlignSelf,
+        Self::AlignContent,
+        Self::FlexGrow,
+        Self::FlexShrink,
+        Self::FlexBasis,
+        Self::Order,
+        Self::RowGap,
+        Self::ColumnGap,
+        Self::ZIndex,
+        Self::WhiteSpace,
+        Self::LineHeight,
     ];
 
     /// Returns the CSS property name.
@@ -559,6 +794,29 @@ impl LonghandProperty {
             Self::BorderRightColor => "border-right-color",
             Self::BorderBottomColor => "border-bottom-color",
             Self::BorderLeftColor => "border-left-color",
+            Self::BoxSizing => "box-sizing",
+            Self::Position => "position",
+            Self::Top => "top",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::OverflowX => "overflow-x",
+            Self::OverflowY => "overflow-y",
+            Self::FlexDirection => "flex-direction",
+            Self::FlexWrap => "flex-wrap",
+            Self::JustifyContent => "justify-content",
+            Self::AlignItems => "align-items",
+            Self::AlignSelf => "align-self",
+            Self::AlignContent => "align-content",
+            Self::FlexGrow => "flex-grow",
+            Self::FlexShrink => "flex-shrink",
+            Self::FlexBasis => "flex-basis",
+            Self::Order => "order",
+            Self::RowGap => "row-gap",
+            Self::ColumnGap => "column-gap",
+            Self::ZIndex => "z-index",
+            Self::WhiteSpace => "white-space",
+            Self::LineHeight => "line-height",
         }
     }
 
@@ -573,6 +831,8 @@ impl LonghandProperty {
                 | Self::FontWeight
                 | Self::FontStyle
                 | Self::TextAlign
+                | Self::WhiteSpace
+                | Self::LineHeight
         )
     }
 
@@ -625,6 +885,42 @@ pub enum SpecifiedValue {
     BorderWidth(SpecifiedBorderWidth),
     /// Border style.
     BorderStyle(BorderStyle),
+    /// `box-sizing`.
+    BoxSizing(BoxSizing),
+    /// `position`.
+    Position(Position),
+    /// Inset side (`top`/`right`/`bottom`/`left`).
+    Inset(SpecifiedLengthPercentageAuto),
+    /// Overflow axis value.
+    Overflow(Overflow),
+    /// Flex direction.
+    FlexDirection(FlexDirection),
+    /// Flex wrap.
+    FlexWrap(FlexWrap),
+    /// Justify content.
+    JustifyContent(JustifyContent),
+    /// Align items.
+    AlignItems(AlignItems),
+    /// Align self.
+    AlignSelf(AlignSelf),
+    /// Align content.
+    AlignContent(AlignContent),
+    /// Flex grow factor.
+    FlexGrow(f32),
+    /// Flex shrink factor.
+    FlexShrink(f32),
+    /// Flex basis.
+    FlexBasis(SpecifiedLengthPercentageAuto),
+    /// Order.
+    Order(i32),
+    /// Gap length.
+    Gap(SpecifiedLengthPercentage),
+    /// Z-index (`None` means `auto`).
+    ZIndex(Option<i32>),
+    /// White-space mode.
+    WhiteSpace(WhiteSpace),
+    /// Line height.
+    LineHeight(SpecifiedLineHeight),
 }
 
 /// Property parse failure category.
@@ -1386,6 +1682,339 @@ fn side_longhands(
         .collect()
 }
 
+fn parse_ident_enum<T: Copy>(
+    values: &[ComponentValue],
+    map: impl Fn(&str) -> Option<T>,
+) -> Option<T> {
+    map(&single_ident(values)?.to_ascii_lowercase())
+}
+
+fn parse_inset_value(values: &[ComponentValue]) -> Option<SpecifiedLengthPercentageAuto> {
+    let value = single_component(values)?;
+    if let ComponentValue::Token(TokenKind::Ident(name)) = value {
+        if name.eq_ignore_ascii_case("auto") {
+            return Some(SpecifiedLengthPercentageAuto::Auto);
+        }
+        return None;
+    }
+    match parse_length_percentage_component(value)? {
+        SpecifiedLengthPercentage::Length(length) => {
+            Some(SpecifiedLengthPercentageAuto::Length(length))
+        }
+        SpecifiedLengthPercentage::Percent(percent) => {
+            Some(SpecifiedLengthPercentageAuto::Percent(percent))
+        }
+    }
+}
+
+fn parse_flex_basis_value(values: &[ComponentValue]) -> Option<SpecifiedLengthPercentageAuto> {
+    let value = single_component(values)?;
+    if let ComponentValue::Token(TokenKind::Ident(name)) = value {
+        if name.eq_ignore_ascii_case("auto") {
+            return Some(SpecifiedLengthPercentageAuto::Auto);
+        }
+        return None;
+    }
+    match parse_length_percentage_component(value)? {
+        SpecifiedLengthPercentage::Length(length) if length.value >= 0.0 => {
+            Some(SpecifiedLengthPercentageAuto::Length(length))
+        }
+        SpecifiedLengthPercentage::Percent(percent) if percent >= 0.0 => {
+            Some(SpecifiedLengthPercentageAuto::Percent(percent))
+        }
+        _ => None,
+    }
+}
+
+fn parse_non_negative_gap_length(value: &ComponentValue) -> Option<SpecifiedLengthPercentage> {
+    match value {
+        ComponentValue::Token(TokenKind::Percentage { .. }) => None,
+        _ => {
+            let length = parse_length_component(value)?;
+            if length.value < 0.0 {
+                None
+            } else {
+                Some(SpecifiedLengthPercentage::Length(length))
+            }
+        }
+    }
+}
+
+fn parse_non_negative_number(values: &[ComponentValue]) -> Option<f32> {
+    match single_component(values)? {
+        ComponentValue::Token(TokenKind::Number { value, .. })
+            if value.is_finite() && *value >= 0.0 =>
+        {
+            Some(*value as f32)
+        }
+        _ => None,
+    }
+}
+
+fn parse_integer(values: &[ComponentValue]) -> Option<i32> {
+    match single_component(values)? {
+        ComponentValue::Token(TokenKind::Number {
+            value,
+            integer: true,
+            ..
+        }) if value.is_finite()
+            && *value >= f64::from(i32::MIN)
+            && *value <= f64::from(i32::MAX) =>
+        {
+            Some(*value as i32)
+        }
+        _ => None,
+    }
+}
+
+fn parse_z_index(values: &[ComponentValue]) -> Option<Option<i32>> {
+    if let Some(name) = single_ident(values)
+        && name.eq_ignore_ascii_case("auto")
+    {
+        return Some(None);
+    }
+    parse_integer(values).map(Some)
+}
+
+fn parse_line_height(values: &[ComponentValue]) -> Option<SpecifiedLineHeight> {
+    let value = single_component(values)?;
+    match value {
+        ComponentValue::Token(TokenKind::Ident(name)) if name.eq_ignore_ascii_case("normal") => {
+            Some(SpecifiedLineHeight::Normal)
+        }
+        ComponentValue::Token(TokenKind::Number { value, .. })
+            if value.is_finite() && *value >= 0.0 =>
+        {
+            Some(SpecifiedLineHeight::Number(*value as f32))
+        }
+        ComponentValue::Token(TokenKind::Percentage { value, .. })
+            if value.is_finite() && *value >= 0.0 =>
+        {
+            Some(SpecifiedLineHeight::Percent(*value as f32))
+        }
+        _ => {
+            let length = parse_length_component(value)?;
+            if length.value < 0.0 {
+                None
+            } else {
+                Some(SpecifiedLineHeight::Length(length))
+            }
+        }
+    }
+}
+
+fn parse_enum_box_sizing(name: &str) -> Option<BoxSizing> {
+    match name {
+        "content-box" => Some(BoxSizing::ContentBox),
+        "border-box" => Some(BoxSizing::BorderBox),
+        _ => None,
+    }
+}
+fn parse_enum_position(name: &str) -> Option<Position> {
+    match name {
+        "static" => Some(Position::Static),
+        "relative" => Some(Position::Relative),
+        "absolute" => Some(Position::Absolute),
+        "fixed" => Some(Position::Fixed),
+        "sticky" => Some(Position::Sticky),
+        _ => None,
+    }
+}
+fn parse_enum_overflow(name: &str) -> Option<Overflow> {
+    match name {
+        "visible" => Some(Overflow::Visible),
+        "hidden" => Some(Overflow::Hidden),
+        "clip" => Some(Overflow::Clip),
+        "scroll" => Some(Overflow::Scroll),
+        "auto" => Some(Overflow::Auto),
+        _ => None,
+    }
+}
+fn parse_enum_flex_direction(name: &str) -> Option<FlexDirection> {
+    match name {
+        "row" => Some(FlexDirection::Row),
+        "row-reverse" => Some(FlexDirection::RowReverse),
+        "column" => Some(FlexDirection::Column),
+        "column-reverse" => Some(FlexDirection::ColumnReverse),
+        _ => None,
+    }
+}
+fn parse_enum_flex_wrap(name: &str) -> Option<FlexWrap> {
+    match name {
+        "nowrap" => Some(FlexWrap::NoWrap),
+        "wrap" => Some(FlexWrap::Wrap),
+        "wrap-reverse" => Some(FlexWrap::WrapReverse),
+        _ => None,
+    }
+}
+fn parse_enum_justify_content(name: &str) -> Option<JustifyContent> {
+    match name {
+        "flex-start" | "start" => Some(JustifyContent::FlexStart),
+        "flex-end" | "end" => Some(JustifyContent::FlexEnd),
+        "center" => Some(JustifyContent::Center),
+        "space-between" => Some(JustifyContent::SpaceBetween),
+        "space-around" => Some(JustifyContent::SpaceAround),
+        "space-evenly" => Some(JustifyContent::SpaceEvenly),
+        _ => None,
+    }
+}
+fn parse_enum_align_items(name: &str) -> Option<AlignItems> {
+    match name {
+        "stretch" | "normal" => Some(AlignItems::Stretch),
+        "flex-start" | "start" => Some(AlignItems::FlexStart),
+        "flex-end" | "end" => Some(AlignItems::FlexEnd),
+        "center" => Some(AlignItems::Center),
+        _ => None,
+    }
+}
+fn parse_enum_align_self(name: &str) -> Option<AlignSelf> {
+    match name {
+        "auto" => Some(AlignSelf::Auto),
+        "stretch" | "normal" => Some(AlignSelf::Stretch),
+        "flex-start" | "start" => Some(AlignSelf::FlexStart),
+        "flex-end" | "end" => Some(AlignSelf::FlexEnd),
+        "center" => Some(AlignSelf::Center),
+        _ => None,
+    }
+}
+fn parse_enum_align_content(name: &str) -> Option<AlignContent> {
+    match name {
+        "stretch" | "normal" => Some(AlignContent::Stretch),
+        "flex-start" | "start" => Some(AlignContent::FlexStart),
+        "flex-end" | "end" => Some(AlignContent::FlexEnd),
+        "center" => Some(AlignContent::Center),
+        "space-between" => Some(AlignContent::SpaceBetween),
+        "space-around" => Some(AlignContent::SpaceAround),
+        "space-evenly" => Some(AlignContent::SpaceEvenly),
+        _ => None,
+    }
+}
+fn parse_enum_white_space(name: &str) -> Option<WhiteSpace> {
+    match name {
+        "normal" => Some(WhiteSpace::Normal),
+        "nowrap" => Some(WhiteSpace::NoWrap),
+        "pre" => Some(WhiteSpace::Pre),
+        "pre-wrap" => Some(WhiteSpace::PreWrap),
+        "pre-line" => Some(WhiteSpace::PreLine),
+        _ => None,
+    }
+}
+
+fn parse_inset_shorthand(values: &[ComponentValue]) -> Option<[SpecifiedValue; 4]> {
+    let parsed = parse_box_shorthand(values, parse_inset_value)?;
+    Some(parsed.map(SpecifiedValue::Inset))
+}
+
+fn parse_flex_shorthand(
+    values: &[ComponentValue],
+) -> Option<(SpecifiedValue, SpecifiedValue, SpecifiedValue)> {
+    let components = non_whitespace(trim_whitespace(values));
+    if components.is_empty() || components.len() > 3 {
+        return None;
+    }
+    let ident_is = |component: &ComponentValue, expected: &str| matches!(component, ComponentValue::Token(TokenKind::Ident(name)) if name.eq_ignore_ascii_case(expected));
+    if components.len() == 1 && ident_is(components[0], "none") {
+        return Some((
+            SpecifiedValue::FlexGrow(0.0),
+            SpecifiedValue::FlexShrink(0.0),
+            SpecifiedValue::FlexBasis(SpecifiedLengthPercentageAuto::Auto),
+        ));
+    }
+    if components.len() == 1 && ident_is(components[0], "auto") {
+        return Some((
+            SpecifiedValue::FlexGrow(1.0),
+            SpecifiedValue::FlexShrink(1.0),
+            SpecifiedValue::FlexBasis(SpecifiedLengthPercentageAuto::Auto),
+        ));
+    }
+    let is_number = |component: &ComponentValue| matches!(component, ComponentValue::Token(TokenKind::Number { value, .. }) if value.is_finite() && *value >= 0.0);
+    let as_number = |component: &ComponentValue| match component {
+        ComponentValue::Token(TokenKind::Number { value, .. })
+            if value.is_finite() && *value >= 0.0 =>
+        {
+            Some(*value as f32)
+        }
+        _ => None,
+    };
+    let as_basis =
+        |component: &ComponentValue| parse_flex_basis_value(std::slice::from_ref(component));
+    let zero_basis = SpecifiedLengthPercentageAuto::Length(Length::new(0.0, LengthUnit::Px));
+    match components.len() {
+        1 => {
+            if is_number(components[0]) {
+                Some((
+                    SpecifiedValue::FlexGrow(as_number(components[0])?),
+                    SpecifiedValue::FlexShrink(1.0),
+                    SpecifiedValue::FlexBasis(zero_basis),
+                ))
+            } else {
+                Some((
+                    SpecifiedValue::FlexGrow(1.0),
+                    SpecifiedValue::FlexShrink(1.0),
+                    SpecifiedValue::FlexBasis(as_basis(components[0])?),
+                ))
+            }
+        }
+        2 => {
+            if !is_number(components[0]) {
+                return None;
+            }
+            let grow = as_number(components[0])?;
+            if is_number(components[1]) {
+                Some((
+                    SpecifiedValue::FlexGrow(grow),
+                    SpecifiedValue::FlexShrink(as_number(components[1])?),
+                    SpecifiedValue::FlexBasis(zero_basis),
+                ))
+            } else {
+                Some((
+                    SpecifiedValue::FlexGrow(grow),
+                    SpecifiedValue::FlexShrink(1.0),
+                    SpecifiedValue::FlexBasis(as_basis(components[1])?),
+                ))
+            }
+        }
+        3 => Some((
+            SpecifiedValue::FlexGrow(as_number(components[0])?),
+            SpecifiedValue::FlexShrink(as_number(components[1])?),
+            SpecifiedValue::FlexBasis(as_basis(components[2])?),
+        )),
+        _ => None,
+    }
+}
+
+fn parse_flex_flow_shorthand(values: &[ComponentValue]) -> Option<(FlexDirection, FlexWrap)> {
+    let components = non_whitespace(trim_whitespace(values));
+    if components.is_empty() || components.len() > 2 {
+        return None;
+    }
+    let mut direction = None;
+    let mut wrap = None;
+    for component in components {
+        let ComponentValue::Token(TokenKind::Ident(name)) = component else {
+            return None;
+        };
+        let lower = name.to_ascii_lowercase();
+        if direction.is_none()
+            && let Some(parsed) = parse_enum_flex_direction(&lower)
+        {
+            direction = Some(parsed);
+            continue;
+        }
+        if wrap.is_none()
+            && let Some(parsed) = parse_enum_flex_wrap(&lower)
+        {
+            wrap = Some(parsed);
+            continue;
+        }
+        return None;
+    }
+    Some((
+        direction.unwrap_or(FlexDirection::Row),
+        wrap.unwrap_or(FlexWrap::NoWrap),
+    ))
+}
+
 fn wide_for_properties(
     properties: &[LonghandProperty],
     keyword: CssWideKeyword,
@@ -1705,6 +2334,206 @@ pub fn parse_property_value(
         "border-left-color" => single(
             LonghandProperty::BorderLeftColor,
             parse_color_value(value).map(SpecifiedValue::Color),
+        ),
+        "box-sizing" => single(
+            LonghandProperty::BoxSizing,
+            parse_ident_enum(value, parse_enum_box_sizing).map(SpecifiedValue::BoxSizing),
+        ),
+        "position" => single(
+            LonghandProperty::Position,
+            parse_ident_enum(value, parse_enum_position).map(SpecifiedValue::Position),
+        ),
+        "top" => single(
+            LonghandProperty::Top,
+            parse_inset_value(value).map(SpecifiedValue::Inset),
+        ),
+        "right" => single(
+            LonghandProperty::Right,
+            parse_inset_value(value).map(SpecifiedValue::Inset),
+        ),
+        "bottom" => single(
+            LonghandProperty::Bottom,
+            parse_inset_value(value).map(SpecifiedValue::Inset),
+        ),
+        "left" => single(
+            LonghandProperty::Left,
+            parse_inset_value(value).map(SpecifiedValue::Inset),
+        ),
+        "inset" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[
+                        LonghandProperty::Top,
+                        LonghandProperty::Right,
+                        LonghandProperty::Bottom,
+                        LonghandProperty::Left,
+                    ],
+                    keyword,
+                ));
+            }
+            let sides = parse_inset_shorthand(value).ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(vec![
+                (LonghandProperty::Top, sides[0].clone()),
+                (LonghandProperty::Right, sides[1].clone()),
+                (LonghandProperty::Bottom, sides[2].clone()),
+                (LonghandProperty::Left, sides[3].clone()),
+            ])
+        }
+        "overflow-x" => single(
+            LonghandProperty::OverflowX,
+            parse_ident_enum(value, parse_enum_overflow).map(SpecifiedValue::Overflow),
+        ),
+        "overflow-y" => single(
+            LonghandProperty::OverflowY,
+            parse_ident_enum(value, parse_enum_overflow).map(SpecifiedValue::Overflow),
+        ),
+        "overflow" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[LonghandProperty::OverflowX, LonghandProperty::OverflowY],
+                    keyword,
+                ));
+            }
+            let components = non_whitespace(value);
+            if components.is_empty() || components.len() > 2 {
+                return Err(DeclarationParseError::InvalidValue);
+            }
+            let x = parse_ident_enum(std::slice::from_ref(components[0]), parse_enum_overflow)
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            let y = if components.len() == 2 {
+                parse_ident_enum(std::slice::from_ref(components[1]), parse_enum_overflow)
+                    .ok_or(DeclarationParseError::InvalidValue)?
+            } else {
+                x
+            };
+            Ok(vec![
+                (LonghandProperty::OverflowX, SpecifiedValue::Overflow(x)),
+                (LonghandProperty::OverflowY, SpecifiedValue::Overflow(y)),
+            ])
+        }
+        "flex-direction" => single(
+            LonghandProperty::FlexDirection,
+            parse_ident_enum(value, parse_enum_flex_direction).map(SpecifiedValue::FlexDirection),
+        ),
+        "flex-wrap" => single(
+            LonghandProperty::FlexWrap,
+            parse_ident_enum(value, parse_enum_flex_wrap).map(SpecifiedValue::FlexWrap),
+        ),
+        "justify-content" => single(
+            LonghandProperty::JustifyContent,
+            parse_ident_enum(value, parse_enum_justify_content).map(SpecifiedValue::JustifyContent),
+        ),
+        "align-items" => single(
+            LonghandProperty::AlignItems,
+            parse_ident_enum(value, parse_enum_align_items).map(SpecifiedValue::AlignItems),
+        ),
+        "align-self" => single(
+            LonghandProperty::AlignSelf,
+            parse_ident_enum(value, parse_enum_align_self).map(SpecifiedValue::AlignSelf),
+        ),
+        "align-content" => single(
+            LonghandProperty::AlignContent,
+            parse_ident_enum(value, parse_enum_align_content).map(SpecifiedValue::AlignContent),
+        ),
+        "flex-grow" => single(
+            LonghandProperty::FlexGrow,
+            parse_non_negative_number(value).map(SpecifiedValue::FlexGrow),
+        ),
+        "flex-shrink" => single(
+            LonghandProperty::FlexShrink,
+            parse_non_negative_number(value).map(SpecifiedValue::FlexShrink),
+        ),
+        "flex-basis" => single(
+            LonghandProperty::FlexBasis,
+            parse_flex_basis_value(value).map(SpecifiedValue::FlexBasis),
+        ),
+        "flex" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[
+                        LonghandProperty::FlexGrow,
+                        LonghandProperty::FlexShrink,
+                        LonghandProperty::FlexBasis,
+                    ],
+                    keyword,
+                ));
+            }
+            let (grow, shrink, basis) =
+                parse_flex_shorthand(value).ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(vec![
+                (LonghandProperty::FlexGrow, grow),
+                (LonghandProperty::FlexShrink, shrink),
+                (LonghandProperty::FlexBasis, basis),
+            ])
+        }
+        "flex-flow" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[LonghandProperty::FlexDirection, LonghandProperty::FlexWrap],
+                    keyword,
+                ));
+            }
+            let (direction, wrap) =
+                parse_flex_flow_shorthand(value).ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(vec![
+                (
+                    LonghandProperty::FlexDirection,
+                    SpecifiedValue::FlexDirection(direction),
+                ),
+                (LonghandProperty::FlexWrap, SpecifiedValue::FlexWrap(wrap)),
+            ])
+        }
+        "order" => single(
+            LonghandProperty::Order,
+            parse_integer(value).map(SpecifiedValue::Order),
+        ),
+        "row-gap" => single(
+            LonghandProperty::RowGap,
+            single_component(value)
+                .and_then(parse_non_negative_gap_length)
+                .map(SpecifiedValue::Gap),
+        ),
+        "column-gap" => single(
+            LonghandProperty::ColumnGap,
+            single_component(value)
+                .and_then(parse_non_negative_gap_length)
+                .map(SpecifiedValue::Gap),
+        ),
+        "gap" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[LonghandProperty::RowGap, LonghandProperty::ColumnGap],
+                    keyword,
+                ));
+            }
+            let components = non_whitespace(value);
+            if components.is_empty() || components.len() > 2 {
+                return Err(DeclarationParseError::InvalidValue);
+            }
+            let row = parse_non_negative_gap_length(components[0])
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            let column = if components.len() == 2 {
+                parse_non_negative_gap_length(components[1])
+                    .ok_or(DeclarationParseError::InvalidValue)?
+            } else {
+                row
+            };
+            Ok(vec![
+                (LonghandProperty::RowGap, SpecifiedValue::Gap(row)),
+                (LonghandProperty::ColumnGap, SpecifiedValue::Gap(column)),
+            ])
+        }
+        "z-index" => single(
+            LonghandProperty::ZIndex,
+            parse_z_index(value).map(SpecifiedValue::ZIndex),
+        ),
+        "white-space" => single(
+            LonghandProperty::WhiteSpace,
+            parse_ident_enum(value, parse_enum_white_space).map(SpecifiedValue::WhiteSpace),
+        ),
+        "line-height" => single(
+            LonghandProperty::LineHeight,
+            parse_line_height(value).map(SpecifiedValue::LineHeight),
         ),
         _ => Err(DeclarationParseError::UnsupportedProperty),
     }

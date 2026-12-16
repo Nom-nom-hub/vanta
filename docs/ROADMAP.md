@@ -18,8 +18,8 @@ VANTA is an independent browser engine written from scratch in Rust. It does not
 | 0 | Research and architecture | Complete | Architecture, subsystem specifications, ADRs, dependency evaluation, testing, performance, security, roadmap, and Phase 1 plan are written. |
 | 1 | HTML | Complete for the documented scope | HTML tokenizer, tree construction, error recovery, and serializer in `vanta-core`, `vanta-dom`, and `vanta-html`, with zero external dependencies. Fragment parsing was closed in Phase 2; encoding sniffing remains deferred. |
 | 2 | DOM | Complete for the documented scope | Rust-level DOM interfaces, traversal, checked mutations, attributes/class list, document-tagged `NodeId` rejection, event foundation, and HTML fragment parsing with `innerHTML`/`outerHTML`. JS bindings, live collections, selectors, and shadow DOM remain later work. |
-| 3 | CSS | Complete for the documented scope | Custom CSS Syntax 3 tokenizer/parser and An+B, Selectors 4 subset with matching against Phase 2 DOM, `@media` subset, cascade/inheritance/CSS-wide keywords, and 30 computed longhands with shorthands. Known gaps are listed in `docs/KNOWN_GAPS.md`. |
-| 4 | Layout | Planned | Box model, block and inline formatting, text measurement, positioning, flexbox, grid, overflow. |
+| 3 | CSS | Complete for the documented scope | Custom CSS Syntax 3 tokenizer/parser and An+B, Selectors 4 subset with matching against Phase 2 DOM, `@media` subset, cascade/inheritance/CSS-wide keywords, and 53 computed longhands with shorthands (30 core plus 23 layout properties added in Phase 4). Known gaps are listed in `docs/KNOWN_GAPS.md`. |
+| 4 | Layout | Complete for the documented scope | `vanta-layout`: box model/box tree, block flow and margin collapsing, inline formatting/line breaking/white-space with pluggable `FontMetrics`, relative/absolute/fixed positioning and basic z-order, flexbox for the supported flex property set, overflow/scrolling/clipping, diagnostics, tests, snapshot, and benchmarks. Grid layout and sticky positioning are explicit known gaps. |
 | 5 | Rendering | Planned | wgpu initialization, display list, text, images, clipping, compositing, dirty regions. |
 | 6 | JavaScript | Planned | Custom lexer/parser/interpreter, objects, closures, exceptions, DOM bindings, event loop, timers, promises. |
 | 7 | Networking | Planned | URL, DNS, HTTP/1.1, HTTP/2, TLS verification, HTTP/3 feasibility, caching, cookies, same-origin. |
@@ -182,14 +182,13 @@ JavaScript (Phase 6) and networking (Phase 7) are the main parallel tracks. They
 - `vanta-css`: custom CSS Syntax Level 3 preprocessing, tokenizer, component values, stylesheet/rule/declaration/at-rule/block-contents parsers, An+B parser, selector parser, specificity, and DOM matching, with no third-party dependencies and bounded diagnostics/spans.
 - Selector subset: type/universal/class/ID, attributes (`=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i`/`s`), descendant/child/next-sibling/subsequent-sibling combinators, dynamic `:hover`/`:focus`/`:active`/`:visited` via explicit `MatchContext`, structural `:root`/`:empty`/child/type `:nth-*` and `:first-*`/`:last-*`/`:only-*`, logical `:not()`/`:is()`/`:where()`, and `:disabled`/`:enabled`/`:checked`/`:link`/`:any-link`; Selectors Level 4 specificity; default match visit budget 1,000,000 and selector depth cap 32.
 - `vanta-style`: `@media` subset (type/`not`/`only`/comma OR/`and` with width/height min/max/equality and orientation) flattened into style rules; other at-rules parsed by syntax and skipped with `UnsupportedAtRule`; bounded style diagnostics.
-- Cascade: UA/user/author normal and important order, inline styles as author inline, specificity, source order; inheritance and `inherit`/`initial`/`unset`; computed values for 30 longhands (color, background color, font family/size/weight/style, text align, display, width, height, margins, paddings, border widths/styles/colors on four sides) plus `margin`, `padding`, `border`, `border-width/style/color`, and per-side border shorthands. No stub properties.
+- Cascade: UA/user/author normal and important order, inline styles as author inline, specificity, source order; inheritance and `inherit`/`initial`/`unset`; computed values for 53 longhands (the original 30 core properties plus Phase 4 layout properties: box-sizing, position/inset, overflow, flex properties, gaps, order, z-index, white-space, line-height) plus shorthands `margin`, `padding`, `border`, `border-width/style/color`, per-side border shorthands, `inset`, `overflow`, `flex`, `flex-flow`, and `gap`. No stub properties.
 - Optional user-agent stylesheet as data (`DEFAULT_USER_AGENT_CSS`/`default_user_agent_stylesheet()`), `display: none` layout-exclusion marking, connected-tree iterative computation, and automatic recomputation after DOM mutations.
 - Tests: `tests/css_tokenizer.rs` (8), `tests/css_parser.rs` (6), `tests/css_selectors.rs` (7), `tests/css_style.rs` (13). Development probe against external `css-parsing-tests` JSON fixtures via `examples/dump_css` + `tools/css_parsing_probe.py`: **277/277 passed, 0 failed across 9 files**, with 14 files skipped for printed reasons (byte-encoding stylesheets and CSS Color 3/4/5 files). Benchmarks: `cargo bench --bench phase3` with measured numbers in [PERFORMANCE.md](PERFORMANCE.md).
 
 **Explicitly deferred from Phase 3**
 
 - Full CSS Color named-color table and CSS Color 4/5 spaces/functions (`lab`/`lch`/`oklab`/`oklch`/`hwb`/`color()`); `font-style: oblique`; `calc()`/`min()`/`max()`/`clamp()`; `revert`/`revert-layer`.
-- Layout-oriented properties beyond the baseline (`line-height`, `position`, flex/grid subproperties, etc.); display keywords compute but do not lay out.
 - Cascade layers, animations/transitions, custom properties, selector namespaces, column combinator, pseudo-elements, `:nth-child(... of ...)`, live form state, fieldset legend exception, and element-level invalidation caching.
 - `@supports`, `@import`, `@font-face`, `@keyframes`, `@layer`, `@container`, `@scope`, `@charset`, `@namespace` application; unknown media features skip the entire `@media` rule conservatively.
 - Byte/streaming stylesheet input, `querySelector`/`querySelectorAll` script APIs, and exact per-token spans inside nested at-rule blocks.
@@ -200,31 +199,41 @@ JavaScript (Phase 6) and networking (Phase 7) are the main parallel tracks. They
 
 ## Phase 4 — Layout
 
-**Status:** Planned.
+**Status:** Complete for the documented scope (2026-12-16). Grid layout and sticky positioning are explicit known gaps tracked in [KNOWN_GAPS.md](KNOWN_GAPS.md).
 
 **Goal:** Convert styled DOM into a geometry tree and produce the display-list input without rendering.
 
 **Prerequisites:** Phase 3 (and Phase 2 DOM).
 
-**Deliverables**
+**Delivered**
 
-- `vanta-layout`: box tree generation and box model.
-- Block formatting context, inline formatting context, line breaking, whitespace processing, and text measurement through a font-metrics interface (provided by Phase 5 font backend or a metrics stub for tests).
-- Positioning: static, relative, absolute, fixed, sticky where supported.
-- Flexbox and grid for documented subsets, with unsupported cases reported as diagnostics.
-- Overflow, clipping geometry, and scrolling ranges.
-- Layout tests: deterministic geometry assertions using a test font metrics provider. Pixel output is not required.
-- Layout benchmarks: parse-to-layout time and memory per fixture.
+- `vanta-layout` (zero third-party dependencies, `#![forbid(unsafe_code)]`): `LayoutTree`/`LayoutBox` arena, `Point`/`Size`/`Edges`/`Rect` geometry, DOM+style box-tree construction with anonymous block wrapping for inline runs, root/out-of-flow blockification, and text/anonymous style normalization.
+- Box model: content/padding/border/margin, `content-box` and `border-box`, percentages resolved against containing blocks where defined, auto widths, horizontal auto-margin centering, and definite-height percentage rules.
+- Block formatting: normal block flow, auto heights, sibling and parent/first/last-child margin collapsing, negative-margin collapse formula, empty-block collapse-through, and BFC boundaries.
+- Inline formatting: line boxes, inline elements with horizontal edges, atomic inline-blocks, greedy line breaking, `white-space: normal/nowrap/pre/pre-wrap/pre-line`, text alignment (justify falls back to start with diagnostic), and pluggable `FontMetrics` with built-in deterministic `SimpleFontMetrics`.
+- Positioning: relative visual offsets, absolute/fixed containing blocks, inset and opposite-inset stretch, static-position fallback, viewport fixed positioning, basic stacking contexts/z-index paint order. Sticky is parsed/computed but emits `UnsupportedPositionSticky` and stays in normal flow.
+- Flexbox: direction, wrap, justify-content, align-items/align-self, align-content, grow, shrink, basis, order, gaps, auto margins, and reversal for the full flex property set in `vanta-style`; column wrap with auto height is disabled; min/max sizes and aspect-ratio are not in the style set.
+- Grid: `display: grid` builds `GridFallback` and emits `UnsupportedDisplayGrid`; laid out as a block container. Grid tracks/placement/alignment are not implemented.
+- Overflow and scrolling: scrollable overflow extents, padding-box clipping, `overflow: visible/hidden/clip/scroll/auto`, clamped caller-supplied scroll offsets by `NodeId`, fixed-subtree scroll exclusion, and scroll metrics.
+- Diagnostics: `unsupported-display-grid`, `unsupported-position-sticky`, `unsupported-text-align-justify`, `unsupported-block-inside-inline`; typed `LayoutError::MissingStyle`/`MissingBox`.
+- Tests: `tests/layout_phase4.rs` (9 tests) covering box sizing/auto margins, block margin collapsing, line breaking/white-space/alignment, relative/absolute/fixed positioning and z-order, flex row/column/wrap/grow/shrink/order/gaps/reverse/auto margins, overflow/clipping/scroll offsets, grid/sticky diagnostics/fallback, and a golden box-tree snapshot test.
+- Benchmarks: `benches/phase4.rs` on the same tiny, medium, and inline-only fixtures as the Phase 3 style benchmarks, with precomputed style trees. Measured numbers in [PERFORMANCE.md](PERFORMANCE.md).
+- Docs: layout spec, ADR-0018 through ADR-0021, updated architecture/known gaps/testing/standards/security/dependency docs.
 
-**Exit criteria:** Documented layout cases produce expected geometry in tests. Unsupported features do not silently produce fake geometry. Layout never parses HTML, CSS, or JavaScript. Text measurement is abstracted behind a trait so tests do not depend on GPU or system fonts.
+**Explicitly deferred / known gaps**
 
-**Standards:** CSS Box Model, CSS Display, CSS Inline Layout, CSS Text, CSS Positioning, CSS Flexbox, CSS Grid, CSS Overflow where in scope.
+- Grid layout (explicit `UnsupportedDisplayGrid` + block fallback), sticky positioning (explicit `UnsupportedPositionSticky` + normal flow).
+- Floats/clearance, min/max sizes, aspect-ratio, bidi/shaping, vertical-align, inline vertical edges in line height, justify expansion, flex baseline/safe alignment/percentage gaps, absolute auto-margin distribution, scrollbars, full CSS stacking order, incremental relayout, recursive-depth limits, and finite-value saturation. See [KNOWN_GAPS.md](KNOWN_GAPS.md).
+
+**Exit criteria met:** Documented layout cases produce expected geometry in tests with deterministic metrics; unsupported grid/sticky/justify/block-inline cases are reported as diagnostics rather than fake support; layout never parses HTML/CSS/JS; text measurement is abstracted behind `FontMetrics` and does not depend on GPU or system fonts.
+
+**Standards:** CSS Box Model, CSS Display, CSS Inline Layout, CSS Text, CSS Positioning, CSS Flexbox, CSS Overflow for the documented subset; CSS Grid is a known gap.
 
 **Risks and mitigations**
 
-- Layout is the largest correctness risk: land block/inline first, then positioning, flex, grid; keep each behind tests.
-- Font metrics dependency: define a small metrics interface and a deterministic mock for tests.
-- Deep trees and cycles: enforce tree acyclicity from the DOM and limit recursion depth; iterative traversals where needed.
+- Deep trees and cycles: DOM acyclicity is enforced by Phase 2; layout traversal is still recursive and an explicit depth/stack guard is future work.
+- Font metrics: `FontMetrics` isolates metrics; real shaping/font parsing is deferred to Phase 5.
+- Extreme numeric values: CSS parsing is finite-aware but layout sums are not saturation-clamped yet; tracked as a gap.
 
 ## Phase 5 — Rendering
 

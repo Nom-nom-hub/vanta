@@ -5,6 +5,7 @@ members = [
     "crates/vanta-html",
     "crates/vanta-css",
     "crates/vanta-style",
+    "crates/vanta-layout",
 ]
 resolver = "2"
 
@@ -33,6 +34,7 @@ vanta-dom = { path = "crates/vanta-dom" }
 vanta-html = { path = "crates/vanta-html" }
 vanta-css = { path = "crates/vanta-css" }
 vanta-style = { path = "crates/vanta-style" }
+vanta-layout = { path = "crates/vanta-layout" }
 
 [[bench]]
 name = "phase1"
@@ -40,4 +42,8 @@ harness = false
 
 [[bench]]
 name = "phase3"
+harness = false
+
+[[bench]]
+name = "phase4"
 harness = false

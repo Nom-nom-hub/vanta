@@ -109,13 +109,15 @@ Run from the workspace root with a Rust toolchain installed.
 | Run all tests | `cargo test --workspace` |
 | Run one crate | `cargo test -p vanta-html` |
 | Run one test filter | `cargo test -p vanta-html should_escape_ampersand` |
-| Run top-level integration tests only | `cargo test --test tree_construction` (or `dom`, `tokenizer`, `error_recovery`, `serializer`, `fixtures`) |
+| Run top-level integration tests only | `cargo test --test layout_phase4` (or `tree_construction`, `dom`, `tokenizer`, `error_recovery`, `serializer`, `fixtures`) |
 | Doc tests | `cargo test --doc --workspace` (included in workspace tests) |
 | Lint (if installed) | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format check (if installed) | `cargo fmt --all -- --check` |
 | Phase 1 benchmark | `cargo bench --bench phase1` |
 | Phase 3 benchmark | `cargo bench --bench phase3` |
+| Phase 4 benchmark | `cargo bench --bench phase4` |
 | Top-level CSS tests | `cargo test --test css_tokenizer --test css_parser --test css_selectors --test css_style` |
+| Top-level layout tests | `cargo test --test layout_phase4` |
 | Dump CSS parse output | `cargo run --example dump_css -- <mode> < input.css` (modes listed in `examples/dump_css.rs`) |
 | External CSS parsing probe | `cargo build --example dump_css && python3 tools/css_parsing_probe.py <fixture-dir>` |
 | Parse a file or stdin | `cargo run --example parse_html -- tests/fixtures/simple.html` |
@@ -153,7 +155,7 @@ Coverage means behavior coverage, not only line percentage.
 | 1 (HTML) | Tokenizer states, character references, comments, DOCTYPE, tree builder modes, error recovery, serializer, diagnostics, limits, no-panic corpus |
 | 2 (DOM) | Every public DOM method, tree mutation invariants, traversal order, cycle rejection, events foundation |
 | 3 (CSS/style) | Tokenizer/parser, selector matching, specificity, cascade, inheritance, computed values, invalid input recovery |
-| 4 (layout) | Box model, block/inline formatting, text measurement, positioning, flex/grid, overflow, invalidation |
+| 4 (layout) | Box model, block/inline formatting, text measurement, positioning, flexbox, overflow/scroll, snapshot; grid and sticky are explicit known gaps |
 | 5 (renderer) | Display list, clipping, text/image decode, dirty regions, GPU smoke tests with headless adapters where possible |
 | 6 (JS) | Lexer/parser/AST, runtime semantics, closures, exceptions, promises/timers, DOM bindings, test262 subset |
 | 7 (network) | URL parsing, HTTP/1.1 framing, TLS verification (positive and negative), redirects, cache, cookies, origin checks |
@@ -305,7 +307,7 @@ regression test.
   attribute matching (operators and `i`/`s`); all four combinators;
   dynamic/structural/logical/form/link pseudo-classes; depth cap, visit
   budget, and foreign/non-element handles.
-- `tests/css_style.rs`: initial values for all 30 longhands; every supported
+- `tests/css_style.rs`: initial values for all supported properties; every supported
   shorthand/longhand; color forms and invalid values; font family/size/weight/
   style and relative keywords; lengths/percentages/auto/border widths;
   `inherit`/`initial`/`unset` and inheritance; origin/importance/specificity/
@@ -315,6 +317,33 @@ regression test.
   stylesheet; standalone inline parse and diagnostic cap.
 - External CSS probe: `tools/css_parsing_probe.py` + `examples/dump_css`;
   results and skipped files are in `docs/KNOWN_GAPS.md`.
+
+### 7.9 Phase 4 layout
+
+- `tests/layout_phase4.rs` (9 tests) uses the public facade and
+  `SimpleFontMetrics` to check deterministic geometry:
+  - box model: content-box vs border-box widths/heights, padding/border,
+    `margin: 0 auto` centering;
+  - block flow: auto height, sibling margin collapsing, parent/first-child
+    top collapse, bottom-margin collapse into the next sibling;
+  - inline formatting: greedy wrapping at spaces, `normal` line height,
+    center alignment, `pre` preserved spaces and forced line breaks,
+    `nowrap` no wrapping;
+  - positioning: relative visual offsets with reserved flow space, absolute
+    insets against a positioned ancestor's padding box, right/bottom corner
+    insets, fixed coordinates against the viewport, and basic z-index paint
+    ordering (negative context, normal boxes, positive context);
+  - flexbox: row `space-between`, `align-items: center`, `align-self:
+    flex-end`, `order`, `column-gap`, main auto margin, grow distribution,
+    shrink distribution, wrap with `row-gap`, column `space-between`, and
+    `row-reverse`;
+  - overflow: scroll width/height and max offsets, padding-box clip
+    rectangle, hidden overflow clipping, and caller scroll offsets clamped
+    with fixed positioning excluded from scroll translation;
+  - grid and sticky diagnostics plus honest fallback geometry;
+  - golden layout snapshot test asserting exact `LayoutTree::snapshot()`
+    output (box tree with border/content rects, margins, line box, text box,
+    and paint order).
 
 ## 8. Fuzzing and property testing (planned)
 
@@ -358,18 +387,18 @@ regression test.
 - Weaken an assertion, delete a test, or widen a tolerance to hide a regression.
 - Claim standards compliance from a small fixture set.
 
-## 12. Current Phase 3 results
+## 12. Current Phase 4 results
 
 Last run: 2026-12-16, Rust 1.100.1.
 
-- `cargo test --workspace`: **152 tests passed, 0 failed**. Breakdown:
+- `cargo test --workspace`: **161 tests passed, 0 failed**. Breakdown:
   `vanta-core` 6 unit tests, `vanta-dom` 2 unit tests, `vanta-html` 32 unit
   tests, `tests/dom.rs` 9, `tests/dom_interfaces.rs` 10, `tests/events.rs` 7,
   `tests/error_recovery.rs` 8, `tests/fixtures.rs` 2, `tests/fragments.rs` 8,
   `tests/serializer.rs` 9, `tests/tokenizer.rs` 9,
   `tests/tree_construction.rs` 16, `tests/css_tokenizer.rs` 8,
-  `tests/css_parser.rs` 6, `tests/css_selectors.rs` 7, and
-  `tests/css_style.rs` 13.
+  `tests/css_parser.rs` 6, `tests/css_selectors.rs` 7,
+  `tests/css_style.rs` 13, and `tests/layout_phase4.rs` 9.
 - `cargo fmt --all -- --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass (rustfmt 1.11.0,
   clippy 0.1.100).
@@ -382,5 +411,5 @@ Last run: 2026-12-16, Rust 1.100.1.
 - External CSS parsing probe (`tools/css_parsing_probe.py /tmp/css-parsing-tests`):
   277 total, 277 passed, 0 failed across 9 files; 14 files skipped with
   printed reasons (byte-encoding stylesheets and CSS Color 3/4/5 fixtures).
-- Benchmark numbers for Phases 2 and 3 are recorded in
-  `docs/PERFORMANCE.md`.
+- Benchmark numbers for Phases 2, 3, and 4 layout (`benches/phase4.rs`) are
+  recorded in `docs/PERFORMANCE.md`.

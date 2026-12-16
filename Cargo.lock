@@ -10,6 +10,7 @@ dependencies = [
  "vanta-css",
  "vanta-dom",
  "vanta-html",
+ "vanta-layout",
  "vanta-style",
 ]
 
@@ -35,6 +36,14 @@ version = "0.1.0"
 dependencies = [
  "vanta-core",
  "vanta-dom",
+]
+
+[[package]]
+name = "vanta-layout"
+version = "0.1.0"
+dependencies = [
+ "vanta-dom",
+ "vanta-style",
 ]
 
 [[package]]

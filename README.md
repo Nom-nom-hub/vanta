@@ -23,14 +23,24 @@ only at the edges in later phases.
   Syntax 3 tokenizer/parser and An+B, selector subset with Selectors 4
   specificity and Phase 2 DOM matching, `@media` subset, cascade origins/
   importance/inline styles, inheritance, `inherit`/`initial`/`unset`, and
-  typed computed values for 30 longhands plus shorthands.
-- **Phases 4–9 — layout, renderer, JavaScript, networking, storage/browser,
+  typed computed values for 53 longhands plus shorthands (30 core properties
+  from Phase 3 plus 23 layout properties added for Phase 4).
+- **Phase 4 — layout:** implemented for the documented scope in the new
+  `vanta-layout` crate: box model/box tree, block flow with margin collapsing,
+  inline formatting/line breaking/white-space with pluggable `FontMetrics`
+  (`SimpleFontMetrics` built in), relative/absolute/fixed positioning and
+  basic z-order, flexbox for the full supported flex property set, overflow/
+  clipping/scroll extents and offsets, typed diagnostics, geometry tests, and
+  a golden box-tree snapshot test. **Grid layout and sticky positioning are
+  explicit known gaps** (diagnostics plus fallback), listed in
+  [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
+- **Phases 5–9 — renderer, JavaScript, networking, storage/browser,
   security/compatibility:** planned and not started. No empty placeholder
   crates exist.
 
 The workspace has **zero external runtime or development dependencies**. The
 workspace contains only `vanta`, `vanta-core`, `vanta-dom`, `vanta-html`,
-`vanta-css`, and `vanta-style`.
+`vanta-css`, `vanta-style`, and `vanta-layout`.
 
 ## What works now
 
@@ -73,16 +83,30 @@ workspace contains only `vanta`, `vanta-core`, `vanta-dom`, `vanta-html`,
   inline author styles, specificity, and source order; inheritance and
   CSS-wide keywords; computed values for `color`, `background-color`,
   `font-family`, `font-size`, `font-weight`, `font-style`, `text-align`,
-  `display`, `width`, `height`, margins, paddings, and border
-  widths/styles/colors on four sides; shorthands `margin`, `padding`,
-  `border`, `border-width/style/color`, and per-side border shorthands;
-  optional UA stylesheet as data (`DEFAULT_USER_AGENT_CSS`), `display: none`
-  layout-exclusion marking, and recomputation after DOM mutations.
+  `display`, `width`, `height`, margins, paddings, border
+  widths/styles/colors on four sides, box sizing, position/inset, overflow,
+  flex properties, gaps, order, z-index, white-space, and line-height;
+  shorthands `margin`, `padding`, `border`, `border-width/style/color`,
+  per-side border shorthands, `inset`, `overflow`, `flex`, `flex-flow`, and
+  `gap`; optional UA stylesheet as data (`DEFAULT_USER_AGENT_CSS`),
+  `display: none` layout-exclusion marking, and recomputation after DOM
+  mutations.
+- `vanta-layout`: deterministic layout engine consuming DOM + `StyleTree`.
+  Builds the box tree with anonymous inline-run wrappers; lays out block flow
+  with auto sizes, auto margins, and margin collapsing; inline formatting with
+  greedy whitespace line breaking, white-space modes, text alignment, and
+  `FontMetrics` measurement (`SimpleFontMetrics` built in); relative,
+  absolute, and fixed positioning; flexbox (direction, wrap, justify/align/
+  align-content, grow/shrink/basis, order, gaps, auto margins, reversal);
+  overflow scroll extents, padding-box clipping, clamped scroll offsets;
+  basic stacking contexts/paint order; diagnostics for grid, sticky, justify, 
+  and block-inside-inline fallbacks; and `LayoutTree::snapshot()` text dumps.
 - `examples/parse_html.rs`, `examples/dump_tree.rs`, and
   `examples/dump_css.rs`: parser diagnostics, html5lib-style tree dump, and CSS
   parsing probe JSON output tools.
-- `benches/phase1.rs` and `benches/phase3.rs`: standard-library-only benchmark
-  harnesses for HTML/DOM and CSS/style.
+- `benches/phase1.rs`, `benches/phase3.rs`, and `benches/phase4.rs`:
+  standard-library-only benchmark harnesses for HTML/DOM, CSS/style, and
+  layout.
 
 The parser follows the WHATWG HTML Living Standard as reviewed on 2026-12-16,
 including processing-instruction tokens/nodes and the folded select parsing
@@ -108,8 +132,15 @@ sanitizer.
   unsupported `@media` feature evaluation (whole rule is skipped), and
   invalidation caching. Exact per-token spans inside nested at-rule blocks are
   not retained.
-- Layout, rendering, networking, storage, browser UI, CSP, sandboxing, and
-  site isolation.
+- Grid layout (`display: grid` uses block fallback with an explicit
+  `UnsupportedDisplayGrid` diagnostic) and sticky positioning (`position:
+  sticky` stays in normal flow with `UnsupportedPositionSticky`).
+- Layout beyond the documented Phase 4 model: no floats, bidi/shaping,
+  vertical-align, min/max sizes, incremental relayout, scrollbars, full CSS
+  stacking order, iterative deep-tree safeguards, or WPT/reftest layout
+  conformance suite. See [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
+- Rendering, networking, storage, browser UI, CSP, sandboxing, and site
+  isolation.
 - HTML sanitizer, fuzzing harness, and full conformance runners.
 - Legacy `serialize_node` returns an empty string for an unknown handle;
   checked serializers and HTML mutation APIs report typed errors instead.
@@ -127,6 +158,7 @@ printf '<p>Hello &amp; <b>world' | cargo run --example parse_html
 printf '<p>Hello &amp; <b>world' | cargo run --example dump_tree
 cargo bench --bench phase1
 cargo bench --bench phase3
+cargo bench --bench phase4
 ```
 
 External WPT tree-construction probe (development-only; fixtures are not
@@ -142,7 +174,7 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
 
 ## Verification snapshot (2026-12-16)
 
-- `cargo test --workspace`: **152 passed, 0 failed**
+- `cargo test --workspace`: **161 passed, 0 failed**
   - `vanta-core`: 6 unit tests
   - `vanta-dom`: 2 unit tests
   - `vanta-html`: 32 unit tests
@@ -159,6 +191,7 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
   - `tests/css_parser.rs`: 6
   - `tests/css_selectors.rs`: 7
   - `tests/css_style.rs`: 13
+  - `tests/layout_phase4.rs`: 9
 - `cargo fmt --all -- --check`: pass (rustfmt 1.11.0-stable)
 - `cargo clippy --workspace --all-targets -- -D warnings`: pass
   (clippy 0.1.100)
@@ -171,10 +204,16 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
 - External CSS parsing probe (`tools/css_parsing_probe.py`): **277 total,
   277 passed, 0 failed across 9 files**; 14 files skipped with printed reasons
   (byte-encoding stylesheets and CSS Color 3/4/5 fixtures).
-- Benchmark baselines for Phase 1–2 HTML/DOM and Phase 3 CSS/style (AMD
-  Ryzen 7 3800X, 2 logical CPUs, rustc 1.100.1, release/bench profile): see
-  [docs/PERFORMANCE.md](docs/PERFORMANCE.md). It records full environment,
-  method, and median/mean/min/p95/MiB/s numbers; no speedup is claimed.
+- Benchmark baselines for Phase 1–2 HTML/DOM, Phase 3 CSS/style, and
+  Phase 4 layout (AMD Ryzen 7 3800X, 2 logical CPUs, rustc 1.100.1,
+  release/bench profile): see [docs/PERFORMANCE.md](docs/PERFORMANCE.md). It
+  records full environment, method, and median/mean/min/p95/MiB/s numbers; no
+  speedup is claimed.
+- Phase 4 layout tests cover box model, margin collapsing, line breaking/
+  white-space/alignment, relative/absolute/fixed positioning and z-order,
+  flexbox row/column/wrap/grow/shrink/order/gaps/reverse/auto margins,
+  overflow/clipping/scroll offsets, grid/sticky diagnostics, and a golden
+  box-tree snapshot. Grid and sticky are not implemented.
 
 ## Documentation
 

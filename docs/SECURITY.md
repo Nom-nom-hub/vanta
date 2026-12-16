@@ -1,8 +1,8 @@
 # VANTA Security Threat Model
 
-Status: Phase 0 threat model, updated for the Phase 1–3 HTML, DOM, and
-CSS/style subsystems (reviewed 2026-12-16).
-Scope: the whole browser architecture, with concrete Phase 1–3 controls. Later
+Status: Phase 0 threat model, updated for the Phase 1–4 HTML, DOM,
+CSS/style, and layout subsystems (reviewed 2026-12-16).
+Scope: the whole browser architecture, with concrete Phase 1–4 controls. Later
 phases add controls as their code lands; this document is updated with every
 trust-boundary change.
 
@@ -216,6 +216,31 @@ scripts, or write to the page.
   Unsupported media features skip the whole `@media` rule conservatively.
   Unsupported selectors in a list invalidate the list per strict parsing rules.
   No CSS sanitizer contract exists.
+
+### 6.7 Layout security model (Phase 4)
+
+`vanta-layout` consumes DOM and computed styles and produces geometry. It has
+no I/O, no script execution, no font-file parsing, and no `unsafe`
+(`#![forbid(unsafe_code)]`).
+
+- **Bounded values:** scroll offsets supplied by callers are clamped to
+  `0..=scroll_max`; overflow clipping uses padding boxes; geometry for ordinary
+  computed styles stays finite.
+- **Honest unsupported modes:** grid (`unsupported-display-grid`), sticky
+  (`unsupported-position-sticky`), justify (`unsupported-text-align-justify`),
+  and block-inside-inline (`unsupported-block-inside-inline`) emit typed
+  diagnostics and documented fallbacks rather than claiming correct layout.
+- **No swallowed errors:** missing computed styles return
+  `LayoutError::MissingStyle`; no public layout path discards errors.
+- **Text metrics:** `SimpleFontMetrics` uses a deterministic in-memory table;
+  no system fonts or external files are read. Real shaping/font parsing in
+  Phase 5 must treat font bytes and text as untrusted input with its own
+  limits.
+- **Known limitations:** layout traversal is recursive with no depth cap, so a
+  deeply nested DOM can overflow the stack; extreme finite CSS lengths can
+  overflow `f32` arithmetic because saturation clamping is not implemented;
+  no fuzz targets exist yet. These are recorded in `docs/KNOWN_GAPS.md` and
+  must be addressed before hostile web content is exposed in a browser.
 
 ## 7. Security requirements and invariants (all phases)
 

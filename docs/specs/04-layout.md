@@ -1,167 +1,218 @@
 # Subsystem specification: Layout (`vanta-layout`)
 
-Status: **planned — Phase 4**. No implementation exists yet.
+Status: **implemented for the documented Phase 4 scope** (2026-12-16).
+Known gaps are listed in [../KNOWN_GAPS.md](../KNOWN_GAPS.md). Decisions are
+recorded in ADR-0018 through ADR-0021.
 
 ## 1. Purpose and ownership
 
-`vanta-layout` converts the DOM plus computed styles into a layout tree: boxes
-with positions, sizes, margins, borders, padding, line boxes, scroll ranges,
-and draw-relevant geometry. It owns formatting contexts, line breaking
-decisions, text measurement orchestration, positioning, flex and grid layout,
-and overflow/scroll extent calculation.
+`vanta-layout` converts the Phase 2 DOM plus Phase 3 computed styles into a
+layout tree: boxes with border/padding/content rectangles, used margins,
+lines, inline fragments, scroll metrics, clip rectangles, and a basic paint
+order. It owns the box tree, block flow, inline formatting and line breaking,
+flexbox layout, positioning, overflow/scroll extent calculation, and layout
+diagnostics.
 
-It does not parse CSS, resolve the cascade, rasterize text, or issue GPU
-commands. It consumes `vanta-style` output and browser viewport/font inputs.
+It does not parse HTML or CSS, resolve the cascade, shape or rasterize text,
+paint, or issue GPU commands. It consumes `vanta-dom` and `vanta-style`
+through their public APIs and is `#![forbid(unsafe_code)]`.
 
-## 2. Scope and non-goals
+## 2. Implemented scope
 
-Phase 4 scope (expanded incrementally with measured milestones):
-
-- Box model: content, padding, border, margin; box sizing; min/max sizes;
-  percentage and supported length units; margin collapsing for block flow.
-- Block formatting context: normal block flow, floats if scheduled,
-  clearance, containing blocks.
-- Inline formatting context: inline boxes, line boxes, whitespace collapsing,
-  bidirectional text if scheduled, text and replaced-element alignment.
-- Text measurement through a `TextMeasurer` interface supplied by the font
-  layer; layout does not depend on `wgpu`.
-- Positioning: relative, absolute, fixed, sticky if scheduled; containing
-  block selection; z-order metadata for the renderer.
-- Flexbox and grid: defined subset with explicit unsupported-case reporting.
-  The phase plan and tests define which features are implemented.
-- Overflow and scrolling: visible/hidden/scroll/auto semantics for layout
-  extents, scrollable overflow rectangles, root scrolling bounds.
-- Incremental or full relayout triggered by style/DOM/viewport changes;
-  initial implementation may be full relayout with measured performance.
-
-Non-goals: painting, clipping rasterization, compositing layers, event
-hit-testing (hit-testing uses layout geometry but belongs to browser/input
-code), animations, and full CSS table layout unless explicitly scheduled.
+- **Box model and box tree:** content, padding, border, and margin boxes for
+  every non-excluded element and text node. `box-sizing: content-box` and
+  `border-box`; px and percentage lengths; auto widths for block boxes;
+  horizontal auto-margin centering for block boxes with definite widths;
+  percentage heights only when the containing block has a definite height;
+  color, `position`, `z-index`, `overflow`, `flex-item`, and `clip` metadata.
+  Consecutive inline-level children of block containers are wrapped in
+  anonymous block boxes; whitespace-only runs still produce text boxes until
+  inline collapse discards them.
+- **Block formatting:** normal block flow with block-level children, auto
+  height from children, sibling margin collapsing, parent/first-child and
+  parent/last-child margin collapsing when no border/padding/height blocks
+  it, empty block collapse-through, and block formatting context boundaries
+  from root, inline-block, flex containers, grid fallback containers,
+  non-visible overflow, and positioned boxes. Negative margins use the CSS
+  positive/negative collapse combination rule.
+- **Inline formatting:** line boxes for block containers with inline
+  content; text nodes; inline elements with horizontal margin/padding/border
+  edges; atomic `inline-block` boxes; greedy line breaking at whitespace;
+  `white-space: normal | nowrap | pre | pre-wrap | pre-line`; leading and
+  trailing collapsible space trimming; `text-align` start/left/end/right/
+  center; `text-align: justify` falls back to start with a diagnostic.
+  Text advance widths and line heights come from the injected `FontMetrics`
+  trait. `SimpleFontMetrics` is a deterministic built-in table for tests.
+- **Positioning:** `static` and `relative` (visual offset with normal-flow
+  space preserved), `absolute` and `fixed` out-of-flow layout against the
+  nearest positioned ancestor's padding box or the viewport, inset
+  `left`/`right`/`top`/`bottom` and auto inset static-position fallback,
+  stretch between opposite insets, percentage insets, and basic stacking
+  contexts with `z-index`. `position: sticky` is parsed and computed but not
+  implemented; it stays in normal flow and emits
+  `UnsupportedPositionSticky`.
+- **Flexbox:** full support for the computed flex properties available in
+  `vanta-style`: `flex-direction` (row/row-reverse/column/column-reverse),
+  `flex-wrap` (nowrap/wrap/wrap-reverse), `justify-content` (flex-start,
+  flex-end, center, space-between, space-around, space-evenly),
+  `align-items`/`align-self` (stretch, flex-start, flex-end, center),
+  `align-content` (stretch, flex-start, flex-end, center, space-between,
+  space-around, space-evenly), `flex-grow`, `flex-shrink`, `flex-basis`,
+  `order`, `row-gap`, `column-gap`, auto margins, and main/cross reversal.
+  Flexible lengths use one grow distribution and an iterative shrink loop
+  with clamping at border/padding minimum; intrinsic fallback is max-content
+  width or natural content height.
+- **Grid:** `display: grid` computes and builds a `GridFallback` box that is
+  laid out with block fallback and reports `UnsupportedDisplayGrid`. Grid
+  track sizing, placement, spanning, gaps, and alignment are **not**
+  implemented and are an explicit known gap.
+- **Overflow and scrolling:** scrollable overflow union of descendant border
+  and margin boxes (fixed-position boxes excluded), scroll width/height and
+  max offsets per box, clip rectangle for non-visible overflow, and caller
+  supplied scroll offsets keyed by DOM `NodeId`, clamped to the scroll range.
+  `overflow: visible` does not clip; `hidden`, `clip`, `scroll`, and `auto`
+  clip to the padding box. Scroll offsets translate scrolled descendants and
+  leave fixed-position subtrees unaffected.
+- **Paint order basics:** root and positioned/flex-item boxes with numeric
+  `z-index` form stacking contexts. Paint order visits negative z-index
+  contexts, then normal boxes in tree order, then non-negative z-index
+  contexts sorted by z-index and tree order.
+- **Diagnostics:** typed `LayoutDiagnosticKind` codes for unsupported grid,
+  unsupported sticky, `text-align: justify` fallback, and block-inside-inline
+  conversion (`UnsupportedBlockInsideInline`). Layout failures return
+  `LayoutError` (`MissingStyle`, `MissingBox`).
+- **Snapshot:** `LayoutTree::snapshot()` prints viewport size, every box with
+  kind, tag/text, border/content rectangles, margins, clip/scroll data when
+  applicable, line boxes, diagnostics, and paint order.
 
 ## 3. Inputs, outputs, and interfaces
 
 Inputs:
 
-- `&Document` (read-only, through public DOM accessors).
-- Per-node `ComputedStyle` from `vanta-style`.
-- Viewport size and device pixel ratio / zoom context (layout units are
-  CSS pixels; conversion belongs to layout/renderer boundary).
-- A `TextMeasurer` implementation providing font selection keys, shaping or
-  advance measurement for text runs, and line metrics.
-- A layout root (document or fragment) and request flags (for example,
-  preferred scrollbar state supplied by the UI layer).
+- `&Document` (read-only, public DOM accessors).
+- `&StyleTree` from `vanta-style` (every laid-out element must have a
+  computed style; missing styles return `LayoutError::MissingStyle`).
+- Viewport `Size` in CSS pixels.
+- Optional scroll offsets (`LayoutOptions { viewport, scroll_offsets }`) keyed
+  by `NodeId`.
+- `&dyn FontMetrics` with `text_width(&str, &ComputedStyle) -> f32` and
+  `line_height(&ComputedStyle) -> f32`.
 
-Outputs:
+Public API:
 
-- `LayoutTree` or box tree with stable box identifiers linked to `NodeId`
-  where applicable.
-- Geometry for each box: content box, padding box, border box, margin box in
-  CSS pixels, finite and normalized.
-- Line boxes and text fragments referencing DOM text offsets and font keys.
-- Paint order / stacking context hints and clip/overflow metadata sufficient
-  for the renderer display list.
-- Scrollable overflow rectangles and scroll extents per scroll container.
-- Layout diagnostics/status for unsupported layout modes and detected
-  constraints (for example, cyclic percentage sizes).
+- `layout_document(document, styles, viewport, metrics) -> Result<LayoutTree, LayoutError>`.
+- `layout_document_with_options(document, styles, options, metrics) -> Result<LayoutTree, LayoutError>`.
+- Output `LayoutTree { viewport, boxes: Vec<LayoutBox>, root: Option<BoxId>, diagnostics, paint_order }`
+  with `get(BoxId)`, `box_for_node(NodeId)`, and `snapshot()`.
+- `LayoutBox` exposes border, padding, content and margin rectangles, margins,
+  borders, padding, lines, inline fragments, clip rectangle, scroll width/
+  height/max offsets/offset, z-index, stacking-context flag, static position,
+  and flex-item flag.
 
-Interfaces:
+Font metrics contract:
 
-- Layout is a pure-ish transformation for a fixed input snapshot. It does
-  not mutate the DOM or computed styles.
-- The text measurer is an injected trait so layout tests can use deterministic
-  metrics and the renderer/font subsystem can provide real metrics later.
-- Geometry types and box identifiers are owned by `vanta-layout` or a shared
-  geometry module approved by ADR. The renderer consumes layout output through
-  a documented display-list builder boundary.
+- `SimpleFontMetrics::text_width` uses quarter-em units: space and narrow
+  punctuation `.,:;'!|ilI` = 1/4 em; digits and other lowercase = 1/2 em;
+  uppercase and `m`/`w`/`@` = 3/4 em; other ASCII = 1/2 em; non-ASCII = 1 em.
+  Total is multiplied by computed `font-size` / 4.
+- `SimpleFontMetrics::line_height`: `normal` = 1.2 × font size;
+  `LineHeight::Number(n)` = n × font size; `LineHeight::Px(px)` = px.
 
 ## 4. Invariants
 
-- Every geometry value for a laid-out box is finite; NaN and infinity never
-  leave the layout algorithm.
-- Content/padding/border sizes are non-negative. Border-box width/height
-  includes padding and border when `box-sizing: border-box` applies.
-- Child boxes have valid parent/containing-block references and no dangling
-  box IDs.
-- A `display: none` subtree produces no boxes. Every other element in the
-  layout root has a box or an explicit reason recorded for omission.
-- Text fragments refer to valid DOM text nodes and byte/character ranges that
-  lie within the node's text.
-- Layout of the same snapshot, viewport, and measurer is deterministic.
-- Scroll extents are at least as large as the scrollport (never smaller in a
-  way that makes content unreachable without cause).
-- Iterative traversal is used where input depth can be attacker-controlled;
-  deep DOM trees must not overflow the call stack.
+- Box ids index the `LayoutTree::boxes` vector and parent/child links point
+  only to valid boxes; the root exists iff the document has a rendered root
+  element.
+- `display: none` and `layout_excluded` subtrees produce no boxes.
+- Content/padding/border sizes are non-negative; border boxes include padding
+  and border under `box-sizing: border-box`.
+- Layout of the same DOM, styles, viewport, scroll offsets, and font metrics
+  is deterministic and does not mutate inputs.
+- Missing computed styles return `LayoutError::MissingStyle`; unsupported
+  grid/sticky/justify/block-inline cases emit explicit diagnostics instead of
+  claiming support.
+- Scroll extents are at least the scrollport dimensions; requested scroll
+  offsets are clamped to `0..=scroll_max`.
+- Geometry arithmetic is finite for ordinary inputs. Extreme finite CSS
+  lengths can overflow `f32` in sums because no saturation clamp is applied;
+  this is recorded as a known gap.
 
 ## 5. Standards references
 
 - CSS Box Model, CSS Sizing, CSS Display.
 - CSS 2.1 / CSS Inline Layout and CSS Text for inline flow and whitespace.
 - CSS Positioned Layout, CSS Overflow.
-- CSS Flexible Box Layout and CSS Grid Layout for their scoped subsets.
-- CSS Writing Modes / bidi where supported.
-- Web Platform Tests layout suites as future conformance evidence, with
-  pass/fail counts reported only from real runs.
+- CSS Flexible Box Layout for the implemented flex property set.
+- CSS Grid Layout: specified as a known gap with block fallback.
+- No browser WPT layout harness exists yet; conformance evidence is the
+  workspace test suite and layout snapshot tests.
 
 ## 6. Error handling
 
-- Unsupported display/layout modes fall back according to a documented,
-  explicit policy (for example, block layout with a compat diagnostic), never
-  by silently pretending the correct layout happened.
-- Missing text measurer or font failure: layout can use a documented
-  last-resort metric for robustness, but the condition is surfaced to the
-  caller; normal operation must inject a measurer.
-- Invalid/unknown style values are prevented by the style contract; layout
-  defensively maps unexpected enums to a defined default and records an
-  internal diagnostic in debug builds.
-- Cycles in percentage sizing or intrinsic sizing are resolved using CSS
-  rules where defined, or bounded defaults with diagnostics.
-- Layout must not panic on valid computed styles. Arithmetic overflow is
-  clamped to finite ranges.
+- Connected elements without computed styles fail with
+  `LayoutError::MissingStyle(node)`.
+- Unsupported display/positioning modes use documented fallbacks plus typed
+  diagnostics: grid → block fallback, sticky → normal flow,
+  block-inside-inline → inline-block conversion, justify → start alignment.
+- Flex containers whose height is auto do not wrap in column direction;
+  this is a documented limitation of the flex model.
+- No errors are swallowed: constructors propagate `LayoutError`, and
+  diagnostics are returned in `LayoutTree::diagnostics`.
 
 ## 7. Security considerations
 
-- Hostile pages can create huge or deeply nested trees and extreme numeric
-  values. Clamp sizes and coordinates to finite limits, bound box counts and
-  iteration work, and avoid recursion on unbounded depth.
-- Layout is CPU-only and has no I/O or execution capability.
-- Text measurement inputs are untrusted strings; shaping/font code must treat
-  them as data and enforce glyph/run limits.
-- No `unsafe` without review. Any later SIMD optimization requires
-  benchmarks, documentation, and safety review if it uses `unsafe`.
+- Layout is CPU-only with no I/O, script execution, or network access.
+- Text measurement treats strings as data; the default metrics table is
+  table-driven and never loads system fonts.
+- Scroll offsets are clamped; overflow clipping uses padding boxes.
+- Layout traversal is recursive. A deeply nested DOM can overflow the call
+  stack; an iterative traversal/depth limit is a known gap.
+- No `unsafe` is used; the crate root forbids it.
 
 ## 8. Dependencies
 
-- `vanta-dom`, `vanta-style`, `vanta-css` value types.
-- `vanta-core` for shared spans/geometry only if agreed.
-- No graphics dependency. Font shaping lives behind `TextMeasurer`; its
-  implementation is owned by the text/renderer area and evaluated in Phase 5.
-- No existing layout engine.
+- `vanta-style` and `vanta-dom` (first-party only).
+- No third-party crates. No existing layout engine. Font shaping and real
+  font parsing are deferred to Phase 5 behind `FontMetrics`.
 
 ## 9. Test strategy
 
-- Unit tests for box model arithmetic, margins (including collapsing),
-  percentages, min/max constraints, line breaking, alignment, and geometry
-  normalization.
-- Deterministic mock `TextMeasurer` for layout tests so results do not depend
-  on system fonts.
-- Golden geometry tests for HTML+CSS fixtures covering block, inline,
-  positioning, flex, grid, and overflow.
-- Property tests for finite, non-negative box dimensions and tree invariants.
-- Regression tests for every fixed layout bug.
-- Benchmarks: layout time and box count on representative pages, large
-  trees, and relayout scenarios. Compare against the [PERFORMANCE.md](../PERFORMANCE.md)
-  budget before accepting optimizations.
+`tests/layout_phase4.rs` contains deterministic geometry tests using
+`SimpleFontMetrics` and the public facade:
+
+- box model: content-box, border-box, padding/border, auto margins;
+- block flow: auto height, sibling margin collapsing, parent/child margin
+  collapse, bottom margin collapse;
+- inline formatting: line breaking, white space (`normal`, `nowrap`, `pre`),
+  center alignment, line heights;
+- positioning: relative offsets, absolute containing blocks, right/bottom
+  insets, fixed to viewport, z-order paint order;
+- flexbox: row justify/align, gaps, order, auto margins, grow, shrink, wrap,
+  column layout, `row-reverse`;
+- overflow/scrolling: scroll extents, clipping, clamped offsets, fixed
+  exclusion; hidden clipping;
+- grid/sticky diagnostics and fallback;
+- golden snapshot test printing the box tree, lines, fragments, and paint
+  order.
+
+Benchmarks (`benches/phase4.rs`) measure layout on the same tiny, medium, and
+inline-only HTML/CSS fixtures used by the Phase 3 style benchmarks, with
+precomputed style trees. Numbers are recorded in
+[../PERFORMANCE.md](../PERFORMANCE.md).
 
 ## 10. Phase status and failure modes
 
-Phase status: **not started**. Enters after CSS/style Phase 3 and DOM Phase 2
-are stable enough to supply styles and the DOM snapshot.
+Phase status: **complete for the documented Phase 4 scope** (2026-12-16).
+Grid layout and sticky positioning are explicit known gaps; partial CSS
+Flexbox details outside the supported property set are listed in
+[../KNOWN_GAPS.md](../KNOWN_GAPS.md).
 
 | Failure | Detection | Handling |
 | --- | --- | --- |
-| NaN/infinite geometry | Invariant checks and tests | Reject at computation points; clamp/fallback with test coverage |
-| Stack overflow on deep DOM | Stress tests | Iterative traversal or explicit depth handling |
-| Expensive/degenerate layout | Benchmarks and work counters | Clamp values, bound work, simplify algorithms |
-| Unsupported layout mode silently misrendered | Compat diagnostics | Record unsupported status; do not claim compatibility |
-| Font measurer mismatch with renderer | Shared integration tests | Renderer and layout use the same font keys/metrics provider |
-| Scroll extent excludes content | Scrolling tests | Compute overflow from union of boxes per CSS rules |
+| Missing computed style | `LayoutError::MissingStyle` | Layout aborts with typed error |
+| `display: grid` | Box kind `GridFallback` + diagnostic | Block fallback layout; explicit `unsupported-display-grid` |
+| `position: sticky` | Diagnostic | Normal-flow layout; explicit `unsupported-position-sticky` |
+| `text-align: justify` | Diagnostic | Start alignment fallback |
+| Block child inside inline | Diagnostic | Parent box converted to inline-block fallback |
+| Deep DOM recursion | Not bounded yet | Known gap; stack overflow possible |
+| Extreme numeric overflow | Not clamped yet | Known gap; finite geometry not guaranteed for extreme inputs |

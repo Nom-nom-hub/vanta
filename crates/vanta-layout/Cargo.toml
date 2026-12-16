@@ -1,0 +1,14 @@
+[package]
+name = "vanta-layout"
+description = "VANTA layout tree, block/inline/flex formatting, positioning, and overflow metrics."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+vanta-style = { path = "../vanta-style" }
+vanta-dom = { path = "../vanta-dom" }

@@ -65,7 +65,7 @@ not merge.
 
 ## 3. Workspace map
 
-Active crates (Phases 1–3):
+Active crates (Phases 1–4):
 
 | Path | Responsibility |
 | --- | --- |
@@ -75,31 +75,34 @@ Active crates (Phases 1–3):
 | `crates/vanta-dom/` | Arena-backed document tree, document-tagged `NodeId` handles, DOM interface views, traversal, checked mutations, attributes/class list, events foundation |
 | `crates/vanta-html/` | HTML input handling, tokenizer, character references, tree builder, fragment parsing/`innerHTML`/`outerHTML`, serializer, diagnostics |
 | `crates/vanta-css/` | CSS Syntax 3 preprocessing/tokenizer/parser, An+B, selectors, specificity, DOM selector matching with limits |
-| `crates/vanta-style/` | `@media` subset, stylesheet/inline parsing, cascade, inheritance, CSS-wide keywords, computed values for the supported property set |
+| `crates/vanta-style/` | `@media` subset, stylesheet/inline parsing, cascade, inheritance, CSS-wide keywords, computed values for 53 supported longhands including Phase 4 layout properties |
+| `crates/vanta-layout/` | Box tree and box model, block flow/margin collapsing, inline formatting/line breaking/white-space, `FontMetrics`/`SimpleFontMetrics`, relative/absolute/fixed positioning, flexbox, overflow/scroll/clip metrics and offsets, basic paint order, layout diagnostics, snapshot |
 | `tests/` | Top-level integration tests and fixtures that use the public facade/APIs |
-| `benches/` | Reproducible benchmark harnesses (`phase1` and `phase3` benchmarks) |
+| `benches/` | Reproducible benchmark harnesses (`phase1`, `phase3`, and `phase4` benchmarks) |
 | `examples/` | `parse_html`, `dump_tree`, and `dump_css` runnable diagnostics/probe tools |
 | `tools/` | Development-only scripts (`generate_entities.py`, external WPT `tree_construction_probe.py`, external `css-parsing-tests` `css_parsing_probe.py`) |
 | `docs/` | Architecture, ADRs, subsystem specs, security, testing, performance, roadmap |
 | `docs/ADR/` | Architecture decision records |
 | `docs/specs/` | Detailed subsystem specifications |
 
-Planned crates from the long-term architecture (`vanta-layout`,
-`vanta-renderer`, `vanta-js`, `vanta-network`, `vanta-storage`,
-`vanta-browser`, `vanta-app`, `vanta-testing`) are documented
-in `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`. Do **not** create empty crates
-or placeholder modules for them. Create a crate only when it contains real,
-tested code and its interfaces are specified.
+Planned crates from the long-term architecture (`vanta-renderer`, `vanta-js`,
+`vanta-network`, `vanta-storage`, `vanta-browser`, `vanta-app`,
+`vanta-testing`) are documented in `docs/ARCHITECTURE.md` and
+`docs/ROADMAP.md`. Do **not** create empty crates or placeholder modules for
+them. Create a crate only when it contains real, tested code and its
+interfaces are specified.
 
-Current scope reminder: Phases 1–3 are the HTML subsystem, the Rust-level DOM
+Current scope reminder: Phases 1–4 are the HTML subsystem, the Rust-level DOM
 layer (interfaces, mutations, traversal, events foundation, fragment
-parsing/`innerHTML`/`outerHTML`), and the CSS/style subsystem (CSS Syntax
+parsing/`innerHTML`/`outerHTML`), the CSS/style subsystem (CSS Syntax
 tokenizer/parser, selector subset and matching, `@media` subset, cascade,
-inheritance, and computed values for the documented 30-longhand property set),
+inheritance, and computed values for the documented 53-longhand property set
+including layout properties), and the layout subsystem (`vanta-layout`: box
+model, block/inline/flex formatting, positioning, overflow/scroll, snapshot),
 implemented for the documented scope with known gaps listed in
-`docs/KNOWN_GAPS.md`. Web IDL/JavaScript bindings, live collections, layout,
-rendering, networking, storage, and browser UI are planned work, not present
-functionality.
+`docs/KNOWN_GAPS.md`. Grid layout and sticky positioning are explicit known
+gaps. Web IDL/JavaScript bindings, live collections, rendering, networking,
+storage, and browser UI are planned work, not present functionality.
 
 ## 4. Ownership and coordination
 
@@ -119,9 +122,9 @@ Multiple agents may work at the same time. To prevent conflicts:
   this project is `Nom-nom-hub/vanta`.
 - **Respect layer directions.** Dependency edges follow the architecture:
   `vanta-html -> vanta-dom -> vanta-core`, `vanta-css -> vanta-dom` and
-  `vanta-css -> vanta-core`, `vanta-style -> vanta-css`, `vanta-core`,
-  `vanta-dom`, and facade -> public crates. Never add an upward dependency or
-  a cycle.
+  `vanta-css -> vanta-core`, `vanta-style -> vanta-css`, `vanta-layout ->
+  vanta-style, vanta-dom`, `vanta-core`, `vanta-dom`, and facade -> public
+  crates. Never add an upward dependency or a cycle.
 - **Shared files** (`Cargo.toml`, `Cargo.lock`, this file, ADR indexes) need
   extra care: keep edits small and mention them in the report.
 - **Hand-off report.** Every agent reports: files changed, behavior changed,
@@ -164,8 +167,8 @@ Multiple agents may work at the same time. To prevent conflicts:
    `cargo build --example dump_css && python3
    tools/css_parsing_probe.py <fixture-dir>`.
 7. **Benchmark performance changes.** Build in release mode and run the
-   relevant harness (`cargo bench --bench phase1` or
-   `cargo bench --bench phase3`). Record command, environment, and numbers in
+   relevant harness (`cargo bench --bench phase1`, `--bench phase3`, or
+   `--bench phase4`). Record command, environment, and numbers in
    `docs/PERFORMANCE.md` if the change claims a speed or memory effect.
 8. **Update documentation.** If behavior, a public contract, an error code, a
    limit, or a known gap changes, update the spec, README status, ADR, or

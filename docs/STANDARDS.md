@@ -2,7 +2,7 @@
 
 Status date: 2026-12-16.
 
-VANTA targets web standards where they are testable and practical, and records limits instead of hiding them. This file lists the standards that govern each subsystem, the current Phase 1–3 scope, known limitations, and how conformance will be tested. Phases 1–2 have a measured development probe against external WPT tree-construction fixtures (including fragment parsing). Phase 3 has a measured development probe against external `css-parsing-tests` JSON fixtures. None of these is a full html5lib-tests, CSS WPT, or web-platform-tests conformance claim.
+VANTA targets web standards where they are testable and practical, and records limits instead of hiding them. This file lists the standards that govern each subsystem, the current Phase 1–4 scope, known limitations, and how conformance will be tested. Phases 1–2 have a measured development probe against external WPT tree-construction fixtures (including fragment parsing). Phase 3 has a measured development probe against external `css-parsing-tests` JSON fixtures. Phase 4 layout has deterministic geometry/snapshot tests and benchmarks but no WPT/reftest layout harness. None of these is a full html5lib-tests, CSS WPT, or web-platform-tests conformance claim.
 
 ## Standards map
 
@@ -11,7 +11,8 @@ VANTA targets web standards where they are testable and practical, and records l
 | HTML parsing | WHATWG HTML Living Standard: tokenization, tree construction, serialization, fragments, named character references; WHATWG Infra (reviewed 2026-12-16) | Phases 1–2 implemented for HTML documents and fragments; external WPT tree-construction probe: 1963/1973 passed, 0 fragment skips, 10 known failures (fragments 206/206). No full conformance claim. |
 | DOM | WHATWG DOM Living Standard; WHATWG HTML document interfaces; Web IDL (for later bindings) | Phase 2 implemented Rust-level interfaces, traversal, checked mutations, attributes/class list, document-tagged `NodeId`, events foundation, and HTML fragment `innerHTML`/`outerHTML`. No Web IDL/JS bindings, live collections, selectors, or shadow DOM yet. |
 | Encoding | WHATWG Encoding Standard | Deferred. Phase 1 accepts decoded UTF-8 `&str`; byte decoding/sniffing arrives with networking and is tracked for Phase 7. |
-| CSS and style | CSS Syntax 3, Selectors 4 (subset), CSS Cascading and Inheritance, CSS Values and Units, CSS Color (subset), CSS Media Queries (subset), property specs (Display, Box Model, Text, Fonts) | Phase 3 implemented for the documented subset: CSS Syntax tokenizer/parser and An+B; selector subset with DOM matching and specificity; `@media` subset; cascade/inheritance/CSS-wide keywords; 30 computed longhands and documented shorthands. External CSS parsing probe: 277/277 passed across 9 files, 14 files skipped with reasons (byte-encoding stylesheets and CSS Color 3/4/5)._No full CSS conformance or modern-site compatibility claim._ Layout properties and later CSS features are not implemented. |
+| CSS and style | CSS Syntax 3, Selectors 4 (subset), CSS Cascading and Inheritance, CSS Values and Units, CSS Color (subset), CSS Media Queries (subset), property specs (Display, Box Model, Positioning, Overflow, Flexbox, Text, Fonts) | Phase 3 implemented for the documented subset, extended in Phase 4: CSS Syntax tokenizer/parser and An+B; selector subset with DOM matching and specificity; `@media` subset; cascade/inheritance/CSS-wide keywords; 53 computed longhands and documented shorthands including layout-needed properties. External CSS parsing probe: 277/277 passed across 9 files, 14 files skipped with reasons (byte-encoding stylesheets and CSS Color 3/4/5). _No full CSS conformance or modern-site compatibility claim._ Grid placement properties, transforms, calc(), and later CSS features are not implemented. |
+| Layout | CSS Box Model, CSS Display, CSS Inline Layout, CSS Text, CSS Positioning, CSS Overflow, CSS Flexbox (supported property set); CSS Grid is a known gap | Phase 4 implemented for the documented scope in `vanta-layout`: box model/box tree, block flow/margin collapsing, inline formatting/line breaking/white-space via `FontMetrics` (`SimpleFontMetrics` test metrics), relative/absolute/fixed positioning and basic z-order, flexbox for supported flex properties, overflow/clipping/scroll extents and offsets, and box-tree snapshot. Grid layout (`UnsupportedDisplayGrid` + block fallback) and sticky positioning (`UnsupportedPositionSticky` + normal flow) are explicit known gaps. No WPT/reftest layout suite has run; no full CSS Layout conformance claim. |
 | JavaScript | ECMA-262; WHATWG HTML event loop/timers; Web IDL (subset) | Planned for Phase 6. No implementation yet. |
 | URL and Fetch | WHATWG URL, WHATWG Fetch, WHATWG Infra | Planned for Phase 7 (URL foundations) and later integration. No implementation yet. |
 | Networking | RFC 9110 (HTTP semantics), RFC 9111 (caching), RFC 9112 (HTTP/1.1), RFC 9113 (HTTP/2), RFC 9114 (HTTP/3 when feasible); DNS RFCs | Planned for Phase 7. No implementation yet. |
@@ -63,34 +64,56 @@ VANTA targets web standards where they are testable and practical, and records l
 - **Approach:** unit and integration tests for interfaces, traversal order, mutation algorithms and hierarchy/cycle errors, cross-document handle rejection, fragment contexts and `innerHTML`/`outerHTML`, and event dispatch order/cancellation. WPT DOM tests require a browser/JS harness and are deferred.
 - **Non-claims:** no Web IDL/JS bindings, live collections, selectors, shadow DOM, mutation observers, ranges, predefined UI events, or event-loop timers yet.
 
-### CSS and style (Phase 3; Phase 4 layout later)
+### CSS and style (Phase 3, extended in Phase 4)
 
-- **Status:** implemented for the documented Phase 3 subset (ADR-0014 through
-  ADR-0017).
+- **Status:** implemented for the documented subset (ADR-0014 through
+  ADR-0017, amended by ADR-0018 through ADR-0021).
 - **Standards:** CSS Syntax Level 3; Selectors Level 4 subset; CSS Cascading
   and Inheritance with the documented origin/importance order; CSS Values and
   Units subset; CSS Color subset; CSS Media Queries subset; CSS Display, Box
-  Model, Text, and Fonts for the supported properties.
+  Model, Positioning, Overflow, Flexbox, Text, and Fonts for the supported
+  properties.
 - **Implemented evidence:** custom tokenizer/parser with recovery and bounded
   diagnostics; An+B official cases 128/128; selector parsing/specificity/
   matching tests; cascade/inheritance/computed-value tests; external
   `css-parsing-tests` probe 277/277 across component values, declarations,
-  blocks, rules, stylesheets, and An+B; 14 skipped files printed with reasons.
+  blocks, rules, stylesheets, and An+B; 14 skipped files printed with reasons;
+  computed values for all 53 longhands (30 core + 23 layout properties added
+  for Phase 4).
 - **Approach:** parser tokenizer/error-recovery tests; selector matching and
-  specificity tables; cascade/inheritance tests; computed values for all 30
+  specificity tables; cascade/inheritance tests; computed values for all 53
   longhands; external CSS parsing probe; benchmarks in `benches/phase3.rs`.
 - **Limits / non-claims:** no full CSS Color 4/5 functions or full named-color
   table; no `calc()`/`min()`/`max()`/`clamp()`; no `revert`/`revert-layer`;
   no cascade layers, animations, transitions, custom properties, selector
   namespaces, pseudo-elements, `:nth-child(... of ...)`, or live form state;
-  unsupported `@media` features skip the whole rule; no layout or pixel
-  compatibility claims; no WPT CSS browser harness exists.
+  unsupported `@media` features skip the whole rule; no pixel compatibility
+  claims; no WPT CSS browser harness exists.
 
 ### Layout (Phase 4)
 
-- **Standards:** the CSS specifications above that define geometry and formatting contexts; CSS Writing Modes where in scope; CSS Sizing.
-- **Approach:** deterministic geometry tests with a mock font-metrics provider; tests for box model, block/inline formatting, positioning, flex, grid, and overflow; property-based/edge-case tests later.
-- **Non-claims:** layout is not implemented. Text shaping and font metrics are abstracted; no claim of pixel-accurate rendering until measured against a reference set in later phases.
+- **Status:** implemented for the documented Phase 4 scope (ADR-0018 through
+  ADR-0021).
+- **Standards:** CSS Box Model, CSS Display, CSS Inline Layout, CSS Text,
+  CSS Positioning, CSS Overflow, CSS Flexbox for the supported property set;
+  CSS Grid Layout is an explicit known gap (block fallback plus
+  `UnsupportedDisplayGrid`); sticky positioning is a known gap (normal flow
+  plus `UnsupportedPositionSticky`).
+- **Implemented evidence:** `tests/layout_phase4.rs` (9 deterministic tests)
+  covers box sizing/auto margins, block margin collapsing, line breaking/
+  white-space/alignment, relative/absolute/fixed positioning and basic
+  z-order, flex row/column/wrap/grow/shrink/order/gaps/reverse/auto margins,
+  overflow/clipping/scroll offsets, grid/sticky diagnostics, and a golden
+  box-tree snapshot. Benchmarks in `benches/phase4.rs` on the same fixtures
+  as the Phase 3 style benchmarks; numbers in `docs/PERFORMANCE.md`.
+- **Approach:** deterministic geometry tests with injected `FontMetrics`
+  (`SimpleFontMetrics` built in); snapshot test prints the box tree; future
+  work includes a WPT/reftest layout harness.
+- **Non-claims:** no grid layout, sticky positioning, floats, bidi/shaping,
+  vertical-align, min/max sizes, aspect-ratio, justify expansion, full CSS
+  stacking order, scrollbars, incremental relayout, or deep-tree/overflow
+  hardening. Text widths use test metrics, not real font shaping. No claim of
+  pixel-accurate rendering or full CSS Layout conformance.
 
 ### Rendering (Phase 5)
 

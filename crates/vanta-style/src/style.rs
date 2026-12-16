@@ -10,10 +10,12 @@ use vanta_dom::{Document, NodeId};
 use crate::media::MediaContext;
 use crate::stylesheet::{Origin, StyleDeclaration, Stylesheet, parse_inline_style};
 use crate::values::{
-    BorderStyle, Color, ComputedLengthPercentage, ComputedLengthPercentageAuto, CssWideKeyword,
-    Display, FontFamily, FontStyle, GenericFamily, INITIAL_FONT_SIZE, LonghandProperty, Sides,
-    SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize, SpecifiedFontWeight,
-    SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto, SpecifiedValue, TextAlign,
+    AlignContent, AlignItems, AlignSelf, BorderStyle, BoxSizing, Color, ComputedLengthPercentage,
+    ComputedLengthPercentageAuto, CssWideKeyword, Display, FlexDirection, FlexWrap, FontFamily,
+    FontStyle, GenericFamily, INITIAL_FONT_SIZE, JustifyContent, LineHeight, LonghandProperty,
+    Overflow, Position, Sides, SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize,
+    SpecifiedFontWeight, SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto, SpecifiedValue,
+    TextAlign, WhiteSpace,
 };
 
 /// Computed border side.
@@ -56,6 +58,46 @@ pub struct ComputedStyle {
     pub padding: Sides<ComputedLengthPercentage>,
     /// Computed border sides.
     pub border: Sides<ComputedBorder>,
+    /// Computed `box-sizing`.
+    pub box_sizing: BoxSizing,
+    /// Computed `position`.
+    pub position: Position,
+    /// Computed `top`/`right`/`bottom`/`left` sides.
+    pub inset: Sides<ComputedLengthPercentageAuto>,
+    /// Computed `overflow-x`.
+    pub overflow_x: Overflow,
+    /// Computed `overflow-y`.
+    pub overflow_y: Overflow,
+    /// Computed `flex-direction`.
+    pub flex_direction: FlexDirection,
+    /// Computed `flex-wrap`.
+    pub flex_wrap: FlexWrap,
+    /// Computed `justify-content`.
+    pub justify_content: JustifyContent,
+    /// Computed `align-items`.
+    pub align_items: AlignItems,
+    /// Computed `align-self`.
+    pub align_self: AlignSelf,
+    /// Computed `align-content`.
+    pub align_content: AlignContent,
+    /// Computed `flex-grow`.
+    pub flex_grow: f32,
+    /// Computed `flex-shrink`.
+    pub flex_shrink: f32,
+    /// Computed `flex-basis`.
+    pub flex_basis: ComputedLengthPercentageAuto,
+    /// Computed `order`.
+    pub order: i32,
+    /// Computed `row-gap` in CSS pixels.
+    pub row_gap: f32,
+    /// Computed `column-gap` in CSS pixels.
+    pub column_gap: f32,
+    /// Computed `z-index` (`None` is `auto`).
+    pub z_index: Option<i32>,
+    /// Computed `white-space`.
+    pub white_space: WhiteSpace,
+    /// Computed `line-height`.
+    pub line_height: LineHeight,
     /// True when this element or an ancestor has `display: none`.
     pub layout_excluded: bool,
 }
@@ -83,6 +125,26 @@ impl ComputedStyle {
                 style: BorderStyle::None,
                 color: Color::rgba(0, 0, 0, 1.0),
             }),
+            box_sizing: BoxSizing::ContentBox,
+            position: Position::Static,
+            inset: Sides::all(ComputedLengthPercentageAuto::Auto),
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            align_self: AlignSelf::Auto,
+            align_content: AlignContent::Stretch,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: ComputedLengthPercentageAuto::Auto,
+            order: 0,
+            row_gap: 0.0,
+            column_gap: 0.0,
+            z_index: None,
+            white_space: WhiteSpace::Normal,
+            line_height: LineHeight::Normal,
             layout_excluded: false,
         }
     }
@@ -325,7 +387,7 @@ pub fn compute_styles(
 }
 
 fn consider(
-    winners: &mut [Option<CascadeWinner>; 30],
+    winners: &mut [Option<CascadeWinner>; 53],
     property: LonghandProperty,
     value: &SpecifiedValue,
     key: CascadeKey,
@@ -340,7 +402,7 @@ fn consider(
 }
 
 fn win(
-    winners: &[Option<CascadeWinner>; 30],
+    winners: &[Option<CascadeWinner>; 53],
     property: LonghandProperty,
 ) -> Option<&SpecifiedValue> {
     winners[property.index()]
@@ -359,7 +421,7 @@ fn compute_element_style(
     context: &MatchContext,
     root_font_size: f32,
 ) -> Result<ComputedStyle, StyleError> {
-    let mut winners: [Option<CascadeWinner>; 30] = std::array::from_fn(|_| None);
+    let mut winners: [Option<CascadeWinner>; 53] = std::array::from_fn(|_| None);
     let mut order = 0u64;
     for stylesheet in stylesheets {
         for rule in &stylesheet.rules {
@@ -613,6 +675,226 @@ fn compute_element_style(
         border_left_color,
     );
 
+    let box_sizing = resolve_discrete(
+        LonghandProperty::BoxSizing,
+        win(&winners, LonghandProperty::BoxSizing),
+        parent,
+        BoxSizing::ContentBox,
+        |style| style.box_sizing,
+        |value| match value {
+            SpecifiedValue::BoxSizing(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let position = resolve_discrete(
+        LonghandProperty::Position,
+        win(&winners, LonghandProperty::Position),
+        parent,
+        Position::Static,
+        |style| style.position,
+        |value| match value {
+            SpecifiedValue::Position(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let top = resolve_inset(
+        LonghandProperty::Top,
+        win(&winners, LonghandProperty::Top),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let right = resolve_inset(
+        LonghandProperty::Right,
+        win(&winners, LonghandProperty::Right),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let bottom = resolve_inset(
+        LonghandProperty::Bottom,
+        win(&winners, LonghandProperty::Bottom),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let left = resolve_inset(
+        LonghandProperty::Left,
+        win(&winners, LonghandProperty::Left),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let overflow_x = resolve_discrete(
+        LonghandProperty::OverflowX,
+        win(&winners, LonghandProperty::OverflowX),
+        parent,
+        Overflow::Visible,
+        |style| style.overflow_x,
+        |value| match value {
+            SpecifiedValue::Overflow(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let overflow_y = resolve_discrete(
+        LonghandProperty::OverflowY,
+        win(&winners, LonghandProperty::OverflowY),
+        parent,
+        Overflow::Visible,
+        |style| style.overflow_y,
+        |value| match value {
+            SpecifiedValue::Overflow(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let flex_direction = resolve_discrete(
+        LonghandProperty::FlexDirection,
+        win(&winners, LonghandProperty::FlexDirection),
+        parent,
+        FlexDirection::Row,
+        |style| style.flex_direction,
+        |value| match value {
+            SpecifiedValue::FlexDirection(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let flex_wrap = resolve_discrete(
+        LonghandProperty::FlexWrap,
+        win(&winners, LonghandProperty::FlexWrap),
+        parent,
+        FlexWrap::NoWrap,
+        |style| style.flex_wrap,
+        |value| match value {
+            SpecifiedValue::FlexWrap(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let justify_content = resolve_discrete(
+        LonghandProperty::JustifyContent,
+        win(&winners, LonghandProperty::JustifyContent),
+        parent,
+        JustifyContent::FlexStart,
+        |style| style.justify_content,
+        |value| match value {
+            SpecifiedValue::JustifyContent(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let align_items = resolve_discrete(
+        LonghandProperty::AlignItems,
+        win(&winners, LonghandProperty::AlignItems),
+        parent,
+        AlignItems::Stretch,
+        |style| style.align_items,
+        |value| match value {
+            SpecifiedValue::AlignItems(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let align_self = resolve_discrete(
+        LonghandProperty::AlignSelf,
+        win(&winners, LonghandProperty::AlignSelf),
+        parent,
+        AlignSelf::Auto,
+        |style| style.align_self,
+        |value| match value {
+            SpecifiedValue::AlignSelf(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let align_content = resolve_discrete(
+        LonghandProperty::AlignContent,
+        win(&winners, LonghandProperty::AlignContent),
+        parent,
+        AlignContent::Stretch,
+        |style| style.align_content,
+        |value| match value {
+            SpecifiedValue::AlignContent(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let flex_grow = resolve_discrete(
+        LonghandProperty::FlexGrow,
+        win(&winners, LonghandProperty::FlexGrow),
+        parent,
+        0.0,
+        |style| style.flex_grow,
+        |value| match value {
+            SpecifiedValue::FlexGrow(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let flex_shrink = resolve_discrete(
+        LonghandProperty::FlexShrink,
+        win(&winners, LonghandProperty::FlexShrink),
+        parent,
+        1.0,
+        |style| style.flex_shrink,
+        |value| match value {
+            SpecifiedValue::FlexShrink(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let flex_basis = resolve_flex_basis(
+        win(&winners, LonghandProperty::FlexBasis),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let order = resolve_discrete(
+        LonghandProperty::Order,
+        win(&winners, LonghandProperty::Order),
+        parent,
+        0,
+        |style| style.order,
+        |value| match value {
+            SpecifiedValue::Order(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let row_gap = resolve_gap(
+        LonghandProperty::RowGap,
+        win(&winners, LonghandProperty::RowGap),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let column_gap = resolve_gap(
+        LonghandProperty::ColumnGap,
+        win(&winners, LonghandProperty::ColumnGap),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let z_index = resolve_discrete(
+        LonghandProperty::ZIndex,
+        win(&winners, LonghandProperty::ZIndex),
+        parent,
+        None,
+        |style| style.z_index,
+        |value| match value {
+            SpecifiedValue::ZIndex(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let white_space = resolve_discrete(
+        LonghandProperty::WhiteSpace,
+        win(&winners, LonghandProperty::WhiteSpace),
+        parent,
+        WhiteSpace::Normal,
+        |style| style.white_space,
+        |value| match value {
+            SpecifiedValue::WhiteSpace(parsed) => Some(*parsed),
+            _ => None,
+        },
+    );
+    let line_height = resolve_line_height(
+        win(&winners, LonghandProperty::LineHeight),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+
     let layout_excluded =
         display == Display::None || parent.is_some_and(|style| style.layout_excluded);
 
@@ -630,6 +912,26 @@ fn compute_element_style(
         margin: Sides::new(margin_top, margin_right, margin_bottom, margin_left),
         padding: Sides::new(padding_top, padding_right, padding_bottom, padding_left),
         border: Sides::new(border_top, border_right, border_bottom, border_left),
+        box_sizing,
+        position,
+        inset: Sides::new(top, right, bottom, left),
+        overflow_x,
+        overflow_y,
+        flex_direction,
+        flex_wrap,
+        justify_content,
+        align_items,
+        align_self,
+        align_content,
+        flex_grow,
+        flex_shrink,
+        flex_basis,
+        order,
+        row_gap,
+        column_gap,
+        z_index,
+        white_space,
+        line_height,
         layout_excluded,
     })
 }
@@ -1022,5 +1324,126 @@ fn resolve_border_width(
     match specified {
         Some(SpecifiedValue::BorderWidth(width)) => width.resolve_px(font_size, root_font_size),
         _ => 0.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_discrete<T: Copy>(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    initial: T,
+    parent_value: impl Fn(&ComputedStyle) -> T,
+    extract: impl Fn(&SpecifiedValue) -> Option<T>,
+) -> T {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(initial, parent_value),
+            KeywordResolution::Initial => initial,
+        };
+    }
+    specified.and_then(extract).unwrap_or(initial)
+}
+
+fn resolve_inset(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+) -> ComputedLengthPercentageAuto {
+    let initial = ComputedLengthPercentageAuto::Auto;
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(initial, |style| match property {
+                LonghandProperty::Top => style.inset.top,
+                LonghandProperty::Right => style.inset.right,
+                LonghandProperty::Bottom => style.inset.bottom,
+                LonghandProperty::Left => style.inset.left,
+                _ => initial,
+            }),
+            KeywordResolution::Initial => initial,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::Inset(value)) => {
+            resolve_length_percentage_auto(*value, font_size, root_font_size)
+        }
+        _ => initial,
+    }
+}
+
+fn resolve_flex_basis(
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+) -> ComputedLengthPercentageAuto {
+    let initial = ComputedLengthPercentageAuto::Auto;
+    if let Some(resolution) = keyword_resolution(LonghandProperty::FlexBasis, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(initial, |style| style.flex_basis),
+            KeywordResolution::Initial => initial,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::FlexBasis(value)) => {
+            resolve_length_percentage_auto(*value, font_size, root_font_size)
+        }
+        _ => initial,
+    }
+}
+
+fn resolve_gap(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+) -> f32 {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(0.0, |style| match property {
+                LonghandProperty::RowGap => style.row_gap,
+                LonghandProperty::ColumnGap => style.column_gap,
+                _ => 0.0,
+            }),
+            KeywordResolution::Initial => 0.0,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::Gap(SpecifiedLengthPercentage::Length(length))) => {
+            length.resolve_px(font_size, root_font_size)
+        }
+        _ => 0.0,
+    }
+}
+
+fn resolve_line_height(
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+) -> LineHeight {
+    if let Some(resolution) = keyword_resolution(LonghandProperty::LineHeight, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => {
+                parent.map_or(LineHeight::Normal, |style| style.line_height)
+            }
+            KeywordResolution::Initial => LineHeight::Normal,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::LineHeight(value)) => match *value {
+            crate::values::SpecifiedLineHeight::Normal => LineHeight::Normal,
+            crate::values::SpecifiedLineHeight::Number(number) => LineHeight::Number(number),
+            crate::values::SpecifiedLineHeight::Length(length) => {
+                LineHeight::Px(length.resolve_px(font_size, root_font_size))
+            }
+            crate::values::SpecifiedLineHeight::Percent(percent) => {
+                LineHeight::Px(font_size * percent / 100.0)
+            }
+        },
+        _ => LineHeight::Normal,
     }
 }

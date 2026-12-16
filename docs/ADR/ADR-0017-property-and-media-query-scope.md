@@ -1,8 +1,20 @@
 # ADR-0017: Supported Property and Media Query Scope
 
-- **Status:** Accepted (Phase 3)
+- **Status:** Accepted (Phase 3); amended in Phase 4 (see Amendment below)
 - **Date:** 2026-12-16
 - **Deciders:** VANTA engineering
+
+> **Phase 4 amendment:** The original Phase 3 baseline below covered 30
+> longhands. Phase 4 extended the supported set to **53 longhands** by adding
+> `box-sizing`, `position`, `top`, `right`, `bottom`, `left`, `overflow-x`,
+> `overflow-y`, `flex-direction`, `flex-wrap`, `justify-content`,
+> `align-items`, `align-self`, `align-content`, `flex-grow`, `flex-shrink`,
+> `flex-basis`, `order`, `row-gap`, `column-gap`, `z-index`, `white-space`,
+> and `line-height`, plus shorthands `inset`, `overflow`, `flex`, `flex-flow`,
+> and `gap`. Statements below that `position`, `line-height`, or flex
+> subproperties are unsupported apply only to the original Phase 3 baseline;
+> grid layout and sticky positioning remain Phase 4 known gaps. Layout
+> decisions are in ADR-0018 through ADR-0021.
 
 ## Context
 
@@ -14,7 +26,8 @@ unknown features.
 
 ## Decision
 
-- Supported longhands (30 total, exposed in `LonghandProperty::ALL`):
+- Supported longhands in the original Phase 3 baseline (30 total, exposed in
+  `LonghandProperty::ALL`, since extended to 53 by the Phase 4 amendment):
   - color/background: `color`, `background-color`;
   - fonts/text: `font-family`, `font-size`, `font-weight`, `font-style`,
     `text-align`;
@@ -79,9 +92,10 @@ unknown features.
 
 - Every property in the documented list has a typed computed representation;
   there are no stub properties that return a default while claiming support.
-- Layout can consume typed values for this baseline, while `position`,
-  `line-height`, `flex`/`grid` subproperties, animations, transitions, custom
-  properties, and `calc()`/`min()`/`max()`/`clamp()` remain later work.
+- Layout consumes typed values for this baseline; Phase 4 added the layout
+  properties listed in the amendment above. Grid layout, sticky positioning,
+  animations, transitions, custom properties, and
+  `calc()`/`min()`/`max()`/`clamp()` remain later work or known gaps.
 - Unsupported media features skip the enclosing rule, which is conservative
   but differs from browsers that evaluate invalid/unknown features as false
   per individual feature; documented in `docs/KNOWN_GAPS.md`.

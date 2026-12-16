@@ -8,4 +8,5 @@ pub use vanta_core as core;
 pub use vanta_css as css;
 pub use vanta_dom as dom;
 pub use vanta_html as html;
+pub use vanta_layout as layout;
 pub use vanta_style as style;
