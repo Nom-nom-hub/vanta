@@ -1,0 +1,17 @@
+[package]
+name = "vanta-renderer"
+description = "VANTA display lists, CPU reference rasterizer, glyph rasterizer, PNG decoder, wgpu backend, and winit window path."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+vanta-layout = { path = "../vanta-layout" }
+vanta-style = { path = "../vanta-style" }
+vanta-dom = { path = "../vanta-dom" }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "gles"] }
+winit = { version = "=0.30.13", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }

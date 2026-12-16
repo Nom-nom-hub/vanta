@@ -65,7 +65,7 @@ not merge.
 
 ## 3. Workspace map
 
-Active crates (Phases 1–4):
+Active crates (Phases 1–5):
 
 | Path | Responsibility |
 | --- | --- |
@@ -77,32 +77,39 @@ Active crates (Phases 1–4):
 | `crates/vanta-css/` | CSS Syntax 3 preprocessing/tokenizer/parser, An+B, selectors, specificity, DOM selector matching with limits |
 | `crates/vanta-style/` | `@media` subset, stylesheet/inline parsing, cascade, inheritance, CSS-wide keywords, computed values for 53 supported longhands including Phase 4 layout properties |
 | `crates/vanta-layout/` | Box tree and box model, block flow/margin collapsing, inline formatting/line breaking/white-space, `FontMetrics`/`SimpleFontMetrics`, relative/absolute/fixed positioning, flexbox, overflow/scroll/clip metrics and offsets, basic paint order, layout diagnostics, snapshot |
-| `tests/` | Top-level integration tests and fixtures that use the public facade/APIs |
-| `benches/` | Reproducible benchmark harnesses (`phase1`, `phase3`, and `phase4` benchmarks) |
-| `examples/` | `parse_html`, `dump_tree`, and `dump_css` runnable diagnostics/probe tools |
+| `crates/vanta-renderer/` | Display list from layout paint order, CPU reference rasterizer, dirty regions, built-in 5×7 ASCII bitmap font, in-house PNG/DEFLATE decoder with limits, wgpu headless + winit window paths (`#![forbid(unsafe_code)]`; the only crate with third-party deps `wgpu =31.0.1`, `winit =0.30.13`) |
+| `tests/` | Top-level integration tests and fixtures that use the public facade/APIs (`render_phase5.rs` and `tests/fixtures/png_*.png` for the renderer) |
+| `benches/` | Reproducible benchmark harnesses (`phase1`, `phase3`, `phase4`, and `phase5` benchmarks) |
+| `examples/` | `parse_html`, `dump_tree`, `dump_css`, and `render_window` runnable diagnostics/probe tools |
 | `tools/` | Development-only scripts (`generate_entities.py`, external WPT `tree_construction_probe.py`, external `css-parsing-tests` `css_parsing_probe.py`) |
 | `docs/` | Architecture, ADRs, subsystem specs, security, testing, performance, roadmap |
 | `docs/ADR/` | Architecture decision records |
 | `docs/specs/` | Detailed subsystem specifications |
 
-Planned crates from the long-term architecture (`vanta-renderer`, `vanta-js`,
+Planned crates from the long-term architecture (`vanta-js`,
 `vanta-network`, `vanta-storage`, `vanta-browser`, `vanta-app`,
 `vanta-testing`) are documented in `docs/ARCHITECTURE.md` and
 `docs/ROADMAP.md`. Do **not** create empty crates or placeholder modules for
 them. Create a crate only when it contains real, tested code and its
 interfaces are specified.
 
-Current scope reminder: Phases 1–4 are the HTML subsystem, the Rust-level DOM
+Current scope reminder: Phases 1–5 are the HTML subsystem, the Rust-level DOM
 layer (interfaces, mutations, traversal, events foundation, fragment
 parsing/`innerHTML`/`outerHTML`), the CSS/style subsystem (CSS Syntax
 tokenizer/parser, selector subset and matching, `@media` subset, cascade,
 inheritance, and computed values for the documented 53-longhand property set
-including layout properties), and the layout subsystem (`vanta-layout`: box
+including layout properties), the layout subsystem (`vanta-layout`: box
 model, block/inline/flex formatting, positioning, overflow/scroll, snapshot),
-implemented for the documented scope with known gaps listed in
-`docs/KNOWN_GAPS.md`. Grid layout and sticky positioning are explicit known
-gaps. Web IDL/JavaScript bindings, live collections, rendering, networking,
-storage, and browser UI are planned work, not present functionality.
+and the renderer subsystem (`vanta-renderer`: display list, CPU reference
+rasterizer, 5×7 ASCII bitmap text, PNG subset decoder, dirty repaint, wgpu
+headless + winit window paths), implemented for the documented scope with
+known gaps listed in `docs/KNOWN_GAPS.md`. Grid layout and sticky positioning
+are explicit known gaps. Non-ASCII glyphs are not drawn (counted as missing);
+image formats beyond the PNG subset, real font shaping, and full CSS
+compositing are not present. The wgpu and winit paths were compiled/linted
+but not executed on the GPU-less, display-less build VM. Web IDL/JavaScript
+bindings, live collections, networking, storage, and browser UI are planned
+work, not present functionality.
 
 ## 4. Ownership and coordination
 

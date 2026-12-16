@@ -2,7 +2,7 @@
 
 Status date: 2026-12-16.
 
-VANTA targets web standards where they are testable and practical, and records limits instead of hiding them. This file lists the standards that govern each subsystem, the current Phase 1–4 scope, known limitations, and how conformance will be tested. Phases 1–2 have a measured development probe against external WPT tree-construction fixtures (including fragment parsing). Phase 3 has a measured development probe against external `css-parsing-tests` JSON fixtures. Phase 4 layout has deterministic geometry/snapshot tests and benchmarks but no WPT/reftest layout harness. None of these is a full html5lib-tests, CSS WPT, or web-platform-tests conformance claim.
+VANTA targets web standards where they are testable and practical, and records limits instead of hiding them. This file lists the standards that govern each subsystem, the current Phase 1–5 scope, known limitations, and how conformance will be tested. Phases 1–2 have a measured development probe against external WPT tree-construction fixtures (including fragment parsing). Phase 3 has a measured development probe against external `css-parsing-tests` JSON fixtures. Phase 4 layout has deterministic geometry/snapshot tests and benchmarks but no WPT/reftest layout harness. Phase 5 rendering has CPU-reference pixel assertions on small fixtures and a headless wgpu smoke test that skipped with `NoAdapter` on the build VM; it has no screenshot/browser comparison corpus. None of these is a full html5lib-tests, CSS WPT, or web-platform-tests conformance claim.
 
 ## Standards map
 
@@ -13,6 +13,7 @@ VANTA targets web standards where they are testable and practical, and records l
 | Encoding | WHATWG Encoding Standard | Deferred. Phase 1 accepts decoded UTF-8 `&str`; byte decoding/sniffing arrives with networking and is tracked for Phase 7. |
 | CSS and style | CSS Syntax 3, Selectors 4 (subset), CSS Cascading and Inheritance, CSS Values and Units, CSS Color (subset), CSS Media Queries (subset), property specs (Display, Box Model, Positioning, Overflow, Flexbox, Text, Fonts) | Phase 3 implemented for the documented subset, extended in Phase 4: CSS Syntax tokenizer/parser and An+B; selector subset with DOM matching and specificity; `@media` subset; cascade/inheritance/CSS-wide keywords; 53 computed longhands and documented shorthands including layout-needed properties. External CSS parsing probe: 277/277 passed across 9 files, 14 files skipped with reasons (byte-encoding stylesheets and CSS Color 3/4/5). _No full CSS conformance or modern-site compatibility claim._ Grid placement properties, transforms, calc(), and later CSS features are not implemented. |
 | Layout | CSS Box Model, CSS Display, CSS Inline Layout, CSS Text, CSS Positioning, CSS Overflow, CSS Flexbox (supported property set); CSS Grid is a known gap | Phase 4 implemented for the documented scope in `vanta-layout`: box model/box tree, block flow/margin collapsing, inline formatting/line breaking/white-space via `FontMetrics` (`SimpleFontMetrics` test metrics), relative/absolute/fixed positioning and basic z-order, flexbox for supported flex properties, overflow/clipping/scroll extents and offsets, and box-tree snapshot. Grid layout (`UnsupportedDisplayGrid` + block fallback) and sticky positioning (`UnsupportedPositionSticky` + normal flow) are explicit known gaps. No WPT/reftest layout suite has run; no full CSS Layout conformance claim. |
+| Rendering | PNG (ISO/IEC 15948) subset, zlib RFC 1950, DEFLATE RFC 1951; CSS Compositing/Blending source-over alpha; CSS Color byte values; wgpu API/WebGPU concepts; no browser pixel-output standard | Phase 5 implemented for the documented scope in `vanta-renderer`: display list from layout, CPU reference rasterizer, 5×7 ASCII bitmap text matching `SimpleFontMetrics` advances (non-ASCII counted missing, not drawn), in-house PNG/DEFLATE decoder with limits, clipping/alpha/basic z-order, dirty-region repaint, wgpu headless + winit window paths compiled but not executed on the GPU-less/display-less build VM. Tests: 11 unit + 8 integration (pixel checks on fixtures; GPU test skipped with `NoAdapter`). No screenshot/browser pixel-comparison claim. |
 | JavaScript | ECMA-262; WHATWG HTML event loop/timers; Web IDL (subset) | Planned for Phase 6. No implementation yet. |
 | URL and Fetch | WHATWG URL, WHATWG Fetch, WHATWG Infra | Planned for Phase 7 (URL foundations) and later integration. No implementation yet. |
 | Networking | RFC 9110 (HTTP semantics), RFC 9111 (caching), RFC 9112 (HTTP/1.1), RFC 9113 (HTTP/2), RFC 9114 (HTTP/3 when feasible); DNS RFCs | Planned for Phase 7. No implementation yet. |
@@ -117,9 +118,29 @@ VANTA targets web standards where they are testable and practical, and records l
 
 ### Rendering (Phase 5)
 
-- **Standards:** wgpu API; CSS Color and CSS Compositing/Blending semantics for display-list construction. There is no single standard for browser pixel output; compatibility is measured by test corpora, not by an engine standard.
-- **Approach:** CPU-side display-list tests; GPU smoke tests that skip clearly without a device; visual regression harness added later with explicit tolerances. Never fake a pass when no GPU is available.
-- **Non-claims:** rendering is not implemented. No website visual compatibility claim without evidence.
+- **Status:** implemented for the documented Phase 5 scope (ADR-0022 through
+  ADR-0027); see [specs/05-renderer.md](specs/05-renderer.md) and
+  [KNOWN_GAPS.md](KNOWN_GAPS.md).
+- **Standards:** PNG (ISO/IEC 15948) for the supported non-interlaced 8-bit
+  subset, zlib RFC 1950 and DEFLATE RFC 1951 for decompression, CSS
+  Compositing/Blending source-over alpha and CSS Color byte values as consumed
+  from Phase 3/4, wgpu/WebGPU concepts for the GPU pipeline. There is no
+  single standard for browser pixel output; compatibility is measured by test
+  corpora, not by an engine standard.
+- **Implemented evidence:** `tests/render_phase5.rs` (8 integration tests,
+  CPU-reference pixel assertions on `simple.html`, `malformed.html`, a layout
+  fixture, direct display lists, PNG/placeholder draw, dirty repaint, PNG
+  variants and corrupt/limited inputs) and 11 `vanta-renderer` unit tests.
+  Text is a first-party 5×7 bitmap font for printable ASCII; non-ASCII
+  characters are not drawn and are counted in `missing_glyphs` (no real font
+  shaping). The wgpu headless and winit window paths compile and pass clippy
+  but were not executed on the build VM (no adapter, no display server).
+- **Approach / non-claims:** CPU-side display-list and pixel tests; GPU smoke
+  tests skip clearly with a message when no adapter exists and never fake a
+  pass. No visual regression baseline, GPU-vs-CPU comparison, screenshot
+  corpus, or browser/website visual compatibility claim exists yet. Full CSS
+  stacking/opacity/transforms, non-PNG formats, image loading, font shaping,
+  antialiasing, and GPU partial redraw are known gaps.
 
 ### JavaScript (Phase 6)
 

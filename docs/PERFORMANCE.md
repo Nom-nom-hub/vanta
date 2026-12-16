@@ -193,12 +193,87 @@ Caveats and scope limits for this run:
   separately benchmarked; real-world pages and WPT/reftest suites are not
   benchmarked.
 
+
+## Phase 5 renderer measured run
+
+- **Git revision:** Phase 5 worktree on local `main` on top of the local Phase
+  4 commit `551d8d632e34805632680c7e53918695fbda5f3d` (measured before the
+  Phase 5 commit).
+- **Date:** 2026-12-16
+- **Compiler:** `rustc 1.100.1 (20ddd0171 2026-11-25)` (cargo 1.100.1)
+- **Build profile:** `cargo bench` (`bench` profile, optimized, derived from
+  release)
+- **Machine:** AMD Ryzen 7 3800X 8-Core Processor, 2 logical CPUs exposed to the
+  VM; x86_64; Linux; no GPU adapter (`/dev/dri` absent) and no display server.
+- **Command:** `cargo bench --bench phase5`
+- **Method:** single-threaded `std::time::Instant` harness in
+  `benches/phase5.rs` using the public facade and the CPU reference
+  rasterizer (`vanta::renderer::Canvas`). Adaptive warmup selects a batch size
+  so each timed sample covers at least 10 ms; 15 samples per workload; median
+  is reported. Viewport is 1024×768 CSS pixels at 1× scale; the canvas is
+  freshly allocated inside each full-paint operation. HTML parse, CSS cascade,
+  and style computation are excluded; layout is excluded except in
+  `frame-medium`. Fixtures are the Phase 4 tiny/medium generators with an
+  added UA block rule and white html/body background. Before timing, the bench
+  asserts that the display lists are non-empty and clip-balanced and that
+  painting changes pixels. The GPU and window paths are not benchmarked (no
+  adapter/display on this VM).
+- **Workloads:**
+  - `display-list-tiny` / `display-list-medium`: `build_display_list` only
+    (42 / 962 commands, 34 / 770 layout boxes).
+  - `paint-full-tiny` / `paint-full-medium`: clear 1024×768 canvas plus full
+    CPU paint (glyphs 40 / 146, pixels written 519,321 / 1,664,494; the
+    medium pixel count includes clearing and overlapping fills).
+  - `paint-dirty-tiny-64x32` / `paint-dirty-medium-64x32`: includes one full
+    paint plus one `paint_dirty` call with a 64×32 damage rectangle per
+    operation, so these are **not** dirty-only costs.
+  - `frame-medium`: layout + display-list build + full CPU paint on
+    precomputed styles.
+  - `paint-damage-only-medium`: `paint_dirty` alone on a canvas already
+    seeded with the full frame; 64×32 damage rectangle.
+- **Dirty-region comparison:** on the medium page, dirty-only repaint
+  (83,698.4 ns median) is about 14.9× lower latency than full CPU paint
+  (1,250,238.6 ns median) on the same seeded 1024×768 canvas with a 64×32
+  damage rectangle. This is one measured CPU-reference comparison on a shared
+  VM; it does not include layout, command-list rebuild, GPU upload, or window
+  presentation, and is not a claim about GPU frame cost.
+
+### Measured results (Phase 5, CPU reference rasterizer)
+
+| Workload | HTML bytes | Median ns/op | Mean ns/op | Min ns/op | P95 ns/op | Median MiB/s | Batch | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `display-list-tiny` | 593 | 1,081.0 | 1,128.5 | 1,068.4 | 1,394.4 | 523.18 | 16,384 | 42 commands, 34 boxes |
+| `display-list-medium` | 13,837 | 37,823.2 | 41,924.4 | 36,208.8 | 63,405.7 | 348.89 | 512 | 962 commands, 770 boxes |
+| `paint-full-tiny` | 593 | 590,039.6 | 590,329.4 | 568,908.3 | 625,326.2 | 0.96 | 32 | 40 glyphs, 519,321 pixels written |
+| `paint-full-medium` | 13,837 | 1,250,238.6 | 1,251,724.3 | 1,227,717.2 | 1,290,809.9 | 10.55 | 8 | 146 glyphs, 1,664,494 pixels written |
+| `paint-dirty-tiny-64x32` | 593 | 587,162.4 | 588,758.1 | 576,583.3 | 616,727.7 | 0.96 | 32 | includes full paint per op |
+| `paint-dirty-medium-64x32` | 13,837 | 1,351,316.2 | 1,351,257.3 | 1,322,014.9 | 1,381,502.4 | 9.77 | 8 | includes full paint per op |
+| `frame-medium` | 13,837 | 1,647,346.5 | 1,654,859.9 | 1,639,256.4 | 1,686,831.5 | 8.01 | 8 | layout + display list + full CPU paint |
+| `paint-damage-only-medium` | 13,837 | 83,698.4 | 83,689.9 | 83,154.0 | 84,000.5 | 157.66 | 128 | dirty path only, seeded canvas, 64×32 damage |
+
+Caveats and scope limits for this run:
+
+- One run on a shared VM with two logical CPUs; run-to-run noise is
+  significant. No speedup or GPU performance claim is made beyond the
+  measured dirty-vs-full CPU numbers above.
+- The medium page's `paint-full` time includes clearing 1024×768 pixels and
+  rasterizing overlapping rectangles and glyphs on the CPU. Glyph rasterization
+  is a per-pixel software loop with no caching; the GPU path (unexecuted here)
+  uses an atlas and quads.
+- The dirty path replays all 962 commands and culls primitives against the
+  damaged pixel rectangle; its benefit comes from rasterizing far fewer pixels,
+  not fewer commands. The canvas in `paint-damage-only-medium` is reused
+  across samples (the same frame is repainted repeatedly).
+- No GPU frame timing, upload time, atlas build time, presentation latency,
+  idle CPU, or memory measurements exist (no adapter/display on the VM).
+
 ## Reproduce
 
 ```sh
 cargo bench --bench phase1
 cargo bench --bench phase3
 cargo bench --bench phase4
+cargo bench --bench phase5
 ```
 
 The benchmark prints the CPU model, Rust version, logical CPU count, method,

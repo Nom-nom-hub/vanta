@@ -116,8 +116,12 @@ Run from the workspace root with a Rust toolchain installed.
 | Phase 1 benchmark | `cargo bench --bench phase1` |
 | Phase 3 benchmark | `cargo bench --bench phase3` |
 | Phase 4 benchmark | `cargo bench --bench phase4` |
+| Phase 5 benchmark | `cargo bench --bench phase5` |
 | Top-level CSS tests | `cargo test --test css_tokenizer --test css_parser --test css_selectors --test css_style` |
 | Top-level layout tests | `cargo test --test layout_phase4` |
+| Top-level renderer tests | `cargo test --test render_phase5` |
+| Renderer unit tests | `cargo test -p vanta-renderer --lib` |
+| Open an HTML file in a window (needs a display and GPU adapter) | `cargo run --example render_window -- tests/fixtures/simple.html` |
 | Dump CSS parse output | `cargo run --example dump_css -- <mode> < input.css` (modes listed in `examples/dump_css.rs`) |
 | External CSS parsing probe | `cargo build --example dump_css && python3 tools/css_parsing_probe.py <fixture-dir>` |
 | Parse a file or stdin | `cargo run --example parse_html -- tests/fixtures/simple.html` |
@@ -345,12 +349,58 @@ regression test.
     output (box tree with border/content rects, margins, line box, text box,
     and paint order).
 
+### 7.10 Phase 5 renderer
+
+- `vanta-renderer` unit tests (11):
+  - `font`: 7×5 glyph table completeness for printable ASCII, non-ASCII
+    missing, advance parity with `SimpleFontMetrics`;
+  - `dirty`: merge overlapping/adjacent rectangles, keep disjoint separate,
+    ignore non-positive/non-finite rectangles;
+  - `inflate`: stored block inflates, output cap rejects overflow, Adler-32
+    mismatch rejected;
+  - `raster`: partial-alpha source-over blend, invalid canvas size/scale
+    rejected.
+- `tests/render_phase5.rs` (8 integration tests through the public facade):
+  - layout -> display list -> headless CPU paint on a fixture page: known
+    background pixels, four border strips, text ink pixels inside the line
+    band and none outside, clipped oversized child, z-order overlap, missing
+    non-ASCII glyph not drawn, display-list command kinds and balanced clip
+    stack;
+  - `tests/fixtures/simple.html` with UA + author CSS: `html`/`body`
+    background pixels, blue `h1` glyph pixels in the heading band, black
+    paragraph glyph pixels, zero missing glyphs;
+  - `tests/fixtures/malformed.html`: recovery parse, style, layout, and paint
+    without panic; text pixels present;
+  - decoded PNG (`png_rgba_4x4.png`) placed through `ImageTable` plus a
+    missing-resource placeholder with diagnostic/counter;
+  - direct display-list clip stack and 50% alpha blend check;
+  - dirty-region repaint (outside damage keeps old pixels, inside updates)
+    and `DamageTracker`/`DirtyRegion` behavior;
+  - PNG decoder variants (`png_rgba_4x4.png`, `png_indexed_4x2.png`,
+    `png_gray_2x2.png`, `png_rgb_2x2.png`) with exact pixel checks; corrupt
+    signature/truncation/CRC, limits, unknown critical chunk, bad zlib, and
+    unsupported 16-bit/interlaced inputs rejected with typed errors;
+  - headless wgpu smoke test (`should_match_cpu_reference_or_report_no_adapter_on_headless_gpu`):
+    on this VM no adapter exists, so the test prints "GPU headless test
+    skipped: no wgpu adapter on this machine" (visible with `--nocapture`) and
+    returns without rendering. On a machine with an adapter it would compare
+    readback with the CPU reference.
+- Fixtures: `tests/fixtures/png_*.png` were generated with Python's standard
+  `zlib` (4×4 RGBA with filter coverage, 4×2 2-bit indexed palette + tRNS, 2×2
+  grayscale + tRNS, 2×2 RGB + tRNS); they are test inputs, not copied
+  from another engine.
+- Not executed here: any wgpu render with a real adapter, winit window
+  presentation, GPU-vs-CPU pixel equivalence, PNG/inflate fuzzing, and
+  screenshot tests (no adapter or display server on the build VM).
+
 ## 8. Fuzzing and property testing (planned)
 
 - **Fuzzing:** `cargo-fuzz` targets for `parse_document`, `Tokenizer`, and
-  `serialize_document`. Goals: no panics, no aborts, no excessive allocation,
-  and every error span valid. Run locally and in scheduled CI. Add crashing
-  inputs as regression tests.
+  `serialize_document`; also `png::decode_png` and `inflate::zlib_decompress`
+  (Phase 5) for untrusted image bytes. Goals: no panics, no aborts, no
+  excessive allocation, and every error span valid. Run locally and in
+  scheduled CI. Add crashing inputs as regression tests. No fuzz target exists
+  yet.
 - **Properties:** parse -> serialize -> parse must yield an equivalent
   serialized tree for supported inputs; tokenizing must always consume input or
   reach EOF; DOM operations preserve acyclic parent/sibling links.
@@ -387,18 +437,22 @@ regression test.
 - Weaken an assertion, delete a test, or widen a tolerance to hide a regression.
 - Claim standards compliance from a small fixture set.
 
-## 12. Current Phase 4 results
+## 12. Current Phase 5 results
 
 Last run: 2026-12-16, Rust 1.100.1.
 
-- `cargo test --workspace`: **161 tests passed, 0 failed**. Breakdown:
-  `vanta-core` 6 unit tests, `vanta-dom` 2 unit tests, `vanta-html` 32 unit
-  tests, `tests/dom.rs` 9, `tests/dom_interfaces.rs` 10, `tests/events.rs` 7,
+- `cargo test --workspace`: **180 tests passed, 0 failed, 0 ignored**.
+  Breakdown: `vanta-core` 6 unit tests, `vanta-dom` 2 unit tests,
+  `vanta-html` 32 unit tests, `vanta-renderer` 11 unit tests,
+  `tests/dom.rs` 9, `tests/dom_interfaces.rs` 10, `tests/events.rs` 7,
   `tests/error_recovery.rs` 8, `tests/fixtures.rs` 2, `tests/fragments.rs` 8,
   `tests/serializer.rs` 9, `tests/tokenizer.rs` 9,
   `tests/tree_construction.rs` 16, `tests/css_tokenizer.rs` 8,
   `tests/css_parser.rs` 6, `tests/css_selectors.rs` 7,
-  `tests/css_style.rs` 13, and `tests/layout_phase4.rs` 9.
+  `tests/css_style.rs` 13, `tests/layout_phase4.rs` 9, and
+  `tests/render_phase5.rs` 8. The headless GPU test reports `ok` by skipping
+  with a printed message because this VM has no wgpu adapter; it did not
+  execute a GPU render (ADR-0027).
 - `cargo fmt --all -- --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass (rustfmt 1.11.0,
   clippy 0.1.100).
@@ -411,5 +465,9 @@ Last run: 2026-12-16, Rust 1.100.1.
 - External CSS parsing probe (`tools/css_parsing_probe.py /tmp/css-parsing-tests`):
   277 total, 277 passed, 0 failed across 9 files; 14 files skipped with
   printed reasons (byte-encoding stylesheets and CSS Color 3/4/5 fixtures).
-- Benchmark numbers for Phases 2, 3, and 4 layout (`benches/phase4.rs`) are
-  recorded in `docs/PERFORMANCE.md`.
+- Benchmark numbers for Phases 2, 3, 4 layout, and Phase 5 renderer
+  (`benches/phase5.rs`) are recorded in `docs/PERFORMANCE.md`. Phase 5
+  benchmarks ran on the CPU reference rasterizer only; no GPU/window
+  benchmark was possible on this VM.
+- The winit window path (`window::run_window`, `examples/render_window`) was
+  compiled and clippy-checked, not run (no display server).

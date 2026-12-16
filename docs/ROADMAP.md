@@ -20,7 +20,7 @@ VANTA is an independent browser engine written from scratch in Rust. It does not
 | 2 | DOM | Complete for the documented scope | Rust-level DOM interfaces, traversal, checked mutations, attributes/class list, document-tagged `NodeId` rejection, event foundation, and HTML fragment parsing with `innerHTML`/`outerHTML`. JS bindings, live collections, selectors, and shadow DOM remain later work. |
 | 3 | CSS | Complete for the documented scope | Custom CSS Syntax 3 tokenizer/parser and An+B, Selectors 4 subset with matching against Phase 2 DOM, `@media` subset, cascade/inheritance/CSS-wide keywords, and 53 computed longhands with shorthands (30 core plus 23 layout properties added in Phase 4). Known gaps are listed in `docs/KNOWN_GAPS.md`. |
 | 4 | Layout | Complete for the documented scope | `vanta-layout`: box model/box tree, block flow and margin collapsing, inline formatting/line breaking/white-space with pluggable `FontMetrics`, relative/absolute/fixed positioning and basic z-order, flexbox for the supported flex property set, overflow/scrolling/clipping, diagnostics, tests, snapshot, and benchmarks. Grid layout and sticky positioning are explicit known gaps. |
-| 5 | Rendering | Planned | wgpu initialization, display list, text, images, clipping, compositing, dirty regions. |
+| 5 | Rendering | Complete for the documented scope; GPU/window runtime unverified on the build VM | `vanta-renderer`: display list from layout, CPU reference rasterizer, first-party 5×7 ASCII bitmap text, first-party PNG/DEFLATE decoder, axis-aligned clipping, source-over alpha, basic z-order paint, dirty-region repaint, wgpu headless + winit window paths (compile/lint verified; no adapter/display existed to execute them), tests, fixtures, benchmarks, ADRs. Gaps in `docs/KNOWN_GAPS.md`. |
 | 6 | JavaScript | Planned | Custom lexer/parser/interpreter, objects, closures, exceptions, DOM bindings, event loop, timers, promises. |
 | 7 | Networking | Planned | URL, DNS, HTTP/1.1, HTTP/2, TLS verification, HTTP/3 feasibility, caching, cookies, same-origin. |
 | 8 | Browser | Planned | Address bar, navigation, tabs, history, bookmarks, downloads, private profiles, settings, diagnostics. |
@@ -237,31 +237,42 @@ JavaScript (Phase 6) and networking (Phase 7) are the main parallel tracks. They
 
 ## Phase 5 — Rendering
 
-**Status:** Planned.
+**Status:** Complete for the documented scope (2026-12-16). The CPU reference
+pipeline and pixel tests run headlessly; the wgpu headless and winit window
+paths compile and pass clippy, but were not executed on the build VM because
+it had no GPU adapter and no display server (ADR-0027).
 
 **Goal:** Display layout output using wgpu and winit with low idle CPU and bounded memory.
 
 **Prerequisites:** Phase 4 display-list contract; wgpu/winit dependency review. Early GPU/window bring-up may run in parallel with late Phase 4.
 
-**Deliverables**
+**Delivered**
 
-- `vanta-renderer`: wgpu adapter/device/surface setup, surface configuration, and winit window integration in `vanta-app`.
-- Display list: rectangles, borders, text runs, images, clip stacks, transforms, compositing layers.
-- Text rendering and glyph caching through the chosen font stack; image decoding with untrusted-input limits.
-- Clipping, opacity, simple stacking contexts, damage/dirty-region tracking, and redraw scheduling.
-- Frame timing and idle CPU measurement; explicit present mode and vsync policy.
-- Rendering tests: CPU-side display-list tests plus GPU smoke tests where a device exists; tests must skip clearly, not fake success, when no GPU is present.
-- Benchmarks: frame build time, draw submission, idle wakeups/CPU, memory.
+- `crates/vanta-renderer` (`#![forbid(unsafe_code)]`): display list (`FillRect`, `Border`, `TextRun`, `Image`, `PushClip`/`PopClip`), CPU reference rasterizer (`Canvas::paint`, `paint_dirty`, scaled variants, `PaintStats`), `DirtyRegion`/`DamageTracker`, built-in 5×7 ASCII bitmap font matching `SimpleFontMetrics` advances, in-house PNG decoder + bounded zlib/DEFLATE inflater + `ImageStore`/`ImageTable` with limits, wgpu headless offscreen/readback renderer, winit window runner, typed errors.
+- Dependencies `wgpu = "=31.0.1"` and `winit = "=0.30.13"` with minimal features (ADR-0023); weight recorded in `docs/DEPENDENCIES.md`.
+- Display list built from `LayoutTree::paint_order` with balanced ancestor clips, z-order, per-side borders, text fragments, image resources or visible placeholders.
+- Headless end-to-end pixel tests on HTML fixtures (`simple.html`, `malformed.html`), direct display-list clip/alpha tests, PNG variants and malformed inputs, dirty redraw, and a GPU smoke test that skips with a message when no adapter exists. `examples/render_window.rs` opens an HTML file in a window.
+- Benchmarks: `benches/phase5.rs` (display list, full CPU paint, dirty-only CPU paint, frame-medium); results in `docs/PERFORMANCE.md`.
+- Docs: `docs/specs/05-renderer.md`, ADR-0022 through ADR-0027, updated known gaps, performance, dependencies, architecture, testing, README.
 
-**Exit criteria:** A test page from local HTML + CSS + layout renders through the display list. Dirty-region redraw has measured benefit. The renderer has no HTML/CSS parser. No hardcoded rendering results. No `unsafe` without a reviewed ADR/comment.
+**Deferred / not delivered (documented gaps)**
+
+- Real font stack/loading (`@font-face`, system fonts), non-ASCII glyphs, shaping/bidi/kerning, bold/italic, antialiasing; non-ASCII characters are counted in `missing_glyphs` and not drawn.
+- Image formats beyond the PNG subset (16-bit/interlaced PNG, JPEG/GIF/WebP/SVG), image resource loading/fetching, `<img>` intrinsic sizing and alt text.
+- Full CSS stacking contexts, opacity layers, transforms, blend modes, rounded corners/paths, background images/gradients, background propagation from `body`; canvas is white by default.
+- Layout-driven damage tracking, GPU partial redraw, window incremental damage, retained layers, glyph/atlas caching (atlas rebuilt per frame; 2048×2048 cap).
+- Runtime verification on a real GPU adapter and a real display server; GPU-vs-CPU pixel comparison; screenshots/visual review.
+- Frame timing/GPU benchmarks, idle CPU/wakeup measurement, binary-size/startup memory measurements, `cargo deny`/RustSec transitive audit, PNG/inflate fuzzing.
+
+**Exit criteria:** A test page from local HTML + CSS + layout renders through the display list (CPU reference path executed and asserted; GPU smoke test reports skip without adapter). Dirty-region redraw has measured CPU benefit (dirty-only 64×32 medium 83,698.4 ns vs full 1,250,238.6 ns). The renderer has no HTML/CSS parser. No hardcoded rendering results. No `unsafe` in VANTA code.
 
 **Standards:** wgpu API, WebGPU concepts where useful, CSS Compositing/Blending and CSS Color for semantics. Pixel-perfect browser comparison is not claimed until Phase 9 conformance work.
 
 **Risks and mitigations**
 
-- GPU portability and driver bugs: validate limits, handle device loss, keep a CPU reference for display-list tests.
-- Dependency weight (wgpu): measure binary size, startup, and memory; defer exact version choice to an ADR.
-- Idle CPU: event-driven redraw, no continuous polling; measure before claiming low idle usage.
+- GPU portability and driver bugs: validate limits, handle surface statuses, keep a CPU reference for display-list tests. Device-lost handling, adapter execution, and readback verification are still open (no GPU on the build VM).
+- Dependency weight (wgpu): measured 238 transitive registry crates, 1m04s scratch debug build, 1,003 MB probe target, 2.9 GB workspace `target/` during work; release binary size/startup/memory not yet measured. Keep minimal features and re-measure at upgrades.
+- Idle CPU: window path uses `ControlFlow::Wait` and redraws only on events; idle CPU is not measured yet.
 
 ## Phase 6 — JavaScript
 

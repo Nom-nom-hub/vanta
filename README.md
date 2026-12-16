@@ -5,7 +5,7 @@ from scratch in Rust. It uses no Chromium, CEF, WebKit, Blink, Gecko, Servo,
 Electron, Tauri, or other existing engine. The HTML parser, DOM, CSS, layout,
 renderer, and JavaScript runtime are custom subsystems; general-purpose
 libraries such as `wgpu`, `winit`, SQLite, and Rust HTTP/TLS crates are allowed
-only at the edges in later phases.
+only at the edges; Phase 5 uses `wgpu` and `winit` inside `vanta-renderer`.
 
 **Repository:** <https://github.com/Nom-nom-hub/vanta> · **Licence:** MIT
 
@@ -34,13 +34,28 @@ only at the edges in later phases.
   a golden box-tree snapshot test. **Grid layout and sticky positioning are
   explicit known gaps** (diagnostics plus fallback), listed in
   [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
-- **Phases 5–9 — renderer, JavaScript, networking, storage/browser,
-  security/compatibility:** planned and not started. No empty placeholder
-  crates exist.
+- **Phase 5 — renderer:** implemented for the documented scope in the new
+  `vanta-renderer` crate: display list from the Phase 4 layout tree and paint
+  order (fills, four-side borders, text runs, images/placeholders, balanced
+  clips), CPU reference rasterizer with source-over alpha and stats,
+  dirty-region repaint, built-in 5×7 ASCII bitmap font matching
+  `SimpleFontMetrics` advances (non-ASCII not drawn and counted as missing),
+  in-house PNG decoder + bounded DEFLATE inflater with limits, wgpu headless
+  offscreen/readback path, and a winit window path. Headless pixel tests pass
+  on HTML fixtures. **The wgpu and winit paths compile and pass clippy but were
+  not executed on the build VM (no GPU adapter, no display server); real font
+  shaping, non-PNG formats, and full CSS compositing are explicit known gaps**
+  listed in [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
+- **Phases 6–9 — JavaScript, networking, storage/browser, security/
+  compatibility:** planned and not started. No empty placeholder crates exist.
 
-The workspace has **zero external runtime or development dependencies**. The
-workspace contains only `vanta`, `vanta-core`, `vanta-dom`, `vanta-html`,
-`vanta-css`, `vanta-style`, and `vanta-layout`.
+The workspace has **two direct third-party dependencies**, both confined to
+`vanta-renderer`: `wgpu = "=31.0.1"` (features `std`, `wgsl`, `vulkan`, `gles`)
+and `winit = "=0.30.13"` (features `x11`, `wayland`, `wayland-dlopen`,
+`rwh_06`). `Cargo.lock` contains 238 transitive registry packages from those
+feature sets. Phases 1–4 use zero third-party crates. Workspace crates:
+`vanta`, `vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`,
+`vanta-layout`, `vanta-renderer`.
 
 ## What works now
 
@@ -101,12 +116,21 @@ workspace contains only `vanta`, `vanta-core`, `vanta-dom`, `vanta-html`,
   overflow scroll extents, padding-box clipping, clamped scroll offsets;
   basic stacking contexts/paint order; diagnostics for grid, sticky, justify, 
   and block-inside-inline fallbacks; and `LayoutTree::snapshot()` text dumps.
-- `examples/parse_html.rs`, `examples/dump_tree.rs`, and
-  `examples/dump_css.rs`: parser diagnostics, html5lib-style tree dump, and CSS
-  parsing probe JSON output tools.
-- `benches/phase1.rs`, `benches/phase3.rs`, and `benches/phase4.rs`:
-  standard-library-only benchmark harnesses for HTML/DOM, CSS/style, and
-  layout.
+- `vanta-renderer`: `build_display_list(tree, &ImageTable)` producing
+  `FillRect`/`Border`/`TextRun`/`Image`/`PushClip`/`PopClip` commands and
+  diagnostics; CPU `Canvas` (`paint`, `paint_scaled`, `paint_dirty`,
+  `paint_dirty_scaled`) with `PaintStats`; `DirtyRegion`/`DamageTracker`;
+  built-in 5×7 bitmap glyphs for printable ASCII; `png::decode_png` with
+  CRC-32/Adler-32 checks and `ImageLimits` (8192×8192, 16M pixels, 64 MiB
+  input), `ImageStore`/`ImageId`; `GpuRenderer::new_headless` and
+  `render_to_texture` on wgpu 31.0.1; `window::run_window` on winit 0.30.13;
+  typed `CanvasError`, `ImageError`, `GpuError`, `WindowError`.
+- `examples/parse_html.rs`, `examples/dump_tree.rs`, `examples/dump_css.rs`,
+  and `examples/render_window.rs`: parser diagnostics, html5lib-style tree
+  dump, CSS parsing probe JSON output, and an HTML-file window viewer.
+- `benches/phase1.rs`, `benches/phase3.rs`, `benches/phase4.rs`, and
+  `benches/phase5.rs`: standard-library-only benchmark harnesses for HTML/DOM,
+  CSS/style, layout, and renderer display-list/paint/dirty repaint.
 
 The parser follows the WHATWG HTML Living Standard as reviewed on 2026-12-16,
 including processing-instruction tokens/nodes and the folded select parsing
@@ -139,7 +163,16 @@ sanitizer.
   vertical-align, min/max sizes, incremental relayout, scrollbars, full CSS
   stacking order, iterative deep-tree safeguards, or WPT/reftest layout
   conformance suite. See [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
-- Rendering, networking, storage, browser UI, CSP, sandboxing, and site
+- Renderer beyond the documented Phase 5 scope: no real font loading,
+  shaping, bold/italic, antialiasing, or non-ASCII glyphs (only printable
+  ASCII bitmap glyphs are drawn; the rest are counted as missing); no image
+  formats beyond the non-interlaced 8-bit PNG subset (no 16-bit or interlaced
+  PNG, JPEG, GIF, WebP, SVG, or image fetching/`<img>` intrinsic sizing); no
+  opacity layers, transforms, blend modes, rounded corners/paths, background
+  images/gradients, or full CSS stacking; no layout-driven damage tracking or
+  GPU partial redraw; and the wgpu/winit runtime paths are unverified on
+  hardware without a GPU adapter/display server (see docs/KNOWN_GAPS.md).
+- JavaScript, networking, storage, browser UI, CSP, sandboxing, and site
   isolation.
 - HTML sanitizer, fuzzing harness, and full conformance runners.
 - Legacy `serialize_node` returns an empty string for an unknown handle;
@@ -159,6 +192,8 @@ printf '<p>Hello &amp; <b>world' | cargo run --example dump_tree
 cargo bench --bench phase1
 cargo bench --bench phase3
 cargo bench --bench phase4
+cargo bench --bench phase5
+cargo run --example render_window -- tests/fixtures/simple.html
 ```
 
 External WPT tree-construction probe (development-only; fixtures are not
@@ -174,10 +209,17 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
 
 ## Verification snapshot (2026-12-16)
 
-- `cargo test --workspace`: **161 passed, 0 failed**
+- `cargo test --workspace`: **180 passed, 0 failed, 0 ignored**
   - `vanta-core`: 6 unit tests
   - `vanta-dom`: 2 unit tests
   - `vanta-html`: 32 unit tests
+  - `vanta-renderer`: 11 unit tests (font/advance parity, dirty regions,
+    inflate stored block/limit/Adler, alpha blend, canvas validation)
+  - `tests/render_phase5.rs`: 8 integration tests (pixel checks on
+    `simple.html`/`malformed.html` and a layout fixture, clip/alpha/z-order,
+    PNG variants and corruption/limits, dirty repaint, decoded image +
+    placeholder, headless wgpu smoke test that skips with a message when no
+    adapter exists)
   - `tests/dom.rs`: 9
   - `tests/dom_interfaces.rs`: 10
   - `tests/events.rs`: 7
@@ -204,16 +246,25 @@ python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
 - External CSS parsing probe (`tools/css_parsing_probe.py`): **277 total,
   277 passed, 0 failed across 9 files**; 14 files skipped with printed reasons
   (byte-encoding stylesheets and CSS Color 3/4/5 fixtures).
-- Benchmark baselines for Phase 1–2 HTML/DOM, Phase 3 CSS/style, and
-  Phase 4 layout (AMD Ryzen 7 3800X, 2 logical CPUs, rustc 1.100.1,
-  release/bench profile): see [docs/PERFORMANCE.md](docs/PERFORMANCE.md). It
-  records full environment, method, and median/mean/min/p95/MiB/s numbers; no
-  speedup is claimed.
+- Benchmark baselines for Phase 1–2 HTML/DOM, Phase 3 CSS/style, Phase 4
+  layout, and Phase 5 renderer (AMD Ryzen 7 3800X, 2 logical CPUs, rustc
+  1.100.1, release/bench profile): see
+  [docs/PERFORMANCE.md](docs/PERFORMANCE.md). Phase 5 CPU reference median:
+  display list 1,081.0 ns (tiny) / 37,823.2 ns (medium); full paint
+  590,039.6 ns / 1,250,238.6 ns; frame-medium 1,647,346.5 ns; dirty-only
+  64×32 on a seeded medium canvas 83,698.4 ns (~14.9× lower than full CPU
+  paint on the same VM). No GPU/window benchmark exists (no adapter/display).
 - Phase 4 layout tests cover box model, margin collapsing, line breaking/
   white-space/alignment, relative/absolute/fixed positioning and z-order,
   flexbox row/column/wrap/grow/shrink/order/gaps/reverse/auto margins,
   overflow/clipping/scroll offsets, grid/sticky diagnostics, and a golden
   box-tree snapshot. Grid and sticky are not implemented.
+- Phase 5 renderer tests prove the CPU pipeline end to end (HTML -> DOM ->
+  CSS -> layout -> display list -> pixels): fixture background/border/text-band
+  pixels, clipping, z-order, alpha blending, dirty repaint, PNG decode
+  variants with exact pixels, malformed/limit rejection, and placeholders.
+  The headless wgpu test skips with `NoAdapter` on this VM and does not claim
+  a rendered frame; the winit window path was not executed (no display).
 
 ## Documentation
 

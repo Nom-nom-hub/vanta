@@ -1,177 +1,255 @@
 # Subsystem specification: Renderer (`vanta-renderer`)
 
-Status: **planned — Phase 5**. No implementation exists yet.
+Status: **implemented for the documented Phase 5 scope** (2026-12-16).
+Known gaps are listed in [../KNOWN_GAPS.md](../KNOWN_GAPS.md). Decisions are
+recorded in ADR-0022 through ADR-0026.
 
 ## 1. Purpose and ownership
 
-`vanta-renderer` owns GPU initialization, the display-list representation and
-consumption, text glyph rasterization/caching, image decoding integration,
-clipping, compositing, frame presentation, and redraw/dirty-region
-optimization. It targets `wgpu` for GPU work and `winit` for window/surface
-lifecycle at this boundary.
+`vanta-renderer` owns the display-list representation, the CPU reference
+rasterizer, the built-in glyph rasterizer, the PNG image decoder and image
+store, clipping, alpha compositing, dirty-region repaint, the wgpu backend
+(headless texture readback and surface presentation through winit), and the
+winit window path.
 
-It does not perform layout, parse HTML/CSS, run JavaScript, or implement
-browser UI. It consumes display lists derived from layout and style output.
+It does not parse HTML or CSS, run layout, fetch resources, or implement
+browser UI. It consumes a Phase 4 `LayoutTree` through its public fields and
+produces pixels or typed errors. It is `#![forbid(unsafe_code)]`; `wgpu` and
+`winit` are used only through their safe public APIs.
 
-## 2. Scope and non-goals
+## 2. Implemented scope
 
-Phase 5 scope:
-
-- Adapter/surface/device initialization through `wgpu`; graceful error
-  reporting when no suitable adapter or surface is available.
-- Display list: a compact, typed list of draw commands (filled/stroked
-  rectangles and paths, rounded corners if supported, text runs, images,
-  clips, transforms, layer boundaries, stacking order) produced from layout
-  output.
-- Frame lifecycle: acquire surface texture, record commands, submit, present;
-  handle resize, scale factor changes, and surface loss.
-- Text rendering: font loading through a documented font provider/general
-  library if approved, glyph rasterization, glyph atlas management, subpixel
-  positioning strategy, fallback handling.
-- Image decoding: format subset defined in the Phase 5 plan (for example PNG
-  first, then JPEG and others), with dimension/decompression limits and alpha
-  handling.
-- Clipping and compositing: axis-aligned and path clips, layer ordering,
-  opacity where supported, scissor/viewport management.
-- Redraw optimization and dirty-region tracking only after correct full-frame
-  rendering is measured; no unsupported shortcuts presented as complete.
-- Low idle CPU: event-driven redraw, no continuous render loop when the
-  display list and damage state are unchanged.
-
-Non-goals: 3D APIs, video decoding (unless separately scheduled), PDF/print
-output, accessibility tree, platform-native widgets, and browser chrome
-(owned by `vanta-app`/`vanta-browser`).
+- **Display list** (`display_list.rs`):
+  - `DisplayList { viewport: Size, background: Color, commands:
+    Vec<DrawCommand>, diagnostics }` in CSS pixels.
+  - `DrawCommand`: `FillRect { rect, color }`, `Border { rect, edges,
+    colors }` (four solid strips with per-side color), `TextRun { rect,
+    baseline, text, font_size, color }`, `Image { rect, image:
+    Option<ImageId> }`, `PushClip { rect }`, `PopClip`.
+  - `build_display_list(tree, images: &ImageTable)` visits boxes in
+    `LayoutTree::paint_order` (Phase 4 basic z-order): element boxes emit
+    background over the border box, borders, and for `img` boxes an image or
+    placeholder command; boxes with line boxes emit text runs for non-empty
+    fragments using the fragment owner's color and font size.
+  - Clipping uses the viewport intersected with strict ancestors' `clip_rect`
+    values; a box with its own `clip_rect` clips its own text. The clip stack
+    is balanced (`DisplayList::clips_balanced`) and uses at most one nested
+    frame because clips are precomputed cumulatively.
+  - Diagnostics (`DisplayListDiagnosticKind`): `ZeroSizedImage`
+    (`zero-sized-image`) and `ImagePlaceholder` (`image-placeholder`).
+- **CPU reference rasterizer** (`raster.rs`):
+  - `Canvas { width, height, pixels: Vec<u8> }` RGBA8, created with an opaque
+    or alpha background; `new` returns `CanvasError::InvalidSize` for zero or
+    overflowing sizes.
+  - `paint(list, images)` at scale 1.0 and `paint_scaled(..., scale)` with a
+    validated positive finite scale (CSS pixels to device pixels).
+  - Rectangles and borders fill pixel rectangles; alpha uses source-over
+    integer blending; text draws built-in glyphs; images use nearest-neighbor
+    scaling; missing images draw a deterministic placeholder (gray fill,
+    border, diagonals).
+  - Axis-aligned clip stack (max 256 frames), clip commands intersect with
+    the base clip; `PopClip` underflow and clip overflow are counted in
+    `PaintStats`, never panics.
+  - `PaintStats`: commands, fills, borders, text_runs, glyphs, missing_glyphs,
+    missing_glyph_sample (≤16 distinct chars), images, placeholders,
+    pixels_written, damage_rects, clip_underflows, clip_overflows.
+- **Text** (`font.rs`, `font_data.rs`; ADR-0024):
+  - Built-in 5×7 bitmap glyphs for printable ASCII U+0020..=U+007E.
+  - Advances match `SimpleFontMetrics`' quarter-em table; glyph ink height
+    `round(0.75 × font-size)`, width `round(0.85 × advance)`, centered in the
+    advance cell above `baseline` from the layout fragment.
+  - Non-ASCII and unsupported characters are not drawn; they increment
+    `missing_glyphs` and are sampled in `missing_glyph_sample`. No fake
+    placeholder boxes are drawn for text.
+- **Images** (`png.rs`, `inflate.rs`, `image.rs`; ADR-0025):
+  - In-house PNG decoder: 8-bit grayscale/RGB/gray+alpha/RGBA, indexed
+    1/2/4/8-bit with `PLTE`, `tRNS` for indexed/grayscale/RGB, filters 0–4,
+    non-interlaced. 16-bit depths and Adam7 interlacing return
+    `ImageError::Unsupported`.
+  - In-house bounded zlib/DEFLATE decompressor (stored, fixed, dynamic
+    Huffman), Adler-32 and chunk CRC-32 verification, output cap equal to
+    expected scanline size.
+  - `ImageLimits` defaults: 8192×8192, 16,000,000 pixels, 64 MiB encoded.
+    Input over limits, bad signature, truncation, bad CRC/framing, unknown
+    critical chunks, invalid palette/filter, and inflate errors return typed
+    `ImageError` values.
+  - `ImageStore` owns decoded `Image` values and returns `ImageId` handles;
+    `ImageTable` maps DOM `NodeId` (image element) to `ImageId` for the
+    display-list builder. The renderer never reads files or URLs.
+- **Clipping and compositing**: axis-aligned clips from layout clip
+  rectangles; source-over alpha blending for fills, borders, glyphs, images,
+  and placeholders; stacking order comes from `LayoutTree::paint_order`.
+  `opacity` layers, transforms, and blend modes are not implemented.
+- **Dirty regions** (`dirty.rs`; ADR-0026):
+  - `DirtyRegion` conservatively merges overlapping/touching rectangles and
+    caps at 64 rectangles; `DamageTracker` accumulates pending damage and
+    counts taken frames.
+  - `Canvas::paint_dirty(list, images, damage)` (and `_scaled`) clears each
+    clamped damage rectangle to the list background and replays the command
+    list clipped to it, leaving pixels outside damage untouched. Stats report
+    `damage_rects`, commands, and pixels written.
+- **wgpu backend** (`gpu.rs`; ADR-0023):
+  - `GpuRenderer::new_headless(width, height)` -> typed errors
+    (`NoAdapter`, `RequestDevice`, `InvalidSize`, `Device`, `Readback`).
+  - One WGSL pipeline draws textured quads (48-byte vertex: position, UV,
+    color, clip) with source-over alpha and per-fragment rectangle clipping.
+    Atlas (2048×2048 RGBA8, rebuilt per frame) holds the reserved white texel,
+    ASCII glyph cells, and decoded images (largest-fit omission on overflow;
+    no garbage UVs).
+  - `render_to_texture(list, images, scale) -> GpuReadback { width, height,
+    pixels }` renders to an `Rgba8Unorm` offscreen texture and reads back
+    tightly packed RGBA8 with row padding removed.
+- **winit window path** (`window.rs`):
+  - `run_window(display_list, images, WindowConfig { title, width, height })`
+    creates a window and surface, requests a compatible adapter, configures a
+    non-sRGB format when available with `PresentMode::Fifo`, and draws on
+    expose, resize, scale change, and redraw requests with
+    `ControlFlow::Wait` (no idle continuous redraw).
+  - `Outdated`/`Lost` reconfigure and request redraw; `Timeout`/`Occluded`
+    skip; `Validation` returns a typed `WindowError`. Event-loop, window, GPU,
+    and surface errors are returned, not swallowed.
+- **Example**: `examples/render_window.rs` renders an HTML file (optional
+  CSS file) or a built-in demo page through the window path and prints parse,
+  CSS, and display-list diagnostics to stderr.
 
 ## 3. Inputs, outputs, and interfaces
 
-Inputs:
+Inputs: Phase 4 `LayoutTree`, `ImageStore` (decoded RGBA8 images),
+`ImageTable` (`NodeId -> ImageId`), optional target dimensions/scale,
+`DirtyRegion`/damage rectangles, and window configuration.
 
-- A display list and damage rectangles from the layout/renderer boundary.
-- Viewport, device pixel ratio, scale, and surface size.
-- Font data from the font provider and decoded image/texture resources.
-- Window/surface handles owned by `vanta-app` or a platform integration layer.
+Outputs: `DisplayList` and diagnostics; `Canvas` pixels and `PaintStats`;
+`DirtyRegion`/`DamageTracker`; `GpuReadback` pixels; presented frames or
+typed `CanvasError`, `ImageError`, `GpuError`, `WindowError`, `WindowError`
+variants. `vanta-renderer` re-exports its public types through
+`vanta::renderer`.
 
-Outputs:
-
-- Presented frames on a `wgpu` surface.
-- Errors/status: no adapter, device lost, surface lost/outdated, out of memory,
-  shader/validation error, unsupported texture format.
-- Renderer statistics for diagnostics and performance tracking (frame time,
-  command count, draw calls, texture memory, cache hits) without claiming
-  numbers until measured.
-- Presented-frame acknowledgements for event-loop scheduling and idle CPU.
-
-Interfaces:
-
-- Display list types are owned by the renderer or a documented shared display
-  list contract. Layout emits geometry and paint metadata; a display-list
-  builder (owned by renderer or a small shared render-interface crate per
-  ADR) turns them into draw commands without DOM access.
-- Resource providers (fonts, images) return typed handles with explicit
-  lifetimes. The renderer does not read files or fetch URLs.
-- `wgpu`/`winit` types stay inside `vanta-renderer`/`vanta-app`; other crates
-  exchange plain VANTA types.
+Dependency direction: `vanta-renderer -> vanta-layout, vanta-style,
+vanta-dom` plus `wgpu`/`winit` at the edge only. Layout never depends on the
+renderer.
 
 ## 4. Invariants
 
-- All GPU resources are explicitly owned and released; no leaks across surface
-  or window lifecycle events.
-- Every draw command references valid resources and finite geometry.
-- Clip stacks are balanced; no command draws outside its declared clip unless
-  intentionally unclipped.
-- Frame presentation only occurs for a valid acquired surface texture.
-- No hardcoded page output: every pixel originates from layout/display-list
-  commands and decoded resources.
-- Shader code is authored in VANTA (WGSL) and validated by `wgpu`; shader
-  source is versioned with the renderer.
-- Texture and glyph cache sizes are bounded with explicit eviction policies.
-- Idle state submits no frames without damage or invalidation.
+- Display lists produced by `build_display_list` have balanced
+  `PushClip`/`PopClip` commands; clips are axis-aligned and finite.
+- All geometry passed to rasterization is checked for finiteness and
+  positive dimensions; invalid rectangles are skipped, not drawn.
+- Paint order is `LayoutTree::paint_order`; later commands overwrite earlier
+  ones (with alpha blending).
+- Full paint clears the entire canvas to `DisplayList::background`; dirty
+  paint clears and repaints only the supplied damage.
+- Missing glyphs never produce fake pixels; missing images always produce a
+  visible placeholder plus a diagnostic/counter.
+- No `unsafe` in VANTA code; no `unwrap`/`expect` on untrusted renderer input.
+- Errors are typed and returned; the GPU test skips only on `NoAdapter` and
+  prints that it skipped.
 
 ## 5. Standards references
 
-- WebGPU/WGSL semantics as implemented by the pinned `wgpu` version.
-- PNG, JPEG, and other selected image format specifications.
-- CSS Compositing and Blending, CSS Overflow clipping semantics, and CSS
-  Color where they affect displayed output.
-- OpenType/font format specifications where text rendering needs them.
-- Platform windowing contracts via `winit`.
+- WebGPU/WGSL semantics as implemented by `wgpu 31.0.1`.
+- PNG (ISO/IEC 15948), zlib RFC 1950, DEFLATE RFC 1951.
+- CSS Compositing/Blending for source-over alpha; CSS Overflow clipping
+  concepts as supplied by Phase 4 `clip_rect`.
+- CSS Color byte values are rendered directly as sRGB bytes without color
+  management.
+- Platform windowing through `winit 0.30.13`. Pixel-perfect browser or
+  reftest conformance is not claimed.
 
 ## 6. Error handling
 
-- Initialization failures are returned as typed errors; the app layer decides
-  whether to retry, show an error, or exit. The renderer never pretends a frame
-  was drawn when it was not.
-- `SurfaceError::Lost`/`Outdated` triggers resource reconfiguration; `OutOfMemory`
-  is surfaced and caches are trimmed before retrying where safe.
-- Device validation errors are reported in debug builds and diagnostics; they
-  are defects to fix, not ignored.
-- Image decode failures produce an explicit failure (or a documented broken
-  image placeholder only if product policy calls for it) and never garbage
-  pixels.
-- Missing glyphs use the font fallback chain; if none exists, a documented
-  replacement glyph is used and the condition can be diagnosed.
-- Errors are not swallowed inside draw submission.
+- Renderer allocation/scale errors: `CanvasError::InvalidSize`,
+  `InvalidScale`.
+- Image errors: `ImageError` variants for input size, signature, truncation,
+  chunk framing/CRC, unknown critical chunk, invalid header/dimensions/palette/
+  filter, pixel limits, unsupported features, inflate errors, size mismatch,
+  invalid pixel buffer.
+- GPU errors: `GpuError::{NoAdapter, RequestDevice, Device, InvalidSize,
+  Readback, Surface}`.
+- Window errors: `WindowError::{EventLoop, Window, Gpu, Surface}`; surface
+  validation errors end the loop and are returned from `run_window`.
+- Display-list and paint diagnostics/counters surface image placeholders,
+  zero-sized images, missing glyphs, and clip-stack violations.
 
 ## 7. Security considerations
 
-- GPU drivers and window systems are outside VANTA's memory-safety boundary.
-  Keep `wgpu` usage within validated APIs, validate shader inputs, enforce
-  texture/buffer limits, and treat driver errors as failures.
-- No `unsafe` in VANTA code without review. If platform integration later
-  requires `unsafe`, isolate it in a small reviewed module with documented
-  invariants and tests.
-- Image decoders process untrusted bytes. Enforce maximum dimensions, pixel
-  count, decompression ratio, and memory limits before allocation; decode in a
-  constrained worker where feasible. Decoder crates require Phase 5 ADRs.
-- Fonts are untrusted data. Limit table sizes, glyph counts, and cache memory;
-  do not let font parsing block the UI or exhaust memory.
-- Texture uploads from decoded images are treated as untrusted content: no
-  direct GPU pointer access, no cross-origin readback, and bounded dimensions.
-- Zoom/scale calculations must stay finite and within GPU limits.
+- Renderer processes untrusted layout output, decoded images, and bytes only
+  through bounded, checked paths: PNG dimensions/pixel/encoded limits are
+  enforced before allocation; inflate output is capped; back-references are
+  validated; CRC and Adler checks are verified; chunk lengths use checked
+  arithmetic; unknown critical chunks fail.
+- No file, network, or system font access. No `unsafe` in VANTA code;
+  `wgpu`/`winit` internal `unsafe` and platform FFI are confined to those
+  dependencies and called through safe APIs.
+- Clip depth is capped; non-finite geometry is skipped; atlas packing checks
+  bounds before writing texels; image UVs are omitted if they do not fit
+  rather than reading garbage.
+- Not yet fuzzed; PNG/inflate fuzzing is Phase 9 hardening (documented gap).
+- Texture uploads are limited to decoded RGBA8 data; no cross-origin readback
+  or GPU pointer access exists.
 
 ## 8. Dependencies
 
-- `wgpu` and `winit` are the planned general-purpose graphics/windowing
-  libraries for this phase; exact versions are pinned in Cargo.lock and
-  evaluated in `docs/DEPENDENCIES.md` before addition.
-- Font parsing/rasterization and image decoding libraries, if used, are
-  general-purpose libraries evaluated by ADR. They must not be browser
-  engines or include an existing rendering engine.
-- `vanta-layout`, `vanta-style`, `vanta-dom` are inputs through documented
-  interfaces, not direct DOM traversal from render code.
-- No Chromium/Skia/WebRender/other engine compositor.
+- First-party: `vanta-layout`, `vanta-style`, `vanta-dom`.
+- Third-party (graphics/window edge only): `wgpu = "=31.0.1"` (features
+  `std, wgsl, vulkan, gles`; MIT OR Apache-2.0) and `winit = "=0.30.13"`
+  (features `x11, wayland, wayland-dlopen, rwh_06`; Apache-2.0). See
+  `docs/DEPENDENCIES.md` and ADR-0023 for weight measurements.
+- No image decoding or font crates; PNG/DEFLATE and bitmap font are
+  first-party.
 
 ## 9. Test strategy
 
-- Unit tests for display-list construction, command encoding, clip-stack
-  balance, viewport transforms, and texture cache eviction.
-- Headless `wgpu` tests where an adapter is available: render deterministic
-  scenes to offscreen textures and compare pixels with documented tolerances.
-  Tests that require a GPU are reported as skipped when unavailable, never as
-  passed.
-- Image decoder tests: valid formats, corrupt headers, truncated data,
-  decompression bombs, dimension limits, and alpha handling.
-- Text tests: shaping/advance consistency with layout's measurer, glyph cache
-  behavior, fallback. Golden images only where tolerance is understood.
-- Visual regression fixtures for representative HTML/CSS pages once layout
-  exists, with explicit tolerance thresholds and human review of large
-  baseline changes.
-- Performance benchmarks: frame CPU/GPU time, draw calls, texture memory,
-  startup time to first frame, idle CPU wakeups, and dirty-region redraw cost.
-  Numbers are recorded from real runs in [PERFORMANCE.md](../PERFORMANCE.md).
+- Unit tests in `vanta-renderer`: glyph table completeness (7×5, printable
+  ASCII), non-ASCII missing, quarter-em advance parity; dirty-region merge/
+  disjoint/ignore-invalid; inflate stored block, output cap, Adler mismatch;
+  alpha blending and invalid canvas scale/size.
+- `tests/render_phase5.rs` (8 tests through the public `vanta` facade):
+  1. End-to-end layout -> display list -> headless CPU paint: background
+     colors at known points, border strips, text glyph pixels in the correct
+     band and none outside, clipping of an oversized child, z-order overlap,
+     missing non-ASCII glyph not drawn, display-list command kinds and clip
+     balance.
+  2. `tests/fixtures/simple.html` parsed with the default UA stylesheet plus
+     author CSS: known background pixels (body padding, html background,
+     canvas white), blue `h1` glyph pixels in its band, black paragraph glyph
+     pixels below, zero missing glyphs.
+  3. `tests/fixtures/malformed.html`: recovery parse -> style -> layout ->
+     paint without panic; text pixels present.
+  4. Image placeholder + decoded PNG (`png_rgba_4x4.png`) painted from a
+     display list with `ImageTable`; placeholder diagnostic counted.
+  5. Direct display-list clip stack + 50% alpha blending blend check.
+  6. Dirty-region repaint: outside-damage pixels keep the old frame, inside
+     updates; `DamageTracker`/`DirtyRegion` behavior.
+  7. PNG decode variants (`png_rgba_4x4.png`, `png_indexed_4x2.png`,
+     `png_gray_2x2.png`, `png_rgb_2x2.png`) with exact pixel values; corrupt
+     signature/truncation/CRC/dimension/pixel/input limits; unsupported
+     16-bit/interlaced rejected; unknown critical chunk rejected; bad zlib
+     reported.
+  8. Headless wgpu smoke test: renders a scene to a 64×48 texture and compares
+     readback with CPU reference; on a machine with no adapter it prints a
+     skip message and returns without claiming a render.
+- Not covered by automated tests in this environment: real GPU adapter
+  execution (skipped: no adapter), winit window presentation (no display
+  server), GPU-vs-CPU full pixel equivalence, and GPU text/image draw pixels.
 
 ## 10. Phase status and failure modes
 
-Phase status: **not started**. Phase 5 begins after layout produces a stable
-box/paint interface.
+Phase status: **implemented for the documented Phase 5 scope** (2026-12-16).
+The CPU pipeline, PNG decoder, display list, dirty-region repaint, and
+pixel-readback tests run headlessly. The wgpu and winit paths compile and
+pass clippy, but were not executable on the build VM (no GPU adapter or
+display server). Known gaps are listed in [../KNOWN_GAPS.md](../KNOWN_GAPS.md).
 
 | Failure | Detection | Handling |
 | --- | --- | --- |
-| No GPU adapter/surface | Initialization error | Return typed error; app shows actionable failure, no fake rendering |
-| Surface lost/outdated | `wgpu` surface error | Reconfigure and retry within a bounded policy |
-| Device lost | Error scope/device event | Stop submission, report, attempt bounded reinitialization |
-| Shader/validation error | wgpu validation error | Defect: fail tests, fix shader/pipeline; diagnostic log |
-| Image decompression bomb | Decoder dimension/limit checks | Reject before large allocation; explicit decode error |
-| Unbounded glyph/texture cache | Memory benchmarks and counters | Bounded caches with eviction and diagnostics |
-| Continuous idle redraw | Idle CPU measurements | Event-driven frame scheduling; redraw only on damage |
-| Pixel differences from layout | Visual regression tests | Reconcile transforms/metrics; do not pin wrong output without review |
+| No GPU adapter/surface | `request_adapter` error | `GpuError::NoAdapter`; GPU test skips with a message; window returns error |
+| Surface lost/outdated | `CurrentSurfaceTexture::Lost/Outdated` | Reconfigure and request redraw |
+| Surface validation error | `CurrentSurfaceTexture::Validation` | Returned as `WindowError`; event loop exits |
+| Device/request failure | wgpu error | Typed `GpuError` with message |
+| Image decompression bomb | Dimension/pixel limits + output cap | Reject before large allocation |
+| Unsupported PNG feature | IHDR validation | `ImageError::Unsupported`, no pixels |
+| Missing glyph | `BuiltInFont::glyph_rows` | Not drawn; counted and sampled |
+| Missing image resource | `image: None` | Visible placeholder + diagnostic + counter |
+| Clip stack misuse | `clips_balanced` + rasterizer counters | Test assertion; counted overflows/underflows |
+| Atlas overflow | Bounds checks in `build_atlas` | Entry omitted; never garbage UVs |
+| Invalid scale/geometry | Validation/skip checks | Typed error or command skipped |

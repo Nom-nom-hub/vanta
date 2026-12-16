@@ -59,17 +59,18 @@ The ranking resolves design conflicts. Higher items win ties.
 Crates are created only when they contain real code. Planned crates are listed
 in the roadmap but are not represented by empty directories.
 
-### Active in Phases 1–4
+### Active in Phases 1–5
 
 | Crate | Path | Responsibility | Allowed dependencies |
 | --- | --- | --- | --- |
-| `vanta` | `/` (`src/lib.rs`) | Umbrella facade and integration surface. Re-exports the public API. Holds top-level integration tests and benchmarks. | `vanta-html`, `vanta-dom`, `vanta-css`, `vanta-style`, `vanta-layout` |
+| `vanta` | `/` (`src/lib.rs`) | Umbrella facade and integration surface. Re-exports the public API. Holds top-level integration tests and benchmarks. | `vanta-html`, `vanta-dom`, `vanta-css`, `vanta-style`, `vanta-layout`, `vanta-renderer` |
 | `vanta-core` | `crates/vanta-core` | Shared low-level value types: byte spans and source locations. | Rust standard library |
 | `vanta-dom` | `crates/vanta-dom` | Custom arena-backed document tree: nodes, elements, namespaced attributes, text, comments, doctypes, processing instructions, template fragments, document-tagged `NodeId` handles, read-only DOM views, traversal iterators, checked mutations, attributes/class list, document metadata, quirks mode, and event listener/dispatch foundation. | Rust standard library |
 | `vanta-html` | `crates/vanta-html` | Custom HTML input preprocessing, tokenizer (including processing instructions), full named character reference table, tree builder with error recovery (including templates, framesets, and SVG/MathML foreign content), iterative HTML serializer, fragment parsing with context rules, and `innerHTML`/`outerHTML` integration. | `vanta-core`, `vanta-dom` |
 | `vanta-css` | `crates/vanta-css` | CSS Syntax Level 3 preprocessing, tokenizer, component values, stylesheet/rule/declaration/at-rule parsing with recovery, An+B, selector parsing, specificity, and DOM selector matching with limits. | `vanta-core`, `vanta-dom` |
 | `vanta-style` | `crates/vanta-style` | `@media` subset, stylesheet/inline style conversion, cascade origins/importance/inline/specificity/order, inheritance, CSS-wide keywords, typed computed values for 53 supported longhands (including layout properties), and style computation. | `vanta-css`, `vanta-core`, `vanta-dom` |
 | `vanta-layout` | `crates/vanta-layout` | Box tree and box model, block flow and margin collapsing, inline formatting/line breaking/white-space, pluggable font metrics with built-in test metrics, relative/absolute/fixed positioning, flexbox for supported flex properties, overflow/scroll/clip metrics and offsets, basic paint order, layout diagnostics, box-tree snapshot. | `vanta-dom`, `vanta-style` |
+| `vanta-renderer` | `crates/vanta-renderer` | Display list from `LayoutTree::paint_order` (fills, borders, text runs, images/placeholders, balanced clips), CPU reference rasterizer with source-over alpha and stats, dirty-region repaint, built-in 5×7 ASCII bitmap font, in-house PNG/DEFLATE decoder with limits, wgpu headless + readback renderer, winit window runner, example viewer. `#![forbid(unsafe_code)]`; third-party crates are confined to this crate. | `vanta-layout`, `vanta-style`, `vanta-dom`, `wgpu 31.0.1`, `winit 0.30.13` |
 
 Dependency direction is one-way:
 
@@ -79,17 +80,23 @@ vanta (facade)
   ├── vanta-css  ──► vanta-dom ──► vanta-core
   ├── vanta-style ──► vanta-css ──► vanta-dom ──► vanta-core
   ├── vanta-layout ──► vanta-style, vanta-dom
+  ├── vanta-renderer ──► vanta-layout, vanta-style, vanta-dom
+  │                      └── wgpu 31.0.1, winit 0.30.13 (edge only)
   └── vanta-dom
 ```
 
-`vanta-dom` and `vanta-core` never depend on `vanta-html` or the facade.
-The workspace has **zero third-party crate dependencies**.
+`vanta-dom` and `vanta-core` never depend on `vanta-html`, the renderer, or
+the facade. Layout never depends on the renderer. The workspace has **two
+direct third-party dependencies** (`wgpu = "=31.0.1"`, `winit = "=0.30.13"`),
+both confined to `vanta-renderer`; `Cargo.lock` has 238 registry packages
+pulled by their feature sets. See [DEPENDENCIES.md](DEPENDENCIES.md) and
+ADR-0023 for purpose, licences, weight measurements, and open transitive
+audit items.
 
 ### Planned crates (not yet created)
 
 | Crate | Planned phase | Responsibility | Expected general-purpose dependencies |
 | --- | --- | --- | --- |
-| `vanta-renderer` | 5 | Display list, GPU pipeline, text and image drawing, clipping, compositing, dirty regions | `wgpu`, `winit` (edge crates only), layout/style/dom as inputs |
 | `vanta-js` | 6 | Custom JavaScript lexer, parser, AST, interpreter, runtime, event loop, bindings boundary | `vanta-dom` only through explicit binding interfaces |
 | `vanta-network` | 7 | URL, DNS, HTTP, TLS, loading, cache, cookies | Evaluated Rust HTTP/TLS crates at the edge |
 | `vanta-storage` | 8 | SQLite-backed profiles, history, bookmarks, settings, cache metadata, cookies | SQLite binding crate at the edge |
@@ -156,6 +163,23 @@ Phase 2 fragment and mutation path:
 The caller owns decoding bytes into text. Encoding sniffing and streaming
 network input are not part of Phases 1–2. The parser never fetches external
 resources, runs scripts, or resolves external entities.
+
+### Phase 5 paint path (active)
+
+```text
+caller-decoded HTML/CSS + LayoutTree (Phase 4)
+  -> build_display_list(tree, ImageTable)
+  -> DisplayList { viewport, background, FillRect/Border/TextRun/Image,
+                    balanced PushClip/PopClip, diagnostics }
+  -> CPU reference: Canvas::paint / paint_dirty (RGBA8, stats, damage repaint)
+  -> GPU headless: wgpu offscreen Rgba8Unorm texture -> readback pixels
+  -> GPU window: winit surface (Fifo present; event-driven redraw)
+```
+
+The renderer never parses HTML/CSS and never performs layout. Image bytes are
+decoded separately through `png::decode_png` into `ImageStore`; DOM elements
+are mapped to image resources by the caller via `ImageTable`. Full-browser
+resource loading and scripted navigation are later phases.
 
 ### Full-browser path (planned)
 
@@ -287,7 +311,7 @@ Security is ranked first and is detailed in [SECURITY.md](SECURITY.md) and
 | GPU driver or surface failure (planned) | Error results from wgpu/winit | Report to browser layer; fall back safely without faking content |
 | Storage corruption (planned) | SQLite integrity checks and migrations | Per-profile database; recover or disable affected feature with diagnostics |
 
-## 11. Phase 1 through Phase 4 scope and known limits
+## 11. Phase 1 through Phase 5 scope and known limits
 
 Phase 1 covers HTML tokenization, parsing, DOM construction, error recovery,
 and serialization. Phase 2 adds Rust-level DOM interfaces, traversal, checked
@@ -312,13 +336,16 @@ normal flow with `UnsupportedPositionSticky`. Scope and contracts are in
 [specs/04-layout.md](specs/04-layout.md), ADR-0014 through ADR-0017, and
 ADR-0018 through ADR-0021.
 
-Verification (2026-12-16): 161 workspace tests pass (including 9 Phase 4
-layout tests); the external WPT tree-construction probe reports 1973 total,
-1963 passed, 10 failed, and 0 skipped fragment tests (full documents
-1757/1767, fragments 206/206); the external CSS parsing probe reports 277
-total, 277 passed, 0 failed across 9 files with 14 files skipped for printed
-reasons. Benchmark numbers for HTML/DOM, CSS/style, and layout are in
-[PERFORMANCE.md](PERFORMANCE.md).
+Verification (2026-12-16): 180 workspace tests pass, 0 failed, 0 ignored
+(including 11 `vanta-renderer` unit tests and 8 Phase 5 integration tests);
+the external WPT tree-construction probe reports 1973 total, 1963 passed, 10
+failed, and 0 skipped fragment tests (full documents 1757/1767, fragments
+206/206); the external CSS parsing probe reports 277 total, 277 passed, 0
+failed across 9 files with 14 files skipped for printed reasons. Benchmark
+numbers for HTML/DOM, CSS/style, layout, and the Phase 5 CPU reference
+rasterizer are in [PERFORMANCE.md](PERFORMANCE.md). The wgpu headless and
+winit window paths compile and pass clippy, but were not executed on the
+build VM (no GPU adapter, no display server; ADR-0027).
 
 Known limits:
 
@@ -360,8 +387,16 @@ Known limits:
   relayout or layout conformance suite exists. Full details are in
   [KNOWN_GAPS.md](KNOWN_GAPS.md).
 - Style computation currently recomputes all connected elements on each call
-  and does not style detached nodes or template contents. Renderer,
-  JavaScript, networking, storage, browser UI, permissions, CSP, sandboxing,
+  and does not style detached nodes or template contents.
+- Renderer support is the documented Phase 5 scope only: CPU reference
+  rasterization (only paint path executed here), basic paint order from
+  layout, axis-aligned clipping and source-over alpha, 5×7 bitmap ASCII text
+  with non-ASCII not drawn/counted, PNG subset images without loading,
+  conservative dirty regions on the CPU path, and compile/lint-verified wgpu
+  headless + winit window paths that could not run on the build VM. Full
+  details are in [KNOWN_GAPS.md](KNOWN_GAPS.md) and
+  [specs/05-renderer.md](specs/05-renderer.md).
+- JavaScript, networking, storage, browser UI, permissions, CSP, sandboxing,
   and process isolation are planned phases and are not present.
 - Character encoding errors are not repaired by the HTML parser because input
   is already Unicode text.

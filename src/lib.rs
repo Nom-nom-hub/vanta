@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
 //! VANTA facade crate.
 //!
-//! This crate re-exports the active Phase 1 crates. Future subsystems are
-//! added as separate crates only when real implementations exist.
+//! This crate re-exports the active VANTA subsystem crates. Future subsystems
+//! are added as separate crates only when real implementations exist.
 
 pub use vanta_core as core;
 pub use vanta_css as css;
 pub use vanta_dom as dom;
 pub use vanta_html as html;
 pub use vanta_layout as layout;
+pub use vanta_renderer as renderer;
 pub use vanta_style as style;

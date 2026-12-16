@@ -1,9 +1,9 @@
-# Known Gaps — Phase 4
+# Known Gaps — Phase 5 (renderer) with Phase 1–4
 
-Status date: 2026-12-16. This file lists what Phase 4 layout and Phase 3
-CSS/style do not do, and where Phase 1–2 still has measured failures.
-Nothing here is claimed as working. Scope decisions are in ADR-0014 through
-ADR-0021.
+Status date: 2026-12-16. This file lists what the Phase 5 renderer, Phase 4
+layout, and Phase 3 CSS/style do not do, and where Phase 1–2 still has
+measured failures. Nothing here is claimed as working. Scope decisions are in
+ADR-0014 through ADR-0027.
 
 ## 1. Missing capabilities
 
@@ -18,9 +18,24 @@ ADR-0021.
 | Streaming | No incremental/pull HTML or CSS parser tied to network input. | Complete strings must be available; fragment and stylesheet parsing are synchronous. |
 | Sanitizer | Serialization, `innerHTML`, and `outerHTML` are not HTML sanitizers and make no safety guarantee for embedding output in HTML. CSS parsing is not a sanitizer either. | Do not treat output as sanitized HTML/CSS. |
 | Fuzzing/property tests | No cargo-fuzz targets or property test suite are present. | Panic freedom is covered by hand-written edge cases and external fixture probes, not exhaustive fuzzing. |
-| Later subsystems | Renderer, JavaScript, networking, storage, browser UI, CSP, permissions, sandboxing, and site isolation do not exist. Layout exists only for the documented Phase 4 scope; grid and sticky are gaps below. | Planned Phases 5–9; no compatibility claim exists. |
+| Later subsystems | The renderer exists for the documented Phase 5 scope only (see below); JavaScript, networking, storage, browser UI, CSP, permissions, sandboxing, and site isolation do not exist. Layout exists only for the documented Phase 4 scope; grid and sticky are gaps below. | Planned Phases 6–9; no compatibility claim exists. |
 
-## 2. Phase 4 layout gaps
+## 2. Phase 5 renderer gaps
+
+| Area | Gap | Effect |
+| --- | --- | --- |
+| GPU path verification | The wgpu headless renderer and the winit window path compile and pass clippy, but were not executed on the build VM: no wgpu adapter was available (`GpuError::NoAdapter`) and no display server exists. The GPU smoke test prints a skip and returns. | Shader execution, texture readback, atlas sampling, clipping in WGSL, surface configuration, and presentation are unverified at runtime; the CPU reference rasterizer is the only executed paint path. |
+| Text / fonts | Only printable ASCII (U+0020..=U+007E) has glyphs, from a first-party 5×7 bitmap scaled to `round(0.75 × font-size)` ink height with hard edges. Non-ASCII characters are not drawn and are counted in `missing_glyphs`. No font loading, system fonts, `@font-face`, font-family matching, shaping, bidi, kerning, ligatures, bold/italic rendering, text-decoration, subpixel positioning, font fallback, or antialiasing. Glyph advances follow `SimpleFontMetrics`, not real font metrics. | Non-Latin text renders no glyphs. Text is blocky bitmap output, not typographic quality. Complex scripts and mixed fonts are unsupported. |
+| Images | In-house PNG decoder supports only non-interlaced 8-bit grayscale/RGB/gray+alpha/RGBA and indexed 1/2/4/8-bit with `PLTE`/`tRNS`, filters 0–4. 16-bit depth, Adam7 interlacing, JPEG, GIF, WebP, SVG, animated images, and ICC/color management are unsupported (`ImageError::Unsupported` where applicable). No resource loading, fetch, caching, or `<img>` intrinsic-size layout exists; image resources are registered explicitly via `ImageId`/`ImageTable`. Images without resources draw a gray placeholder and emit `image-placeholder`. Canvas is laid out only as a normal CSS box, not a replaced element. PNG/inflate are not fuzzed yet. | Real web images cannot be loaded or decoded beyond the PNG subset. Pages without registered images show placeholders. |
+| Compositing and paint | Paint order is Phase 4's basic stacking order; no full CSS stacking order, `opacity` layers, transforms, blend modes, filters, rounded corners, paths, outlines, box-shadows, visibility/opacity handling, or background images/gradients. Backgrounds are solid fills over the border box with no `background-clip`/`background-origin`; borders are four solid color strips only. There is no CSS background propagation from `body` to the viewport (canvas defaults to opaque white). Inline box backgrounds use the union rectangle of fragments. No antialiasing. | Only simple solid-color pages paint accurately. Layered transparency beyond per-color alpha is not modeled. |
+| Clipping | Axis-aligned clip rectangles only, derived from Phase 4 `clip_rect` (padding box) and the viewport. No rounded clips, `clip-path`, border-radius clipping, `overflow: clip` margin nuances, or non-rectangular masks. The clip stack is precomputed cumulatively (effective depth ≤ 1 command frame) with a 256-entry rasterizer safety cap. | Clipping matches Phase 4's rectangular overflow model only. |
+| Dirty regions | `DamageTracker`/`DirtyRegion` and `Canvas::paint_dirty` exist and are measured on the CPU path, but layout emits no damage rectangles and the window path redraws the full list on every redraw request. Dirty paint replays the whole command list clipped to the damaged region; there are no retained layers or GPU partial repaint. Merging touching/overlapping rects over-damages; more than 64 rectangles merge into one bounding rectangle. | Only callers that supply their own accurate damage get partial repaint. Window redraws are full-frame. |
+| GPU implementation limits | The atlas is 2048×2048 RGBA8 and is rebuilt/uploaded every frame; glyphs or images that do not fit are omitted. Glyph quads approximate the CPU ink box without per-pixel CPU coverage; GPU text pixels are not verified against CPU output. No device-lost callback handling beyond surface statuses, no validation error scopes, no partial scissor redraw, no surface-format sRGB color conversion (a non-sRGB surface format is preferred; if only sRGB is available colors are written in sRGB-encoded space to an sRGB target), and no GPU memory/startup benchmarks. | Large images or large glyph sets can fail to draw on the GPU path; GPU visual output may differ from the CPU reference and is untested here. |
+| Window path | Event-driven redraw only on expose/resize/scale change; no incremental damage, input handling beyond close/resize, scrolling integration, clipboard, or browser chrome. Window path not executed on the build VM. | A real window could not be opened or visually inspected in this environment. |
+| Verification gaps | No visual regression baseline images, no GPU-vs-CPU full-frame pixel comparison, no idle CPU/wakeup measurement, no window startup test. Pixel assertions cover the CPU reference path on fixtures and direct display lists only. | Visual correctness is proven only for the asserted CPU pixels; no browser-comparison claim exists. |
+| Robustness and limits | PNG dimensions/pixels/encoded bytes and inflate output are bounded; the atlas is bounds-checked. Display-list command count and canvas dimensions are not capped beyond overflow checks, and renderer traversal of layout input is linear. | Hostile layout trees or huge canvas requests can still consume large memory; limits belong before browser exposure. |
+
+## 3. Phase 4 layout gaps
 
 | Area | Gap | Effect |
 | --- | --- | --- |
@@ -36,9 +51,9 @@ ADR-0021.
 | Relayout | Every `layout_document` call recomputes the whole tree from DOM + styles. No incremental relayout, dirty regions, or layout caching. | Correct for a fixed snapshot; performance work remains future work. |
 | Fonts/text | `SimpleFontMetrics` is a deterministic quarter-em table for tests; no font loading, system font matching, shaping, or glyph metrics exist. | Layout text widths are test metrics, not real font measurements. |
 
-## 3. Phase 3 CSS and style gaps
+## 4. Phase 3 CSS and style gaps
 
-### 3.1 CSS syntax and parser
+### 4.1 CSS syntax and parser
 
 - **Exact nested spans:** component values do not retain per-token spans.
   Top-level rule/declaration spans are exact, but constructs nested inside
@@ -63,7 +78,7 @@ ADR-0021.
   stylesheets and CSS Color 3/4/5 fixtures. This is not full WPT CSS or full
   CSS Syntax conformance.
 
-### 3.2 Selectors and matching
+### 4.2 Selectors and matching
 
 - **Unsupported selector features:** namespace prefixes, column combinator
   `||`, pseudo-elements (`::before` etc.), unknown pseudo-classes, and
@@ -95,7 +110,7 @@ ADR-0021.
   reflected on the next call, but there is no incremental invalidation or
   caching.
 
-### 3.3 Cascade, inheritance, and values
+### 4.3 Cascade, inheritance, and values
 
 - **CSS Color:** only 3/4/6/8-digit hex, comma and modern `rgb()`/`rgba()` and
   `hsl()`/`hsla()`, `transparent`, `currentColor`, and 22 named colors
@@ -129,7 +144,7 @@ ADR-0021.
   the block applies. Diagnostics are capped at 256 (shared default) with
   dropped counts reported in `Stylesheet`/`InlineStyle`/style results.
 
-### 3.4 Media queries
+### 4.4 Media queries
 
 - Supported media types: `all`, `screen`, `print`; other identifiers parse as
   `Unknown` and never match. Supported qualifiers: `not`, `only`; supported
@@ -144,7 +159,7 @@ ADR-0021.
   individual unknown features as false. This differs from browser behavior
   and is recorded as a gap.
 
-### 3.5 Style computation
+### 4.5 Style computation
 
 - Only elements connected to the document root are styled; detached nodes and
   template contents are skipped. No selector-based `querySelector` API is
@@ -159,7 +174,7 @@ ADR-0021.
   a full rule × element scan per call; large sheets/DOMs can be slow and are
   covered by benchmarks rather than an optimized matcher.
 
-## 4. External WPT tree-construction probe (Phase 1–2)
+## 5. External WPT tree-construction probe (Phase 1–2)
 
 Probe command (development-only, not part of `cargo test`):
 
@@ -186,7 +201,7 @@ and report fragment counts separately. The 10 remaining failures are:
 | `scripted_adoption01.dat#0`; `scripted_ark.dat#0`; `scripted_foster01.dat#0`, `#1`; `scripted_webkit01.dat#0`, `#1` | 6 | Require JavaScript execution / `document.write` during parsing. Out of Phase 2 scope. |
 | `webkit02.dat#44`–`#47` | 4 | Upstream experimental `<selectedcontent>` expectations not present in the reviewed live parsing specification. |
 
-## 5. External CSS parsing probe (Phase 3)
+## 6. External CSS parsing probe (Phase 3)
 
 Probe command (development-only, not part of `cargo test`):
 
@@ -230,7 +245,7 @@ Limits of this evidence:
   suite or a full CSS Syntax conformance run.
 - No claim of CSS Color 4/5 or browser-grade CSS compatibility is made.
 
-## 6. Serializer notes
+## 7. Serializer notes
 
 - **Doctype identifiers:** the serializer emits `<!DOCTYPE name>` only. Public
   and system identifiers remain in the DOM but are not emitted, matching the
@@ -255,7 +270,7 @@ Limits of this evidence:
   and case, implied elements, error recovery, escaping) means parse → serialize
   is canonical output, not a copy of malformed source.
 
-## 7. DOM and parser limits
+## 8. DOM and parser limits
 
 - `NodeId` is 8 bytes: a 64-bit packed handle with a document owner id in the
   high 32 bits and a one-based arena index in the low 32 bits. `Option<NodeId>`
@@ -293,7 +308,7 @@ Limits of this evidence:
 - Serialization deep-nesting evidence is a 4,000-element integration test; the
   serializer itself uses an explicit work stack.
 
-## 8. Measurement gaps
+## 9. Measurement gaps
 
 - `benches/phase1.rs` uses synthetic deterministic pages (33 B, 3,221 B,
   4,359 B malformed, and 275,001 B medium) on one shared cloud VM with two
@@ -308,6 +323,12 @@ Limits of this evidence:
   387 elements, 772 boxes; median 406,544.1 ns/op, 32.46 MiB/s), and
   `layout-inline-only` (80 B, 4 elements, 5 boxes; median 2,303.1 ns/op,
   33.13 MiB/s). No layout WPT/reftest corpus or memory counter exists.
+- `benches/phase5.rs` measures display-list build, CPU reference full paint,
+  and dirty-only paint on the `1024x768` viewport with the same tiny/medium
+  page generators (593 B / 13,837 B HTML). Numbers are in
+  `docs/PERFORMANCE.md`; the GPU and window paths have no benchmarks because
+  no adapter/display was available on the build VM. The dirty path still
+  traverses the whole display list and only culls rasterization.
 - There are no memory/allocation-counter, startup-time, or idle-CPU benchmarks.
   Tokenize/parse timings include result allocation and drop; style-medium
   includes full rule matching and style computation for all connected
@@ -316,9 +337,12 @@ Limits of this evidence:
 - Dominance/rule-filtering optimizations, caching, and invalidation have no
   benchmark before/after evidence yet and are not implemented.
 
-## 9. Verification not present yet
+## 10. Verification not present yet
 
 - No CI configuration is committed yet.
 - No fuzzing or property-based tests are active.
 - No browser harness, screenshot comparison, or webpage compatibility corpus
   exists yet, and no WPT/reftest layout conformance suite has been run.
+- The wgpu headless renderer and winit window path were compiled and linted
+  but not executed on the build VM (no GPU adapter, no display server); no
+  GPU-vs-CPU comparison or window visual check exists yet (ADR-0027).

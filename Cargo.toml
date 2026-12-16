@@ -6,6 +6,7 @@ members = [
     "crates/vanta-css",
     "crates/vanta-style",
     "crates/vanta-layout",
+    "crates/vanta-renderer",
 ]
 resolver = "2"
 
@@ -35,6 +36,11 @@ vanta-html = { path = "crates/vanta-html" }
 vanta-css = { path = "crates/vanta-css" }
 vanta-style = { path = "crates/vanta-style" }
 vanta-layout = { path = "crates/vanta-layout" }
+vanta-renderer = { path = "crates/vanta-renderer" }
+
+[profile.dev]
+# Keep debug artifacts compact; rendering tests build wgpu/winit once.
+debug = "line-tables-only"
 
 [[bench]]
 name = "phase1"
@@ -46,4 +52,8 @@ harness = false
 
 [[bench]]
 name = "phase4"
+harness = false
+
+[[bench]]
+name = "phase5"
 harness = false
