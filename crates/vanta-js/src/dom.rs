@@ -363,8 +363,12 @@ fn read_control_value(rt: &mut Runtime, doc: &Document, id: NodeId) -> Result<Va
         "textarea" => doc.text_content(id).ok().flatten().unwrap_or_default(),
         "select" => {
             let mut selected = None;
+            let mut first = None;
             for node in doc.descendants(id) {
                 if doc.is_element_named(node, Namespace::Html, "option") {
+                    if first.is_none() {
+                        first = Some(node);
+                    }
                     let is_selected = node_hidden_property(rt, node, "__vanta_selected")
                         .map(|value| value.truthy())
                         .unwrap_or_else(|| {
@@ -376,7 +380,7 @@ fn read_control_value(rt: &mut Runtime, doc: &Document, id: NodeId) -> Result<Va
                     }
                 }
             }
-            match selected {
+            match selected.or(first) {
                 Some(option) => doc
                     .get_attribute(option, "value")
                     .ok()
@@ -901,6 +905,161 @@ fn event_flag(
     Ok(Value::Bool(value))
 }
 
+#[derive(Clone)]
+enum LiveQuery {
+    ClassTokens(Vec<String>),
+    TagName(String),
+    Children,
+    ChildNodes,
+}
+
+fn live_nodes(doc: &Document, root: NodeId, query: &LiveQuery) -> Vec<NodeId> {
+    match query {
+        LiveQuery::ClassTokens(tokens) => {
+            if tokens.is_empty() {
+                return Vec::new();
+            }
+            doc.descendants(root)
+                .filter(|node| {
+                    doc.element_node(*node).is_some_and(|element| {
+                        let class = element.get_attribute("class").unwrap_or_default();
+                        tokens
+                            .iter()
+                            .all(|token| class.split_whitespace().any(|name| name == token))
+                    })
+                })
+                .collect()
+        }
+        LiveQuery::TagName(wanted) => doc
+            .descendants(root)
+            .filter(|node| {
+                doc.element_node(*node).is_some_and(|element| {
+                    wanted == "*" || element.local_name().eq_ignore_ascii_case(wanted)
+                })
+            })
+            .collect(),
+        LiveQuery::Children => doc.element_children(root).collect(),
+        LiveQuery::ChildNodes => doc.children(root).collect(),
+    }
+}
+
+fn live_collection(rt: &mut Runtime, root: NodeId, query: LiveQuery, class: &'static str) -> Value {
+    let query = Rc::new(query);
+    let target = rt.new_object();
+    target.borrow_mut().class = class.to_string();
+
+    let item_query = query.clone();
+    let item: NativeFn = Rc::new(move |rt, doc, _this, args| {
+        let index_value = args.first().cloned().unwrap_or(Value::Undefined);
+        let number = rt.js_to_number(doc, &index_value)?;
+        if !number.is_finite() || number < 0.0 {
+            return Ok(Value::Null);
+        }
+        let nodes = live_nodes(doc, root, &item_query);
+        Ok(nodes
+            .get(number.trunc() as usize)
+            .map_or(Value::Null, |node| {
+                Value::Object(node_wrapper_rc(rt, *node))
+            }))
+    });
+    let item_value = rt.make_native_function("item", 1, item);
+    target
+        .borrow_mut()
+        .define_property("item", Property::data_with(item_value, true, false, true));
+
+    if class == "HTMLCollection" {
+        let named_query = query.clone();
+        let named: NativeFn = Rc::new(move |rt, doc, _this, args| {
+            let name_value = args.first().cloned().unwrap_or(Value::Undefined);
+            let name = rt.js_to_string(doc, &name_value)?;
+            let nodes = live_nodes(doc, root, &named_query);
+            let by_id = nodes.iter().copied().find(|node| {
+                doc.element_node(*node).is_some_and(|element| {
+                    element.get_attribute("id").as_deref() == Some(name.as_str())
+                })
+            });
+            let found = by_id.or_else(|| {
+                nodes.iter().copied().find(|node| {
+                    doc.element_node(*node).is_some_and(|element| {
+                        element.get_attribute("name").as_deref() == Some(name.as_str())
+                    })
+                })
+            });
+            Ok(found.map_or(Value::Null, |node| Value::Object(node_wrapper_rc(rt, node))))
+        });
+        let named_value = rt.make_native_function("namedItem", 1, named);
+        target.borrow_mut().define_property(
+            "namedItem",
+            Property::data_with(named_value, true, false, true),
+        );
+    }
+
+    let each_query = query.clone();
+    let for_each: NativeFn = Rc::new(move |rt, doc, this, args| {
+        let callback = args.first().cloned().unwrap_or(Value::Undefined);
+        if !callback.is_callable() {
+            return Err(rt.type_error("forEach callback is not a function"));
+        }
+        let nodes = live_nodes(doc, root, &each_query);
+        for (index, node) in nodes.iter().enumerate() {
+            let value = Value::Object(node_wrapper_rc(rt, *node));
+            rt.call_value(
+                doc,
+                &callback,
+                Value::Undefined,
+                &[value, Value::Number(index as f64), this.clone()],
+            )?;
+        }
+        Ok(Value::Undefined)
+    });
+    let for_each_value = rt.make_native_function("forEach", 1, for_each);
+    target.borrow_mut().define_property(
+        "forEach",
+        Property::data_with(for_each_value, true, false, true),
+    );
+
+    let iter_query = query.clone();
+    let iterator: NativeFn = Rc::new(move |rt, doc, _this, _args| {
+        let items: Vec<Value> = live_nodes(doc, root, &iter_query)
+            .into_iter()
+            .map(|node| Value::Object(node_wrapper_rc(rt, node)))
+            .collect();
+        Ok(rt.make_iterator_value(items))
+    });
+    let iterator_value = rt.make_native_function("@@iterator", 0, iterator);
+    target.borrow_mut().define_property(
+        "@@iterator",
+        Property::data_with(iterator_value, true, false, true),
+    );
+
+    let get_query = query;
+    let get_trap: NativeFn = Rc::new(move |rt, doc, _this, args| {
+        let key_value = args.get(1).cloned().unwrap_or(Value::Undefined);
+        let key = rt.js_to_string(doc, &key_value)?;
+        if key == "length" {
+            let length = live_nodes(doc, root, &get_query).len();
+            return Ok(Value::Number(length as f64));
+        }
+        if let Ok(index) = key.parse::<usize>() {
+            let nodes = live_nodes(doc, root, &get_query);
+            if let Some(node) = nodes.get(index) {
+                return Ok(Value::Object(node_wrapper_rc(rt, *node)));
+            }
+        }
+        Ok(Value::Undefined)
+    });
+    let get_value = rt.make_native_function("get", 2, get_trap);
+    let mut handler = Object::new(Some(rt.object_proto()));
+    handler.set_data("get", get_value);
+    let mut proxy = Object::new(Some(rt.object_proto()));
+    proxy.class = class.to_string();
+    proxy.kind = ObjectKind::Proxy {
+        target,
+        handler: Rc::new(RefCell::new(handler)),
+    };
+    Value::Object(Rc::new(RefCell::new(proxy)))
+}
+
 fn install_node_proto(rt: &mut Runtime) {
     let proto = rt.intrinsics.node_proto.clone();
     define_accessor(
@@ -1104,13 +1263,14 @@ fn install_node_proto(rt: &mut Runtime) {
         rt,
         &proto,
         "children",
-        Some(Rc::new(|rt, doc, this, _args| {
+        Some(Rc::new(|rt, _doc, this, _args| {
             let id = extract_node(rt, &this)?;
-            let items: Vec<Value> = doc
-                .element_children(id)
-                .map(|child| Value::Object(node_wrapper_rc(rt, child)))
-                .collect();
-            Ok(rt.new_array_value(items))
+            Ok(live_collection(
+                rt,
+                id,
+                LiveQuery::Children,
+                "HTMLCollection",
+            ))
         })),
         None,
     );
@@ -1118,13 +1278,9 @@ fn install_node_proto(rt: &mut Runtime) {
         rt,
         &proto,
         "childNodes",
-        Some(Rc::new(|rt, doc, this, _args| {
+        Some(Rc::new(|rt, _doc, this, _args| {
             let id = extract_node(rt, &this)?;
-            let items: Vec<Value> = doc
-                .children(id)
-                .map(|child| Value::Object(node_wrapper_rc(rt, child)))
-                .collect();
-            Ok(rt.new_array_value(items))
+            Ok(live_collection(rt, id, LiveQuery::ChildNodes, "NodeList"))
         })),
         None,
     );
@@ -1362,11 +1518,39 @@ fn install_node_proto(rt: &mut Runtime) {
         &proto,
         "scrollIntoView",
         0,
-        Rc::new(|rt, doc, this, _args| {
+        Rc::new(|rt, doc, this, args| {
             let id = extract_node(rt, &this)?;
             if doc.node(id).is_none() {
                 return Err(rt.type_error("node is not in a document"));
             }
+            let block = match args.first() {
+                None | Some(Value::Undefined) | Some(Value::Null) => "start".to_string(),
+                Some(Value::Bool(true)) => "start".to_string(),
+                Some(Value::Bool(false)) => "end".to_string(),
+                Some(Value::Object(_)) => {
+                    let block_value = rt.get_property(doc, &args[0], "block")?;
+                    if block_value.is_undefined() {
+                        "start".to_string()
+                    } else {
+                        rt.js_to_string(doc, &block_value)?.to_ascii_lowercase()
+                    }
+                }
+                Some(_) => "start".to_string(),
+            };
+            let block = match block.as_str() {
+                "center" | "end" | "nearest" | "start" => block,
+                _ => "start".to_string(),
+            };
+            let request = rt.new_object();
+            request
+                .borrow_mut()
+                .set_data("node", Value::Object(node_wrapper_rc(rt, id)));
+            request.borrow_mut().set_data("block", Value::string(block));
+            let document = rt.document_object(doc);
+            document.borrow_mut().define_property(
+                "__vanta_pending_scroll_into_view",
+                Property::data_with(Value::Object(request), true, false, true),
+            );
             Ok(Value::Undefined)
         }),
     );
@@ -1378,18 +1562,15 @@ fn install_node_proto(rt: &mut Runtime) {
         Rc::new(|rt, doc, this, args| {
             let id = extract_node(rt, &this)?;
             for arg in args {
-                if arg.is_object() {
-                    let is_node = arg.as_object().is_some_and(|object| {
+                let node = if arg.is_object()
+                    && arg.as_object().is_some_and(|object| {
                         matches!(object.borrow().kind, ObjectKind::Host(HostObject::Node(_)))
-                    });
-                    if is_node {
-                        let child = extract_node(rt, arg)?;
-                        doc.append_child(id, child).map_err(|e| dom_error(rt, e))?;
-                        continue;
-                    }
-                }
-                let text = text_from_value(rt, doc, arg)?;
-                let node = doc.create_text(text).map_err(|e| dom_error(rt, e))?;
+                    }) {
+                    extract_node(rt, arg)?
+                } else {
+                    let text = text_from_value(rt, doc, arg)?;
+                    doc.create_text(text).map_err(|e| dom_error(rt, e))?
+                };
                 doc.append_child(id, node).map_err(|e| dom_error(rt, e))?;
             }
             Ok(Value::Undefined)
@@ -1426,27 +1607,113 @@ fn install_node_proto(rt: &mut Runtime) {
     define_method(
         rt,
         &proto,
+        "before",
+        0,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            let Some(parent) = doc.parent(id) else {
+                return Ok(Value::Undefined);
+            };
+            for arg in args {
+                let node = if arg.is_object()
+                    && arg.as_object().is_some_and(|object| {
+                        matches!(object.borrow().kind, ObjectKind::Host(HostObject::Node(_)))
+                    }) {
+                    extract_node(rt, arg)?
+                } else {
+                    let text = text_from_value(rt, doc, arg)?;
+                    doc.create_text(text).map_err(|e| dom_error(rt, e))?
+                };
+                if node == id {
+                    continue;
+                }
+                doc.insert_before(parent, node, id)
+                    .map_err(|e| dom_error(rt, e))?;
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "after",
+        0,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            let Some(parent) = doc.parent(id) else {
+                return Ok(Value::Undefined);
+            };
+            let reference = doc.next_sibling(id);
+            for arg in args {
+                let node = if arg.is_object()
+                    && arg.as_object().is_some_and(|object| {
+                        matches!(object.borrow().kind, ObjectKind::Host(HostObject::Node(_)))
+                    }) {
+                    extract_node(rt, arg)?
+                } else {
+                    let text = text_from_value(rt, doc, arg)?;
+                    doc.create_text(text).map_err(|e| dom_error(rt, e))?
+                };
+                if node == id {
+                    continue;
+                }
+                if let Some(reference) = reference {
+                    doc.insert_before(parent, node, reference)
+                        .map_err(|e| dom_error(rt, e))?;
+                } else {
+                    doc.append_child(parent, node)
+                        .map_err(|e| dom_error(rt, e))?;
+                }
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "replaceWith",
+        0,
+        Rc::new(|rt, doc, this, args| {
+            let id = extract_node(rt, &this)?;
+            let Some(parent) = doc.parent(id) else {
+                return Ok(Value::Undefined);
+            };
+            for arg in args {
+                let node = if arg.is_object()
+                    && arg.as_object().is_some_and(|object| {
+                        matches!(object.borrow().kind, ObjectKind::Host(HostObject::Node(_)))
+                    }) {
+                    extract_node(rt, arg)?
+                } else {
+                    let text = text_from_value(rt, doc, arg)?;
+                    doc.create_text(text).map_err(|e| dom_error(rt, e))?
+                };
+                if node == id {
+                    continue;
+                }
+                doc.insert_before(parent, node, id)
+                    .map_err(|e| dom_error(rt, e))?;
+            }
+            doc.remove_from_parent(id).map_err(|e| dom_error(rt, e))?;
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
         "getElementsByClassName",
         1,
         Rc::new(|rt, doc, this, args| {
             let id = extract_node(rt, &this)?;
             let value = args.first().cloned().unwrap_or(Value::Undefined);
             let wanted = text_from_value(rt, doc, &value)?;
-            let tokens: Vec<&str> = wanted.split_whitespace().collect();
-            let nodes: Vec<Value> = doc
-                .descendants(id)
-                .filter(|node| {
-                    doc.element_node(*node).is_some_and(|element| {
-                        let class = element.get_attribute("class").unwrap_or_default();
-                        !tokens.is_empty()
-                            && tokens
-                                .iter()
-                                .all(|token| class.split_whitespace().any(|name| name == *token))
-                    })
-                })
-                .map(|node| Value::Object(node_wrapper_rc(rt, node)))
-                .collect();
-            Ok(rt.new_array_value(nodes))
+            let tokens: Vec<String> = wanted.split_whitespace().map(str::to_string).collect();
+            Ok(live_collection(
+                rt,
+                id,
+                LiveQuery::ClassTokens(tokens),
+                "HTMLCollection",
+            ))
         }),
     );
     define_method(
@@ -1458,16 +1725,12 @@ fn install_node_proto(rt: &mut Runtime) {
             let id = extract_node(rt, &this)?;
             let value = args.first().cloned().unwrap_or(Value::Undefined);
             let wanted = text_from_value(rt, doc, &value)?.to_ascii_lowercase();
-            let nodes: Vec<Value> = doc
-                .descendants(id)
-                .filter(|node| {
-                    doc.element_node(*node).is_some_and(|element| {
-                        wanted == "*" || element.local_name().eq_ignore_ascii_case(&wanted)
-                    })
-                })
-                .map(|node| Value::Object(node_wrapper_rc(rt, node)))
-                .collect();
-            Ok(rt.new_array_value(nodes))
+            Ok(live_collection(
+                rt,
+                id,
+                LiveQuery::TagName(wanted),
+                "HTMLCollection",
+            ))
         }),
     );
     define_method(
@@ -1964,6 +2227,19 @@ fn install_document_proto(rt: &mut Runtime) {
     define_accessor(
         rt,
         &proto,
+        "head",
+        Some(Rc::new(|rt, doc, this, _args| {
+            validate_document_receiver(rt, doc, &this)?;
+            match find_head(doc) {
+                Some(head) => Ok(Value::Object(node_wrapper_rc(rt, head))),
+                None => Ok(Value::Null),
+            }
+        })),
+        None,
+    );
+    define_accessor(
+        rt,
+        &proto,
         "title",
         Some(Rc::new(|rt, doc, this, _args| {
             validate_document_receiver(rt, doc, &this)?;
@@ -2046,21 +2322,13 @@ fn install_document_proto(rt: &mut Runtime) {
             validate_document_receiver(rt, doc, &this)?;
             let value = args.first().cloned().unwrap_or(Value::Undefined);
             let wanted = text_from_value(rt, doc, &value)?;
-            let tokens: Vec<&str> = wanted.split_whitespace().collect();
-            let nodes: Vec<Value> = doc
-                .descendants(doc.root())
-                .filter(|node| {
-                    doc.element_node(*node).is_some_and(|element| {
-                        let class = element.get_attribute("class").unwrap_or_default();
-                        !tokens.is_empty()
-                            && tokens
-                                .iter()
-                                .all(|token| class.split_whitespace().any(|name| name == *token))
-                    })
-                })
-                .map(|node| Value::Object(node_wrapper_rc(rt, node)))
-                .collect();
-            Ok(rt.new_array_value(nodes))
+            let tokens: Vec<String> = wanted.split_whitespace().map(str::to_string).collect();
+            Ok(live_collection(
+                rt,
+                doc.root(),
+                LiveQuery::ClassTokens(tokens),
+                "HTMLCollection",
+            ))
         }),
     );
     define_method(
@@ -2072,16 +2340,12 @@ fn install_document_proto(rt: &mut Runtime) {
             validate_document_receiver(rt, doc, &this)?;
             let value = args.first().cloned().unwrap_or(Value::Undefined);
             let wanted = text_from_value(rt, doc, &value)?.to_ascii_lowercase();
-            let nodes: Vec<Value> = doc
-                .descendants(doc.root())
-                .filter(|node| {
-                    doc.element_node(*node).is_some_and(|element| {
-                        wanted == "*" || element.local_name().eq_ignore_ascii_case(&wanted)
-                    })
-                })
-                .map(|node| Value::Object(node_wrapper_rc(rt, node)))
-                .collect();
-            Ok(rt.new_array_value(nodes))
+            Ok(live_collection(
+                rt,
+                doc.root(),
+                LiveQuery::TagName(wanted),
+                "HTMLCollection",
+            ))
         }),
     );
     define_method(
@@ -2131,6 +2395,17 @@ fn install_document_proto(rt: &mut Runtime) {
             let node = doc
                 .create_element(Namespace::Html, name, Vec::new())
                 .map_err(|e| dom_error(rt, e))?;
+            Ok(Value::Object(node_wrapper_rc(rt, node)))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "createDocumentFragment",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            validate_document_receiver(rt, doc, &this)?;
+            let node = doc.create_fragment().map_err(|e| dom_error(rt, e))?;
             Ok(Value::Object(node_wrapper_rc(rt, node)))
         }),
     );
@@ -2317,6 +2592,12 @@ fn find_body(doc: &Document) -> Option<NodeId> {
     let html = doc.document_element()?;
     doc.descendants(html)
         .find(|node| doc.is_element_named(*node, Namespace::Html, "body"))
+}
+
+fn find_head(doc: &Document) -> Option<NodeId> {
+    let html = doc.document_element()?;
+    doc.descendants(html)
+        .find(|node| doc.is_element_named(*node, Namespace::Html, "head"))
 }
 
 fn matches_selector(
@@ -3044,6 +3325,114 @@ impl Runtime {
     /// Reads the live checked state of a checkbox or radio input.
     pub fn control_checked(&mut self, doc: &Document, node: NodeId) -> bool {
         read_checked(self, doc, node)
+    }
+
+    /// Collects successful form control name/value pairs in document order.
+    pub fn form_pairs(&mut self, doc: &Document, form: NodeId) -> Vec<(String, String)> {
+        let mut pairs = Vec::new();
+        for node in form_controls(doc, form) {
+            let tag = element_tag_name(doc, node);
+            if !matches!(tag.as_str(), "input" | "textarea" | "select") {
+                continue;
+            }
+            if doc.has_attribute(node, "disabled").unwrap_or(false) {
+                continue;
+            }
+            let Some(name) = doc
+                .get_attribute(node, "name")
+                .ok()
+                .flatten()
+                .filter(|name| !name.is_empty())
+            else {
+                continue;
+            };
+            let kind = if tag == "input" {
+                doc.get_attribute(node, "type")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "text".to_string())
+                    .to_ascii_lowercase()
+            } else {
+                tag.clone()
+            };
+            if matches!(
+                kind.as_str(),
+                "submit" | "button" | "reset" | "file" | "image"
+            ) {
+                continue;
+            }
+            let value = if matches!(kind.as_str(), "checkbox" | "radio") {
+                if !self.control_checked(doc, node) {
+                    continue;
+                }
+                doc.get_attribute(node, "value")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "on".to_string())
+            } else {
+                self.control_value(doc, node).unwrap_or_default()
+            };
+            pairs.push((name, value));
+        }
+        pairs
+    }
+
+    /// Resolves a `FormData(form)` argument into name/value pairs.
+    pub fn form_data_entries(
+        &mut self,
+        doc: &Document,
+        value: &Value,
+    ) -> Result<Vec<(String, String)>, JsError> {
+        if value.is_null() || value.is_undefined() {
+            return Ok(Vec::new());
+        }
+        let node = extract_node(self, value)?;
+        if !doc.is_element_named(node, Namespace::Html, "form") {
+            return Err(self.type_error("FormData argument must be a form element"));
+        }
+        Ok(self.form_pairs(doc, node))
+    }
+
+    /// Takes a queued `scrollIntoView` request, if any.
+    pub fn take_pending_scroll_into_view(&mut self, doc: &Document) -> Option<(NodeId, String)> {
+        let document = self.document_object(doc);
+        let pending = {
+            let mut borrow = document.borrow_mut();
+            let value = match borrow.own_property("__vanta_pending_scroll_into_view") {
+                Some(Property {
+                    kind: PropertyKind::Data { value, .. },
+                    ..
+                }) => Some(value.clone()),
+                _ => None,
+            };
+            if value.is_some() {
+                borrow.remove_own("__vanta_pending_scroll_into_view");
+            }
+            value
+        }?;
+        let Value::Object(request) = pending else {
+            return None;
+        };
+        let (node_value, block) = {
+            let borrow = request.borrow();
+            let node_value = match borrow.own_property("node") {
+                Some(Property {
+                    kind: PropertyKind::Data { value, .. },
+                    ..
+                }) => value.clone(),
+                _ => return None,
+            };
+            let block = match borrow.own_property("block") {
+                Some(Property {
+                    kind: PropertyKind::Data { value, .. },
+                    ..
+                }) => value.primitive_to_string(),
+                _ => "start".to_string(),
+            };
+            (node_value, block)
+        };
+        let node = extract_node(self, &node_value).ok()?;
+        Some((node, block))
     }
 
     /// Takes the form queued by an un-prevented `submit` event, if any.

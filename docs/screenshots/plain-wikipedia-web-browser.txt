@@ -2,28 +2,26 @@ vanta-headless summary
 requested_url: https://en.wikipedia.org/wiki/Web_browser
 outcome: ok
 viewport: 1024x768 scale=1
-elapsed_ms: 864.837
+elapsed_ms: 944.234
 final_url: https://en.wikipedia.org/wiki/Web_browser
 http_status: 200
 title: Web browser - Wikipedia
-dom_node_count: 7679
-dom_arena_slots: 7679
+dom_node_count: 7682
+dom_arena_slots: 7682
 body_bytes: 421856
-timing_dns_ms: 2.792
-timing_connect_ms: 7.064
-timing_tls_ms: 5.497
+timing_dns_ms: 3.448
+timing_connect_ms: 7.302
+timing_tls_ms: 5.746
 timing_write_ms: 0.006
-timing_read_ms: 6.246
-timing_request_total_ms: 21.662
+timing_read_ms: 6.117
+timing_request_total_ms: 21.931
 author_stylesheets_fetched: 2
 page_stylesheets_total: 14 (user-agent + inline + fetched)
 images_loaded: 23
 fonts_loaded: 0
 embedded_default_fonts: ready
 css_diagnostics: 276
-layout_diagnostics: 2
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967384@1:88)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294968666@1:1370)) }
+layout_diagnostics: 0
 scripts_total: 5
 scripts_executed: 4
   script[0]: kind=inline executed=true bytes=5444 url=- skip_reason=-
@@ -46,7 +44,7 @@ html_errors: 15 (dropped=0)
 console_entries: 0
 uncaught_errors: 0
 render: painted=true full=true damage_rects=1 canvas=1024x768
-render_pixels_written: 2418590
+render_pixels_written: 2420122
 png_path: docs/screenshots/plain-wikipedia-web-browser.png
 png_dimensions: 1024x768
 png_bytes: 3146804

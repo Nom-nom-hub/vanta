@@ -231,8 +231,14 @@ pub enum SpecifiedGridBreadth {
     Length(SpecifiedLengthPercentage),
     /// Fractional unit.
     Fr(f32),
-    /// `auto` (or min/max-content).
+    /// `auto`.
     Auto,
+    /// `min-content`.
+    MinContent,
+    /// `max-content`.
+    MaxContent,
+    /// `fit-content(<length-percentage>)`.
+    FitContent(SpecifiedLengthPercentage),
     /// `minmax(min, max)`.
     MinMax(Box<SpecifiedGridBreadth>, Box<SpecifiedGridBreadth>),
 }
@@ -260,6 +266,12 @@ pub enum GridBreadth {
     Fr(f32),
     /// `auto`.
     Auto,
+    /// `min-content`.
+    MinContent,
+    /// `max-content`.
+    MaxContent,
+    /// `fit-content(<length-percentage>)`.
+    FitContent(ComputedLengthPercentage),
     /// `minmax(min, max)`.
     MinMax(Box<GridBreadth>, Box<GridBreadth>),
 }
@@ -3200,14 +3212,27 @@ fn split_top_level_slashes(values: &[ComponentValue]) -> Vec<&[ComponentValue]> 
     segments
 }
 
+fn parse_non_negative_length_percentage(
+    value: SpecifiedLengthPercentage,
+) -> Option<SpecifiedLengthPercentage> {
+    if matches!(value, SpecifiedLengthPercentage::Length(length) if length.value < 0.0)
+        || matches!(value, SpecifiedLengthPercentage::Percent(percent) if percent < 0.0)
+    {
+        None
+    } else {
+        Some(value)
+    }
+}
+
 fn parse_grid_breadth(component: &ComponentValue) -> Option<SpecifiedGridBreadth> {
     match component {
         ComponentValue::Token(TokenKind::Ident(name)) => {
             let lower = name.to_ascii_lowercase();
-            if matches!(lower.as_str(), "auto" | "min-content" | "max-content") {
-                Some(SpecifiedGridBreadth::Auto)
-            } else {
-                None
+            match lower.as_str() {
+                "auto" => Some(SpecifiedGridBreadth::Auto),
+                "min-content" => Some(SpecifiedGridBreadth::MinContent),
+                "max-content" => Some(SpecifiedGridBreadth::MaxContent),
+                _ => None,
             }
         }
         ComponentValue::Token(TokenKind::Dimension { value, unit, .. })
@@ -3216,6 +3241,16 @@ fn parse_grid_breadth(component: &ComponentValue) -> Option<SpecifiedGridBreadth
             (*value).is_finite().then_some(())?;
             let value = *value as f32;
             (value >= 0.0).then_some(SpecifiedGridBreadth::Fr(value))
+        }
+        ComponentValue::Function { name, values } if name.eq_ignore_ascii_case("fit-content") => {
+            let components = non_whitespace(trim_whitespace(values));
+            if components.len() != 1 {
+                return None;
+            }
+            let value = parse_length_percentage_component(components[0])?;
+            Some(SpecifiedGridBreadth::FitContent(
+                parse_non_negative_length_percentage(value)?,
+            ))
         }
         ComponentValue::Function { name, values } if name.eq_ignore_ascii_case("minmax") => {
             let segments = split_top_level_commas(trim_whitespace(values));
@@ -3230,12 +3265,9 @@ fn parse_grid_breadth(component: &ComponentValue) -> Option<SpecifiedGridBreadth
         }
         other => {
             let value = parse_length_percentage_component(other)?;
-            if matches!(value, SpecifiedLengthPercentage::Length(length) if length.value < 0.0)
-                || matches!(value, SpecifiedLengthPercentage::Percent(percent) if percent < 0.0)
-            {
-                return None;
-            }
-            Some(SpecifiedGridBreadth::Length(value))
+            Some(SpecifiedGridBreadth::Length(
+                parse_non_negative_length_percentage(value)?,
+            ))
         }
     }
 }

@@ -93,7 +93,7 @@ fn syntax_errors_are_negative_tested() {
         ("var x = 0b102;", ""),
         ("x => {", "unterminated"),
         ("import x from \"y\";", "import"),
-        ("var n = 1n;", ""),
+        ("var n = 1.5n;", ""),
     ];
     for (source_text, fragment) in cases {
         let source = SourceFile::new("negative.js", *source_text);

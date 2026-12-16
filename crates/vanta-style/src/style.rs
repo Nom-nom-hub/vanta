@@ -1971,6 +1971,11 @@ fn resolve_grid_breadth(
         )),
         SpecifiedGridBreadth::Fr(value) => GridBreadth::Fr(*value),
         SpecifiedGridBreadth::Auto => GridBreadth::Auto,
+        SpecifiedGridBreadth::MinContent => GridBreadth::MinContent,
+        SpecifiedGridBreadth::MaxContent => GridBreadth::MaxContent,
+        SpecifiedGridBreadth::FitContent(value) => GridBreadth::FitContent(
+            resolve_length_percentage(*value, font_size, root_font_size, media),
+        ),
         SpecifiedGridBreadth::MinMax(min, max) => GridBreadth::MinMax(
             Box::new(resolve_grid_breadth(min, font_size, root_font_size, media)),
             Box::new(resolve_grid_breadth(max, font_size, root_font_size, media)),

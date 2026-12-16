@@ -73,6 +73,11 @@ produces pixels or typed errors. It is `#![forbid(unsafe_code)]`; `wgpu` and
     Input over limits, bad signature, truncation, bad CRC/framing, unknown
     critical chunks, invalid palette/filter, and inflate errors return typed
     `ImageError` values.
+  - Phase 10 adds in-house baseline JPEG, first-frame GIF, SVG-for-`<img>`,
+    and WebP container validation; Phase 15 adds lossy VP8 (including `VP8X`
+    + uncompressed `ALPH`); Phase 17 adds VP8L lossless (transforms, LZ77,
+    color cache, meta-Huffman groups) and VP8L-compressed `ALPH` method 1.
+    Animated WebP and `ALPH` preprocessing remain typed `Unsupported` errors.
   - `ImageStore` owns decoded `Image` values and returns `ImageId` handles;
     `ImageTable` maps DOM `NodeId` (image element) to `ImageId` for the
     display-list builder. The renderer never reads files or URLs.

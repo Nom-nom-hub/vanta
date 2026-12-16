@@ -2,19 +2,19 @@ vanta-headless summary
 requested_url: https://www.rust-lang.org/
 outcome: ok
 viewport: 1024x768 scale=1
-elapsed_ms: 2086.082
+elapsed_ms: 2498.020
 final_url: https://rust-lang.org/
 http_status: 200
 title: Rust Programming Language
 dom_node_count: 639
 dom_arena_slots: 639
 body_bytes: 18595
-timing_dns_ms: 14.388
-timing_connect_ms: 22.349
-timing_tls_ms: 19.323
-timing_write_ms: 0.025
-timing_read_ms: 12.456
-timing_request_total_ms: 51.555
+timing_dns_ms: 23.638
+timing_connect_ms: 22.539
+timing_tls_ms: 19.363
+timing_write_ms: 0.011
+timing_read_ms: 14.828
+timing_request_total_ms: 63.623
 author_stylesheets_fetched: 4
 page_stylesheets_total: 5 (user-agent + inline + fetched)
 images_loaded: 13

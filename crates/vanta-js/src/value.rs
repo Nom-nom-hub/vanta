@@ -80,14 +80,20 @@ impl Value {
     #[must_use]
     pub fn is_callable(&self) -> bool {
         match self {
-            Self::Object(obj) => {
-                let borrow = obj.borrow();
-                matches!(
-                    borrow.kind,
-                    ObjectKind::Native(_) | ObjectKind::Function(_) | ObjectKind::Bound(_)
-                )
-            }
+            Self::Object(obj) => obj.borrow().is_callable(),
             _ => false,
+        }
+    }
+
+    /// Returns the integer payload when this value is a `BigInt`.
+    #[must_use]
+    pub fn as_bigint(&self) -> Option<i128> {
+        match self {
+            Self::Object(obj) => match obj.borrow().kind {
+                ObjectKind::BigInt(value) => Some(value),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -99,7 +105,10 @@ impl Value {
             Self::Bool(value) => *value,
             Self::Number(value) => *value != 0.0 && !value.is_nan(),
             Self::String(value) => !value.is_empty(),
-            Self::Object(_) => true,
+            Self::Object(obj) => match obj.borrow().kind {
+                ObjectKind::BigInt(value) => value != 0,
+                _ => true,
+            },
         }
     }
 
@@ -113,10 +122,12 @@ impl Value {
             Self::Number(_) => "number",
             Self::String(_) => "string",
             Self::Object(obj) => {
-                if obj.borrow().is_callable() {
-                    "function"
-                } else {
-                    "object"
+                let borrow = obj.borrow();
+                match &borrow.kind {
+                    ObjectKind::BigInt(_) => "bigint",
+                    _ if borrow.class == "Symbol" => "symbol",
+                    _ if borrow.is_callable() => "function",
+                    _ => "object",
                 }
             }
         }
@@ -132,7 +143,10 @@ impl Value {
             Self::Bool(value) => if *value { "true" } else { "false" }.to_string(),
             Self::Number(value) => number_to_string(*value),
             Self::String(value) => value.to_string(),
-            Self::Object(_) => "[object Object]".to_string(),
+            Self::Object(obj) => match obj.borrow().kind {
+                ObjectKind::BigInt(value) => value.to_string(),
+                _ => "[object Object]".to_string(),
+            },
         }
     }
 
@@ -154,7 +168,10 @@ impl fmt::Debug for Value {
             Self::Bool(value) => write!(f, "{value}"),
             Self::Number(value) => write!(f, "{}", number_to_string(*value)),
             Self::String(value) => write!(f, "{value:?}"),
-            Self::Object(_) => write!(f, "[object]"),
+            Self::Object(obj) => match obj.borrow().kind {
+                ObjectKind::BigInt(value) => write!(f, "{value}n"),
+                _ => write!(f, "[object]"),
+            },
         }
     }
 }
@@ -351,6 +368,39 @@ pub struct PromiseReaction {
     pub result: ObjRef,
 }
 
+/// Typed-array element kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedArrayKind {
+    /// 8-bit unsigned integers.
+    Uint8,
+    /// 32-bit signed integers.
+    Int32,
+    /// 64-bit IEEE-754 floats.
+    Float64,
+}
+
+impl TypedArrayKind {
+    /// Element size in bytes.
+    #[must_use]
+    pub const fn element_size(self) -> usize {
+        match self {
+            Self::Uint8 => 1,
+            Self::Int32 => 4,
+            Self::Float64 => 8,
+        }
+    }
+
+    /// Constructor / class name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Uint8 => "Uint8Array",
+            Self::Int32 => "Int32Array",
+            Self::Float64 => "Float64Array",
+        }
+    }
+}
+
 /// Object kind-specific payloads.
 pub enum ObjectKind {
     /// Ordinary object.
@@ -359,6 +409,41 @@ pub enum ObjectKind {
     Array {
         /// Array length.
         length: u32,
+    },
+    /// Primitive `BigInt` value represented by a wrapper object so the Phase 6
+    /// value enum stays unchanged. Arithmetic and `typeof` special-case it.
+    BigInt(i128),
+    /// `ArrayBuffer` raw bytes.
+    ArrayBuffer {
+        /// Shared byte storage.
+        data: Rc<RefCell<Vec<u8>>>,
+    },
+    /// Typed-array view over an `ArrayBuffer`.
+    TypedArray {
+        /// Element type.
+        kind: TypedArrayKind,
+        /// Backing `ArrayBuffer` object.
+        buffer: ObjRef,
+        /// Byte offset into the buffer.
+        byte_offset: usize,
+        /// Number of elements.
+        length: usize,
+    },
+    /// `DataView` over an `ArrayBuffer`.
+    DataView {
+        /// Backing `ArrayBuffer` object.
+        buffer: ObjRef,
+        /// Byte offset into the buffer.
+        byte_offset: usize,
+        /// View length in bytes.
+        byte_length: usize,
+    },
+    /// `Proxy` wrapper around a target and handler.
+    Proxy {
+        /// Wrapped target object.
+        target: ObjRef,
+        /// Trap handler object.
+        handler: ObjRef,
     },
     /// Native built-in function.
     Native(NativeFunction),
@@ -434,10 +519,11 @@ impl Object {
     /// Returns true when this is a callable object.
     #[must_use]
     pub fn is_callable(&self) -> bool {
-        matches!(
-            self.kind,
-            ObjectKind::Native(_) | ObjectKind::Function(_) | ObjectKind::Bound(_)
-        )
+        match &self.kind {
+            ObjectKind::Native(_) | ObjectKind::Function(_) | ObjectKind::Bound(_) => true,
+            ObjectKind::Proxy { target, .. } => target.borrow().is_callable(),
+            _ => false,
+        }
     }
 
     /// Returns the own property entry by name.
@@ -521,6 +607,8 @@ pub struct Intrinsics {
     pub document_proto: ObjRef,
     /// `RegExp.prototype`
     pub regexp_proto: ObjRef,
+    /// `BigInt.prototype`
+    pub bigint_proto: ObjRef,
 }
 
 /// Helper to create a plain native function object with a prototype.
@@ -536,4 +624,102 @@ pub fn make_native(name: &str, length: usize, prototype: Option<ObjRef>, func: N
     object.set_data("name", Value::string(name));
     object.set_data("length", Value::Number(length as f64));
     Rc::new(RefCell::new(object))
+}
+
+/// Parses a string as a `BigInt` in base 10 (or an explicit radix).
+///
+/// # Errors
+/// Returns a short reason when the text is not a valid integer or exceeds the
+/// supported 128-bit signed range.
+pub fn parse_bigint_text(text: &str) -> Result<i128, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    let (negative, rest) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    if rest.is_empty() {
+        return Err("Cannot convert value to a BigInt".to_string());
+    }
+    let (radix, digits) = if let Some(rest) = rest.strip_prefix("0x").or(rest.strip_prefix("0X")) {
+        (16, rest)
+    } else if let Some(rest) = rest.strip_prefix("0b").or(rest.strip_prefix("0B")) {
+        (2, rest)
+    } else if let Some(rest) = rest.strip_prefix("0o").or(rest.strip_prefix("0O")) {
+        (8, rest)
+    } else {
+        (10, rest)
+    };
+    if digits.is_empty() {
+        return Err("Cannot convert value to a BigInt".to_string());
+    }
+    let magnitude = i128::from_str_radix(digits, radix)
+        .map_err(|_| "BigInt value exceeds the supported 128-bit range".to_string())?;
+    if negative {
+        magnitude
+            .checked_neg()
+            .ok_or_else(|| "BigInt value exceeds the supported 128-bit range".to_string())
+    } else {
+        Ok(magnitude)
+    }
+}
+
+/// Formats a `BigInt` in the given radix (2..=36).
+#[must_use]
+pub fn format_bigint(value: i128, radix: u32) -> Option<String> {
+    if !(2..=36).contains(&radix) {
+        return None;
+    }
+    if radix == 10 {
+        return Some(value.to_string());
+    }
+    let mut magnitude = value.unsigned_abs();
+    if magnitude == 0 {
+        return Some("0".to_string());
+    }
+    let digits = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut out = Vec::new();
+    while magnitude > 0 {
+        let digit = (magnitude % u128::from(radix)) as usize;
+        out.push(digits[digit] as char);
+        magnitude /= u128::from(radix);
+    }
+    if value < 0 {
+        out.push('-');
+    }
+    out.reverse();
+    Some(out.into_iter().collect())
+}
+
+/// `BigInt.asIntN(bits, value)` for up to 128 bits.
+#[must_use]
+pub fn bigint_as_int_n(bits: u32, value: i128) -> i128 {
+    if bits == 0 {
+        return 0;
+    }
+    if bits >= 128 {
+        return value;
+    }
+    let modulus = 1i128 << bits;
+    let masked = value.rem_euclid(modulus);
+    if masked >= (modulus >> 1) {
+        masked - modulus
+    } else {
+        masked
+    }
+}
+
+/// `BigInt.asUintN(bits, value)` for up to 128 bits.
+#[must_use]
+pub fn bigint_as_uint_n(bits: u32, value: i128) -> i128 {
+    if bits == 0 {
+        return 0;
+    }
+    if bits >= 127 {
+        return value;
+    }
+    let modulus = 1i128 << bits;
+    value.rem_euclid(modulus)
 }

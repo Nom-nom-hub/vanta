@@ -190,6 +190,7 @@ pub fn layout_document_with_media(
         engine.layout_out_of_flow()?;
         engine.compute_overflow_metrics();
         engine.apply_scroll_offsets();
+        engine.apply_sticky_offsets();
         dedup_diagnostics(&mut engine.diagnostics);
         let paint_order = engine.compute_paint_order();
         Ok(LayoutTree {
@@ -1874,10 +1875,7 @@ impl Engine<'_> {
                     BoxKind::Text | BoxKind::AnonymousBlock
                 )
                 || self.boxes[id.0].node.is_none()
-                || !matches!(
-                    self.boxes[id.0].style.position,
-                    Position::Relative | Position::Sticky
-                )
+                || self.boxes[id.0].style.position != Position::Relative
             {
                 continue;
             }
@@ -1912,6 +1910,106 @@ impl Engine<'_> {
         out.push(id);
         for child in &self.boxes[id.0].children {
             self.collect_preorder(*child, out);
+        }
+    }
+
+    fn apply_sticky_offsets(&mut self) {
+        let Some(root) = self.root else {
+            return;
+        };
+        let mut order = Vec::new();
+        self.collect_preorder(root, &mut order);
+        for id in order {
+            let layout_box = &self.boxes[id.0];
+            if layout_box.out_of_flow
+                || matches!(layout_box.kind, BoxKind::Text | BoxKind::AnonymousBlock)
+                || layout_box.node.is_none()
+                || layout_box.style.position != Position::Sticky
+            {
+                continue;
+            }
+            let rect = layout_box.border_box;
+            if rect.width <= 0.0 && rect.height <= 0.0 {
+                continue;
+            }
+            let style = layout_box.style.clone();
+            let cb = self.relative_containing_block(id);
+            let left_inset = resolve_lpa(style.inset.left, cb.width);
+            let right_inset = resolve_lpa(style.inset.right, cb.width);
+            let top_inset = resolve_lpa(style.inset.top, cb.height);
+            let bottom_inset = resolve_lpa(style.inset.bottom, cb.height);
+
+            // Sticky offsets are relative to the nearest scrollport, or the
+            // viewport when no ancestor clips/scrolls.
+            let mut scrollport = Rect::new(0.0, 0.0, self.viewport.width, self.viewport.height);
+            let mut ancestor = self.boxes[id.0].parent;
+            while let Some(parent_id) = ancestor {
+                let parent = &self.boxes[parent_id.0];
+                if !matches!(parent.kind, BoxKind::Inline | BoxKind::Text)
+                    && (parent.overflow_x != Overflow::Visible
+                        || parent.overflow_y != Overflow::Visible)
+                {
+                    scrollport = parent.padding_box;
+                    break;
+                }
+                ancestor = parent.parent;
+            }
+
+            // Constraint rectangle: the content box of the nearest block
+            // container ancestor. The sticky box may not leave it.
+            let mut containing = None;
+            let mut block_ancestor = self.boxes[id.0].parent;
+            while let Some(parent_id) = block_ancestor {
+                let parent = &self.boxes[parent_id.0];
+                if !matches!(parent.kind, BoxKind::Inline | BoxKind::Text) {
+                    containing = Some(parent.content_box);
+                    break;
+                }
+                block_ancestor = parent.parent;
+            }
+            let containing = containing
+                .unwrap_or_else(|| Rect::new(0.0, 0.0, self.viewport.width, self.viewport.height));
+
+            let mut dx = 0.0_f32;
+            let mut dy = 0.0_f32;
+            if let Some(top) = top_inset {
+                let threshold = scrollport.y + top;
+                if rect.y < threshold {
+                    dy = threshold - rect.y;
+                }
+            } else if let Some(bottom) = bottom_inset {
+                let threshold = scrollport.bottom() - bottom;
+                if rect.bottom() > threshold {
+                    dy = threshold - rect.bottom();
+                }
+            }
+            if let Some(left) = left_inset {
+                let threshold = scrollport.x + left;
+                if rect.x < threshold {
+                    dx = threshold - rect.x;
+                }
+            } else if let Some(right) = right_inset {
+                let threshold = scrollport.right() - right;
+                if rect.right() > threshold {
+                    dx = threshold - rect.right();
+                }
+            }
+
+            if dy != 0.0 {
+                let min_y = containing.y;
+                let max_y = containing.bottom() - rect.height;
+                let target_y = (rect.y + dy).clamp(min_y.min(max_y), min_y.max(max_y));
+                dy = target_y - rect.y;
+            }
+            if dx != 0.0 {
+                let min_x = containing.x;
+                let max_x = containing.right() - rect.width;
+                let target_x = (rect.x + dx).clamp(min_x.min(max_x), min_x.max(max_x));
+                dx = target_x - rect.x;
+            }
+            if dx != 0.0 || dy != 0.0 {
+                self.translate_inflow_subtree(id, dx, dy);
+            }
         }
     }
 

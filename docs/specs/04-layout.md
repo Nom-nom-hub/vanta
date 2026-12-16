@@ -47,19 +47,22 @@ through their public APIs and is `#![forbid(unsafe_code)]`.
   center; `text-align: justify` falls back to start with a diagnostic.
   Line boxes shorten and wrap beside active floats. `vertical-align`
   supports baseline/top/middle/bottom/text-top/text-bottom/sub/super and
-  length/percentage shifts for inline text and atomic boxes. Simple block
-  children inside an inline element convert to inline-block without a
-  diagnostic. Text advance widths and line heights come from the injected
-  `FontMetrics` trait. `SimpleFontMetrics` is a deterministic built-in table
-  for tests.
+  length/percentage shifts for inline text and atomic boxes. Phase 17 splits
+  inline boxes around block-level descendants, hoisting the block into parent
+  block flow and keeping before/after inline fragments; common block-inside-
+  inline markup no longer emits `UnsupportedBlockInsideInline`. Text advance
+  widths and line heights come from the injected `FontMetrics` trait.
+  `SimpleFontMetrics` is a deterministic built-in table for tests.
 - **Positioning:** `static` and `relative` (visual offset with normal-flow
   space preserved), `absolute` and `fixed` out-of-flow layout against the
   nearest positioned ancestor's padding box or the viewport, inset
   `left`/`right`/`top`/`bottom` and auto inset static-position fallback,
   stretch between opposite insets, percentage insets, and basic stacking
-  contexts with `z-index`. `position: sticky` is parsed and computed but not
-  implemented; it stays in normal flow and emits
-  `UnsupportedPositionSticky`.
+  contexts with `z-index`. Phase 17 implements `position: sticky`: inset
+  offsets apply only when the box crosses its nearest scroll container/
+  viewport inset and are clamped to its containing block using layout scroll
+  offsets. The browser page shell still needs a root `scroll_y` hook for
+  root-document sticky updates.
 - **Flexbox:** full support for the computed flex properties available in
   `vanta-style`: `flex-direction` (row/row-reverse/column/column-reverse),
   `flex-wrap` (nowrap/wrap/wrap-reverse), `justify-content` (flex-start,
@@ -71,10 +74,13 @@ through their public APIs and is `#![forbid(unsafe_code)]`.
   Flexible lengths use one grow distribution and an iterative shrink loop
   with clamping at border/padding minimum; intrinsic fallback is max-content
   width or natural content height.
-- **Grid:** `display: grid` computes and builds a `GridFallback` box that is
-  laid out with block fallback and reports `UnsupportedDisplayGrid`. Grid
-  track sizing, placement, spanning, gaps, and alignment are **not**
-  implemented and are an explicit known gap.
+- **Grid:** Phase 15/17 implement common `display: grid` layout with
+  `px`/`%`/`auto`/`fr`, `min-content`/`max-content`/`fit-content()` tracks,
+  `repeat()`/`minmax()`/`auto-fill`/`auto-fit`, explicit and implicit tracks,
+  spans, gaps, row/column auto-flow including `dense`, grid-template-areas,
+  alignment, and content-sized auto-height `minmax(..., 1fr)` rows. Subgrid,
+  some percentage/indefinite-size edge cases, and full CSS Grid conformance
+  remain gaps.
 - **Overflow and scrolling:** scrollable overflow union of descendant border
   and margin boxes (fixed-position boxes excluded), scroll width/height and
   max offsets per box, clip rectangle for non-visible overflow, and caller
@@ -212,17 +218,17 @@ precomputed style trees. Numbers are recorded in
 
 ## 10. Phase status and failure modes
 
-Phase status: **complete for the documented Phase 4 scope** (2026-12-16).
-Grid layout and sticky positioning are explicit known gaps; partial CSS
-Flexbox details outside the supported property set are listed in
-[../KNOWN_GAPS.md](../KNOWN_GAPS.md).
+Phase status: **complete for the documented Phase 4–17 layout scope**
+(2026-12-16). Common CSS grid and sticky clamping were added in Phases 15
+and 17; subgrid, root page-scroll sticky wiring, CSS tables, and partial
+Flexbox/Layout details are listed in [../KNOWN_GAPS.md](../KNOWN_GAPS.md).
 
 | Failure | Detection | Handling |
 | --- | --- | --- |
 | Missing computed style | `LayoutError::MissingStyle` | Layout aborts with typed error |
-| `display: grid` | Box kind `GridFallback` + diagnostic | Block fallback layout; explicit `unsupported-display-grid` |
-| `position: sticky` | Diagnostic | Normal-flow layout; explicit `unsupported-position-sticky` |
+| `display: grid` | Grid layout | Supported common tracks/placement; subgrid remains a gap |
+| `position: sticky` | Sticky offset/clamp pass | Applies inset at scroll crossing and clamps to containing block |
 | `text-align: justify` | Diagnostic | Start alignment fallback |
-| Block child inside inline | Diagnostic | Parent box converted to inline-block fallback |
+| Block child inside inline | Inline split | Inline box split around block; block hoisted to parent flow (legacy `UnsupportedBlockInsideInline` enum remains but is not emitted) |
 | Deep DOM recursion | Not bounded yet | Known gap; stack overflow possible |
 | Extreme numeric overflow | Not clamped yet | Known gap; finite geometry not guaranteed for extreme inputs |

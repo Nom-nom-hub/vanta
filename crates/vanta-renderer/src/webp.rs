@@ -1,13 +1,16 @@
-//! First-party WebP container parsing and lossy VP8 decoding.
+//! First-party WebP container parsing, lossy VP8 decoding, and lossless VP8L
+//! decoding.
 //!
 //! RIFF/WEBP chunk bounds, padding, VP8X canvas metadata, and VP8/VP8L header
 //! dimensions are validated against [`ImageLimits`]. Lossy VP8 key frames
-//! (including extended VP8X files with uncompressed ALPH alpha planes) are
-//! decoded in-house with fancy 9/3/3/1 chroma upsampling. VP8L lossless images
-//! and VP8L-compressed alpha planes still return a typed `Unsupported` error.
+//! (including extended VP8X files with uncompressed or VP8L-compressed ALPH
+//! alpha planes) are decoded in-house with fancy 9/3/3/1 chroma upsampling.
+//! Lossless VP8L images decode transforms, LZ77, colour cache, canonical Huffman
+//! codes, and meta-Huffman groups in-house.
 
 mod tables;
 mod vp8;
+mod vp8l;
 
 use crate::image::{Image, ImageError, ImageLimits};
 
@@ -207,7 +210,12 @@ pub fn webp_dimensions(bytes: &[u8], limits: &ImageLimits) -> Result<(u32, u32),
     parse_container(bytes, limits).map(|parsed| parsed.dimensions)
 }
 
-fn decode_alpha(data: &[u8], width: usize, height: usize) -> Result<Vec<u8>, ImageError> {
+fn decode_alpha(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    limits: &ImageLimits,
+) -> Result<Vec<u8>, ImageError> {
     let header = *data
         .first()
         .ok_or(ImageError::Truncated("WebP ALPH header"))?;
@@ -218,11 +226,6 @@ fn decode_alpha(data: &[u8], width: usize, height: usize) -> Result<Vec<u8>, Ima
     if method > 1 || filter > 3 || preprocessing > 1 || reserved != 0 {
         return Err(ImageError::InvalidHeader("WebP ALPH header"));
     }
-    if method == 1 {
-        return Err(ImageError::Unsupported(
-            "WebP lossless-compressed alpha (VP8L) is not implemented",
-        ));
-    }
     if preprocessing == 1 {
         return Err(ImageError::Unsupported(
             "WebP alpha preprocessing is not implemented",
@@ -232,10 +235,22 @@ fn decode_alpha(data: &[u8], width: usize, height: usize) -> Result<Vec<u8>, Ima
     let expected = width
         .checked_mul(height)
         .ok_or(ImageError::InvalidDimensions)?;
-    if payload.len() < expected {
-        return Err(ImageError::Truncated("WebP ALPH data"));
-    }
-    let deltas = &payload[..expected];
+    let width_u32 = u32::try_from(width).map_err(|_| ImageError::InvalidDimensions)?;
+    let height_u32 = u32::try_from(height).map_err(|_| ImageError::InvalidDimensions)?;
+    let deltas = if method == 1 {
+        let argb = vp8l::decode_stream(payload, width_u32, height_u32, true, limits)?;
+        if argb.len() != expected {
+            return Err(ImageError::InvalidHeader("WebP ALPH VP8L size"));
+        }
+        argb.into_iter()
+            .map(|pixel| ((pixel >> 8) & 0xff) as u8)
+            .collect()
+    } else {
+        if payload.len() < expected {
+            return Err(ImageError::Truncated("WebP ALPH data"));
+        }
+        payload[..expected].to_vec()
+    };
     let mut out = vec![0u8; expected];
     for y in 0..height {
         for x in 0..width {
@@ -358,20 +373,33 @@ fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
 /// Decodes WebP bytes into an RGBA8 image.
 ///
 /// # Errors
-/// Returns a typed `ImageError` for malformed containers, invalid VP8/ALPH
-/// bitstreams, unsupported VP8L/lossless-alpha input, or limit failures.
+/// Returns a typed `ImageError` for malformed containers, invalid VP8/VP8L/ALPH
+/// bitstreams, unsupported alpha preprocessing, or limit failures.
 pub fn decode_webp(bytes: &[u8], limits: &ImageLimits) -> Result<Image, ImageError> {
     let parsed = parse_container(bytes, limits)?;
-    if parsed.vp8l.is_some() {
-        return Err(ImageError::Unsupported(
-            "WebP lossless (VP8L) decoding is not implemented",
-        ));
+    let (canvas_w, canvas_h) = parsed.dimensions;
+    if let Some(vp8l) = parsed.vp8l {
+        let (frame_w, frame_h) = validate_vp8l(vp8l, limits)?;
+        if frame_w != canvas_w || frame_h != canvas_h {
+            return Err(ImageError::InvalidHeader("WebP frame/canvas size mismatch"));
+        }
+        let argb = vp8l::decode_stream(&vp8l[5..], frame_w, frame_h, true, limits)?;
+        if argb.len() != frame_w as usize * frame_h as usize {
+            return Err(ImageError::InvalidHeader("WebP VP8L pixel count mismatch"));
+        }
+        let mut pixels = Vec::with_capacity(argb.len() * 4);
+        for pixel in argb {
+            pixels.push(((pixel >> 16) & 0xff) as u8);
+            pixels.push(((pixel >> 8) & 0xff) as u8);
+            pixels.push((pixel & 0xff) as u8);
+            pixels.push(((pixel >> 24) & 0xff) as u8);
+        }
+        return Image::from_rgba8(frame_w, frame_h, pixels);
     }
     let vp8 = parsed
         .vp8
         .ok_or(ImageError::InvalidHeader("WebP missing VP8 image chunk"))?;
     let frame = vp8::decode_vp8_frame(vp8, limits)?;
-    let (canvas_w, canvas_h) = parsed.dimensions;
     if frame.width != canvas_w || frame.height != canvas_h {
         return Err(ImageError::InvalidHeader("WebP frame/canvas size mismatch"));
     }
@@ -381,7 +409,7 @@ pub fn decode_webp(bytes: &[u8], limits: &ImageLimits) -> Result<Image, ImageErr
     let width = frame.width as usize;
     let height = frame.height as usize;
     let alpha = match parsed.alph {
-        Some(data) => Some(decode_alpha(data, width, height)?),
+        Some(data) => Some(decode_alpha(data, width, height, limits)?),
         None => None,
     };
     let mut pixels = vec![0u8; width * height * 4];
@@ -475,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn should_validate_vp8l_header_and_report_unsupported() {
+    fn should_validate_vp8l_header_and_reject_empty_bitstream() {
         let mut vp8l = vec![0x2f, 0, 0, 0, 0];
         let bits = (9u32 - 1) | ((4u32 - 1) << 14);
         vp8l[1..5].copy_from_slice(&bits.to_le_bytes());
@@ -486,7 +514,7 @@ mod tests {
         );
         assert!(matches!(
             decode_webp(&bytes, &ImageLimits::default()),
-            Err(ImageError::Unsupported(_))
+            Err(ImageError::Truncated(_))
         ));
     }
 
@@ -660,19 +688,25 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_lossless_alpha_and_bad_alpha_header() {
+    fn should_reject_malformed_lossless_alpha_and_bad_alpha_header() {
         let mut alpha = vec![0u8; 64 * 48];
         alpha[0] = 7;
-        let unsupported = extended_alpha_fixture(0x01, &alpha);
+        let malformed_stream = extended_alpha_fixture(0x01, &alpha);
         assert!(matches!(
-            decode_webp(&unsupported, &ImageLimits::default()),
-            Err(ImageError::Unsupported(_))
-        ));
-        let malformed = extended_alpha_fixture(0xff, &alpha);
-        assert!(matches!(
-            decode_webp(&malformed, &ImageLimits::default()),
+            decode_webp(&malformed_stream, &ImageLimits::default()),
             Err(ImageError::InvalidHeader(_))
         ));
+        let malformed_header = extended_alpha_fixture(0xff, &alpha);
+        assert!(matches!(
+            decode_webp(&malformed_header, &ImageLimits::default()),
+            Err(ImageError::InvalidHeader(_))
+        ));
+        let fixture = from_hex(LOSSY_VP8L_ALPHA_WEBP);
+        let vp8x = image_chunk(&fixture, b"VP8X");
+        let alph = image_chunk(&fixture, b"ALPH");
+        let vp8 = image_chunk(&fixture, b"VP8 ");
+        let truncated = riff(&[(b"VP8X", vp8x), (b"ALPH", &alph[..8]), (b"VP8 ", vp8)]);
+        assert!(decode_webp(&truncated, &ImageLimits::default()).is_err());
     }
 
     #[test]
@@ -701,6 +735,490 @@ mod tests {
         assert!(matches!(
             decode_webp(&empty_vp8, &ImageLimits::default()),
             Err(ImageError::Truncated(_))
+        ));
+    }
+
+    // 8x6 lossless RGB fixture produced by an independent WebP lossless
+    // encoder (Pillow/libwebp), with exact expected pixels reconstructed from
+    // the source pattern.
+    const LOSSLESS_RGB_WEBP: &str = "524946463e000000574542505650384c320000002f07400100cd6544ff631711fd0f1069db8c4dd1fc9b3bba02856c2340bb47e5fc414e4a2c9890cc5f2d85be98003bb37b37";
+    // 8x6 lossless RGBA fixture (exact alpha preserved).
+    const LOSSLESS_RGBA_WEBP: &str = "5249464636000000574542505650384c2a0000002f07400110b98ce87fec220adfff80908030c7ff8d92054321244831cda498340db1085e4e00e0b57b03";
+    // 16x12 lossy VP8 + VP8L-compressed ALPH (method 1, filter 1).
+    const LOSSY_VP8L_ALPHA_WEBP: &str = "524946468200000057454250565038580a000000100000000f00000b0000414c5048110000000530dab64d69b7f9ffaf8723220200e8bb00565038204a000000f001009d012a10000c0002403825b00274011f51b62adf0000fefc58265661f27a8d52746ee5f1be09897f49110def6a1520d4a0a9c2abfbdde20d1fea8afda7fff1cf0857d4eec00000";
+
+    const TEST_CODE_LENGTH_ORDER: [usize; 19] = [
+        17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    ];
+
+    struct BitWriter {
+        bytes: Vec<u8>,
+        bits: usize,
+    }
+
+    impl BitWriter {
+        fn new() -> Self {
+            Self {
+                bytes: Vec::new(),
+                bits: 0,
+            }
+        }
+
+        fn write_bits(&mut self, value: u32, count: u32) {
+            for index in 0..count {
+                let bit = (value >> index) & 1;
+                if self.bits.is_multiple_of(8) {
+                    self.bytes.push(0);
+                }
+                if bit != 0 {
+                    self.bytes[self.bits / 8] |= 1 << (self.bits % 8);
+                }
+                self.bits += 1;
+            }
+        }
+
+        fn write_code(&mut self, code: u32, count: u32) {
+            for shift in (0..count).rev() {
+                self.write_bits((code >> shift) & 1, 1);
+            }
+        }
+
+        fn finish(self) -> Vec<u8> {
+            self.bytes
+        }
+    }
+
+    struct TestHuffman {
+        symbols: Vec<usize>,
+        bits: u32,
+    }
+
+    impl TestHuffman {
+        fn write_symbol(&self, writer: &mut BitWriter, symbol: usize) {
+            if self.bits == 0 {
+                return;
+            }
+            let index = self
+                .symbols
+                .iter()
+                .position(|&candidate| candidate == symbol)
+                .expect("symbol in test tree");
+            writer.write_code(index as u32, self.bits);
+        }
+    }
+
+    fn write_uniform_tree(
+        writer: &mut BitWriter,
+        alphabet_size: usize,
+        symbols: &[usize],
+    ) -> TestHuffman {
+        let mut sorted = symbols.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert!(!sorted.is_empty());
+        assert!(sorted.len().is_power_of_two());
+        for &symbol in &sorted {
+            assert!(symbol < alphabet_size);
+        }
+        let marker = if sorted.len() == 1 {
+            1u8
+        } else {
+            sorted.len().trailing_zeros() as u8
+        };
+        writer.write_bits(0, 1); // normal code length code, not simple
+        let marker_index = TEST_CODE_LENGTH_ORDER
+            .iter()
+            .position(|&symbol| symbol == usize::from(marker))
+            .expect("marker in code length order");
+        let num_codes = marker_index.max(2) + 1;
+        writer.write_bits((num_codes - 4) as u32, 4);
+        for &symbol in &TEST_CODE_LENGTH_ORDER[..num_codes] {
+            let length = if symbol == 0 || symbol == usize::from(marker) {
+                1
+            } else {
+                0
+            };
+            writer.write_bits(length, 3);
+        }
+        writer.write_bits(0, 1); // use full alphabet lengths
+        for index in 0..alphabet_size {
+            let nonzero = sorted.binary_search(&index).is_ok();
+            writer.write_bits(u32::from(nonzero), 1);
+        }
+        let bits = if sorted.len() == 1 {
+            0
+        } else {
+            u32::from(marker)
+        };
+        TestHuffman {
+            symbols: sorted,
+            bits,
+        }
+    }
+
+    fn write_single_tree(writer: &mut BitWriter, alphabet_size: usize, symbol: usize) {
+        let _ = write_uniform_tree(writer, alphabet_size, &[symbol]);
+    }
+
+    // Writes a literal-only uncompressed subresolution image (no transform or
+    // meta-prefix bits, as required for non-level-0 images).
+    fn write_subimage_rgba(writer: &mut BitWriter, pixels: &[(u8, u8, u8, u8)]) {
+        writer.write_bits(0, 1); // no colour cache
+        let greens: Vec<usize> = pixels.iter().map(|pixel| usize::from(pixel.1)).collect();
+        let reds: Vec<usize> = pixels.iter().map(|pixel| usize::from(pixel.0)).collect();
+        let blues: Vec<usize> = pixels.iter().map(|pixel| usize::from(pixel.2)).collect();
+        let alphas: Vec<usize> = pixels.iter().map(|pixel| usize::from(pixel.3)).collect();
+        let green_tree = write_uniform_tree(writer, 280, &greens);
+        let red_tree = write_uniform_tree(writer, 256, &reds);
+        let blue_tree = write_uniform_tree(writer, 256, &blues);
+        let alpha_tree = write_uniform_tree(writer, 256, &alphas);
+        write_single_tree(writer, 40, 0);
+        for &(red, green, blue, alpha) in pixels {
+            green_tree.write_symbol(writer, usize::from(green));
+            red_tree.write_symbol(writer, usize::from(red));
+            blue_tree.write_symbol(writer, usize::from(blue));
+            alpha_tree.write_symbol(writer, usize::from(alpha));
+        }
+    }
+
+    fn vp8l_stream(width: u32, height: u32, alpha_used: bool, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(body.len() + 5);
+        out.push(0x2f);
+        let bits = (width - 1) | ((height - 1) << 14) | (u32::from(alpha_used) << 28);
+        out.extend_from_slice(&bits.to_le_bytes());
+        out.extend_from_slice(body);
+        riff(&[(b"VP8L", &out)])
+    }
+
+    #[test]
+    fn should_decode_real_vp8l_lossless_rgb_fixture() {
+        let bytes = from_hex(LOSSLESS_RGB_WEBP);
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode lossless RGB");
+        assert_eq!((image.width(), image.height()), (8, 6));
+        for y in 0..6u32 {
+            for x in 0..8u32 {
+                let expected = [
+                    ((x * 37 + 11) & 0xff) as u8,
+                    ((y * 53 + 7) & 0xff) as u8,
+                    ((x + y) * 29) as u8,
+                    255,
+                ];
+                assert_eq!(image.pixel(x, y), Some(expected), "pixel ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn should_decode_real_vp8l_lossless_rgba_fixture() {
+        let bytes = from_hex(LOSSLESS_RGBA_WEBP);
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode lossless RGBA");
+        assert_eq!((image.width(), image.height()), (8, 6));
+        for y in 0..6u32 {
+            for x in 0..8u32 {
+                let expected = [
+                    ((x * 20) & 0xff) as u8,
+                    ((y * 40) & 0xff) as u8,
+                    ((x * 13 + y * 7) & 0xff) as u8,
+                    ((x * 17 + y * 23) & 0xff) as u8,
+                ];
+                assert_eq!(image.pixel(x, y), Some(expected), "pixel ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn should_decode_extended_lossy_with_vp8l_compressed_alpha() {
+        let bytes = from_hex(LOSSY_VP8L_ALPHA_WEBP);
+        assert_eq!(
+            webp_dimensions(&bytes, &ImageLimits::default()).expect("dims"),
+            (16, 12)
+        );
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode lossless alpha");
+        assert_eq!((image.width(), image.height()), (16, 12));
+        for y in 0..12u32 {
+            for x in 0..16u32 {
+                let expected_alpha = ((x * 13 + y * 9) & 0xff) as u8;
+                let pixel = image.pixel(x, y).expect("pixel");
+                assert_eq!(pixel[3], expected_alpha, "alpha at ({x},{y})");
+            }
+        }
+        let first = image.pixel(0, 0).expect("pixel");
+        assert!(first[0] != 0 || first[1] != 0 || first[2] != 0);
+    }
+
+    #[test]
+    fn should_decode_vp8l_subtract_green_transform() {
+        let mut writer = BitWriter::new();
+        writer.write_bits(1, 1);
+        writer.write_bits(2, 2); // subtract green
+        writer.write_bits(0, 1); // end transforms
+        writer.write_bits(0, 1); // no colour cache
+        writer.write_bits(0, 1); // no meta groups
+        write_single_tree(&mut writer, 280, 10);
+        write_single_tree(&mut writer, 256, 5);
+        write_single_tree(&mut writer, 256, 20);
+        write_single_tree(&mut writer, 256, 255);
+        write_single_tree(&mut writer, 40, 0);
+        let bytes = vp8l_stream(2, 2, true, &writer.finish());
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode subtract green");
+        for y in 0..2u32 {
+            for x in 0..2u32 {
+                assert_eq!(image.pixel(x, y), Some([15, 10, 30, 255]));
+            }
+        }
+    }
+
+    #[test]
+    fn should_decode_vp8l_predictor_transform() {
+        let mut writer = BitWriter::new();
+        writer.write_bits(1, 1);
+        writer.write_bits(0, 2); // predictor transform
+        writer.write_bits(0, 3); // size_bits = 2
+        write_subimage_rgba(&mut writer, &[(0, 1, 0, 255)]);
+        writer.write_bits(0, 1); // end transforms
+        writer.write_bits(0, 1); // no colour cache
+        writer.write_bits(0, 1); // no meta groups
+        write_single_tree(&mut writer, 280, 3);
+        write_single_tree(&mut writer, 256, 2);
+        write_single_tree(&mut writer, 256, 4);
+        write_single_tree(&mut writer, 256, 1);
+        write_single_tree(&mut writer, 40, 0);
+        let bytes = vp8l_stream(2, 2, true, &writer.finish());
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode predictor");
+        assert_eq!(image.pixel(0, 0), Some([2, 3, 4, 0]));
+        assert_eq!(image.pixel(1, 0), Some([4, 6, 8, 1]));
+        assert_eq!(image.pixel(0, 1), Some([4, 6, 8, 1]));
+        assert_eq!(image.pixel(1, 1), Some([6, 9, 12, 2]));
+    }
+
+    #[test]
+    fn should_decode_vp8l_cross_color_transform() {
+        let mut writer = BitWriter::new();
+        writer.write_bits(1, 1);
+        writer.write_bits(1, 2); // cross-colour transform
+        writer.write_bits(0, 3);
+        write_subimage_rgba(&mut writer, &[(0, 0, 32, 255)]);
+        writer.write_bits(0, 1);
+        writer.write_bits(0, 1);
+        writer.write_bits(0, 1);
+        write_single_tree(&mut writer, 280, 10);
+        write_single_tree(&mut writer, 256, 0);
+        write_single_tree(&mut writer, 256, 0);
+        write_single_tree(&mut writer, 256, 255);
+        write_single_tree(&mut writer, 40, 0);
+        let bytes = vp8l_stream(2, 2, true, &writer.finish());
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode cross colour");
+        for y in 0..2u32 {
+            for x in 0..2u32 {
+                assert_eq!(image.pixel(x, y), Some([10, 10, 0, 255]));
+            }
+        }
+    }
+
+    #[test]
+    fn should_decode_vp8l_color_indexing_transform() {
+        let mut writer = BitWriter::new();
+        writer.write_bits(1, 1);
+        writer.write_bits(3, 2); // colour indexing transform
+        writer.write_bits(1, 8); // 2 palette colours
+        write_subimage_rgba(&mut writer, &[(0x10, 0x20, 0x30, 255), (1, 2, 3, 0)]);
+        writer.write_bits(0, 1); // end transforms
+        writer.write_bits(0, 1); // no colour cache
+        writer.write_bits(0, 1); // no meta groups
+        write_single_tree(&mut writer, 280, 10);
+        write_single_tree(&mut writer, 256, 0);
+        write_single_tree(&mut writer, 256, 0);
+        write_single_tree(&mut writer, 256, 255);
+        write_single_tree(&mut writer, 40, 0);
+        let bytes = vp8l_stream(5, 2, true, &writer.finish());
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode colour indexing");
+        assert_eq!((image.width(), image.height()), (5, 2));
+        let palette = [[0x10, 0x20, 0x30, 255], [0x11, 0x22, 0x33, 255]];
+        for y in 0..2u32 {
+            for x in 0..5u32 {
+                let expected = palette[(x % 2) as usize];
+                assert_eq!(image.pixel(x, y), Some(expected), "pixel ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn should_decode_vp8l_lz77_and_distance_map() {
+        let mut writer = BitWriter::new();
+        writer.write_bits(0, 1); // no transforms
+        writer.write_bits(0, 1); // no colour cache
+        writer.write_bits(0, 1); // no meta groups
+        let green_tree = write_uniform_tree(&mut writer, 280, &[65, 66, 67, 258]);
+        write_single_tree(&mut writer, 256, 9);
+        write_single_tree(&mut writer, 256, 8);
+        write_single_tree(&mut writer, 256, 255);
+        write_single_tree(&mut writer, 40, 1); // distance value 2
+        green_tree.write_symbol(&mut writer, 65);
+        green_tree.write_symbol(&mut writer, 66);
+        green_tree.write_symbol(&mut writer, 67);
+        green_tree.write_symbol(&mut writer, 258); // length 3
+        let bytes = vp8l_stream(3, 2, true, &writer.finish());
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode LZ77");
+        for x in 0..3u32 {
+            let green = [65u8, 66, 67][x as usize];
+            assert_eq!(image.pixel(x, 0), Some([9, green, 8, 255]));
+            assert_eq!(image.pixel(x, 1), Some([9, 67, 8, 255]));
+        }
+    }
+
+    #[test]
+    fn should_decode_vp8l_color_cache() {
+        let mut writer = BitWriter::new();
+        writer.write_bits(0, 1); // no transforms
+        writer.write_bits(1, 1); // colour cache present
+        writer.write_bits(2, 4); // cache size 4
+        writer.write_bits(0, 1); // no meta groups
+        let green_tree = write_uniform_tree(&mut writer, 284, &[10, 281]);
+        write_single_tree(&mut writer, 256, 0);
+        write_single_tree(&mut writer, 256, 0);
+        write_single_tree(&mut writer, 256, 255);
+        write_single_tree(&mut writer, 40, 0);
+        green_tree.write_symbol(&mut writer, 10);
+        green_tree.write_symbol(&mut writer, 281);
+        green_tree.write_symbol(&mut writer, 281);
+        green_tree.write_symbol(&mut writer, 281);
+        let bytes = vp8l_stream(2, 2, true, &writer.finish());
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode colour cache");
+        for y in 0..2u32 {
+            for x in 0..2u32 {
+                assert_eq!(image.pixel(x, y), Some([0, 10, 0, 255]));
+            }
+        }
+    }
+
+    #[test]
+    fn should_decode_vp8l_meta_huffman_groups() {
+        let mut writer = BitWriter::new();
+        writer.write_bits(0, 1); // no transforms
+        writer.write_bits(0, 1); // no colour cache
+        writer.write_bits(1, 1); // meta Huffman groups present
+        writer.write_bits(0, 3); // tile bits = 2 (4x4 tiles)
+        // Entropy image 2x1: group 0 then group 1 stored in red+green.
+        write_subimage_rgba(&mut writer, &[(0, 0, 0, 255), (0, 1, 0, 255)]);
+        // Group 0.
+        write_single_tree(&mut writer, 280, 10);
+        write_single_tree(&mut writer, 256, 1);
+        write_single_tree(&mut writer, 256, 0);
+        write_single_tree(&mut writer, 256, 255);
+        write_single_tree(&mut writer, 40, 0);
+        // Group 1.
+        write_single_tree(&mut writer, 280, 20);
+        write_single_tree(&mut writer, 256, 2);
+        write_single_tree(&mut writer, 256, 0);
+        write_single_tree(&mut writer, 256, 255);
+        write_single_tree(&mut writer, 40, 0);
+        let bytes = vp8l_stream(8, 1, true, &writer.finish());
+        let image = decode_webp(&bytes, &ImageLimits::default()).expect("decode meta groups");
+        for x in 0..8u32 {
+            let expected = if x < 4 {
+                [1, 10, 0, 255]
+            } else {
+                [2, 20, 0, 255]
+            };
+            assert_eq!(image.pixel(x, 0), Some(expected), "pixel ({x},0)");
+        }
+    }
+
+    #[test]
+    fn should_reject_truncated_and_malformed_vp8l_streams() {
+        let full = from_hex(LOSSLESS_RGB_WEBP);
+        let vp8l = image_chunk(&full, b"VP8L");
+        for cut in [0usize, 1, 4, 5, 6, 10, 20, 35] {
+            let bytes = riff(&[(b"VP8L", &vp8l[..cut])]);
+            assert!(
+                decode_webp(&bytes, &ImageLimits::default()).is_err(),
+                "truncated VP8L payload at {cut} bytes must fail"
+            );
+        }
+
+        let mut invalid_cache = BitWriter::new();
+        invalid_cache.write_bits(0, 1);
+        invalid_cache.write_bits(1, 1);
+        invalid_cache.write_bits(0, 4);
+        let bytes = vp8l_stream(1, 1, false, &invalid_cache.finish());
+        assert!(matches!(
+            decode_webp(&bytes, &ImageLimits::default()),
+            Err(ImageError::InvalidHeader(_))
+        ));
+
+        let mut bad_distance = BitWriter::new();
+        bad_distance.write_bits(0, 1);
+        bad_distance.write_bits(0, 1);
+        bad_distance.write_bits(0, 1);
+        write_single_tree(&mut bad_distance, 280, 256);
+        write_single_tree(&mut bad_distance, 256, 0);
+        write_single_tree(&mut bad_distance, 256, 0);
+        write_single_tree(&mut bad_distance, 256, 255);
+        write_single_tree(&mut bad_distance, 40, 0);
+        let bytes = vp8l_stream(2, 1, false, &bad_distance.finish());
+        assert!(matches!(
+            decode_webp(&bytes, &ImageLimits::default()),
+            Err(ImageError::InvalidHeader(_))
+        ));
+
+        let mut too_many_groups = BitWriter::new();
+        too_many_groups.write_bits(0, 1);
+        too_many_groups.write_bits(0, 1);
+        too_many_groups.write_bits(1, 1);
+        too_many_groups.write_bits(0, 3);
+        // Group 2600 = (red << 8) | green = 0x0a28.
+        write_subimage_rgba(&mut too_many_groups, &[(0x0a, 0x28, 0, 255)]);
+        let bytes = vp8l_stream(4, 1, false, &too_many_groups.finish());
+        assert!(matches!(
+            decode_webp(&bytes, &ImageLimits::default()),
+            Err(ImageError::InvalidHeader(_))
+        ));
+
+        let mut duplicate_transform = BitWriter::new();
+        duplicate_transform.write_bits(1, 1);
+        duplicate_transform.write_bits(2, 2);
+        duplicate_transform.write_bits(1, 1);
+        duplicate_transform.write_bits(2, 2);
+        let bytes = vp8l_stream(1, 1, false, &duplicate_transform.finish());
+        assert!(matches!(
+            decode_webp(&bytes, &ImageLimits::default()),
+            Err(ImageError::InvalidHeader(_))
+        ));
+
+        let mut incomplete_huffman = BitWriter::new();
+        incomplete_huffman.write_bits(0, 1);
+        incomplete_huffman.write_bits(0, 1);
+        incomplete_huffman.write_bits(0, 1);
+        incomplete_huffman.write_bits(0, 1); // normal code length code
+        incomplete_huffman.write_bits(1, 4); // 5 code length codes
+        for length in [0u32, 0, 1, 0, 1] {
+            incomplete_huffman.write_bits(length, 3);
+        }
+        incomplete_huffman.write_bits(0, 1); // full alphabet lengths
+        for index in 0..280 {
+            incomplete_huffman.write_bits(u32::from(index < 2), 1);
+        }
+        let bytes = vp8l_stream(1, 1, false, &incomplete_huffman.finish());
+        assert!(matches!(
+            decode_webp(&bytes, &ImageLimits::default()),
+            Err(ImageError::InvalidHeader(_))
+        ));
+
+        let mut lz77_overrun = BitWriter::new();
+        lz77_overrun.write_bits(0, 1);
+        lz77_overrun.write_bits(0, 1);
+        lz77_overrun.write_bits(0, 1);
+        let green_tree = write_uniform_tree(&mut lz77_overrun, 280, &[65, 259]);
+        write_single_tree(&mut lz77_overrun, 256, 9);
+        write_single_tree(&mut lz77_overrun, 256, 8);
+        write_single_tree(&mut lz77_overrun, 256, 255);
+        write_single_tree(&mut lz77_overrun, 40, 1); // distance 1
+        green_tree.write_symbol(&mut lz77_overrun, 65);
+        green_tree.write_symbol(&mut lz77_overrun, 259); // copy length 4
+        let bytes = vp8l_stream(2, 1, false, &lz77_overrun.finish());
+        assert!(matches!(
+            decode_webp(&bytes, &ImageLimits::default()),
+            Err(ImageError::InvalidHeader(_))
         ));
     }
 }

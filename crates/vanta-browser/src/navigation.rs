@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use vanta_loader::{FetchOutcome, FetchedDocument, PageLoader, ResourcePlan};
-use vanta_network::{CookieContext, NetworkError, Url};
+use vanta_network::{CookieContext, Method, NetworkError, Request, Url};
 
 /// Callback used to wake the UI event loop after a worker message is queued.
 pub(crate) type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -42,6 +42,7 @@ enum WorkerCommand {
         job_id: u64,
         url: Url,
         context: CookieContext,
+        post_body: Option<Vec<u8>>,
     },
     FetchResources {
         job_id: u64,
@@ -93,12 +94,14 @@ impl NavigationWorker {
         job_id: u64,
         url: Url,
         context: CookieContext,
+        post_body: Option<Vec<u8>>,
     ) -> Result<(), String> {
         self.commands
             .send(WorkerCommand::FetchDocument {
                 job_id,
                 url,
                 context,
+                post_body,
             })
             .map_err(|_| "navigation worker is not running".to_string())
     }
@@ -125,6 +128,32 @@ impl Drop for NavigationWorker {
     }
 }
 
+fn fetch_document_post(
+    loader: &mut PageLoader,
+    url: Url,
+    context: CookieContext,
+    body: Vec<u8>,
+) -> Result<FetchedDocument, NetworkError> {
+    let request = Request::new(Method::Post, &url.as_string())?
+        .cookie_context(context)
+        .header("Content-Type", "application/x-www-form-urlencoded")?
+        .body(body);
+    let response = loader.client_mut().request(request)?;
+    let final_url = response.final_url.clone();
+    let status = response.status;
+    let timing = response.timing.clone();
+    let body_bytes = response.body.len();
+    let html = response.text()?;
+    Ok(FetchedDocument {
+        final_url,
+        status,
+        body_bytes,
+        timing,
+        html,
+        headers: response.headers.clone(),
+    })
+}
+
 fn worker_main(
     commands: &Receiver<WorkerCommand>,
     events: &Sender<WorkerEvent>,
@@ -140,9 +169,13 @@ fn worker_main(
                 job_id,
                 url,
                 context,
+                post_body,
             } => {
                 let result = match loader.as_mut() {
-                    Ok(active) => active.fetch_document_with_context(url, context),
+                    Ok(active) => match post_body {
+                        Some(body) => fetch_document_post(active, url, context, body),
+                        None => active.fetch_document_with_context(url, context),
+                    },
                     Err(error) => Err(error.clone()),
                 };
                 if events

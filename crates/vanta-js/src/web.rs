@@ -2164,6 +2164,228 @@ fn install_url_search_params(rt: &mut Runtime) {
     set_constructor_prototype(rt, "URLSearchParams", proto);
 }
 
+fn make_formdata_object(rt: &mut Runtime, entries: ParamsState) -> ObjRef {
+    let object = rt.new_object();
+    object.borrow_mut().class = "FormData".to_string();
+
+    let append_entries = entries.clone();
+    define_method(
+        rt,
+        &object,
+        "append",
+        2,
+        Rc::new(move |rt, doc, _this, args| {
+            let name = rt.js_to_string(doc, &arg(args, 0))?;
+            let value = rt.js_to_string(doc, &arg(args, 1))?;
+            append_entries.borrow_mut().push((name, value));
+            Ok(Value::Undefined)
+        }),
+    );
+
+    let delete_entries = entries.clone();
+    define_method(
+        rt,
+        &object,
+        "delete",
+        1,
+        Rc::new(move |rt, doc, _this, args| {
+            let name = rt.js_to_string(doc, &arg(args, 0))?;
+            delete_entries
+                .borrow_mut()
+                .retain(|(entry, _)| entry != &name);
+            Ok(Value::Undefined)
+        }),
+    );
+
+    let get_entries = entries.clone();
+    define_method(
+        rt,
+        &object,
+        "get",
+        1,
+        Rc::new(move |rt, doc, _this, args| {
+            let name = rt.js_to_string(doc, &arg(args, 0))?;
+            Ok(get_entries
+                .borrow()
+                .iter()
+                .find(|(entry, _)| *entry == name)
+                .map_or(Value::Null, |(_, value)| Value::string(value.clone())))
+        }),
+    );
+
+    let all_entries = entries.clone();
+    define_method(
+        rt,
+        &object,
+        "getAll",
+        1,
+        Rc::new(move |rt, doc, _this, args| {
+            let name = rt.js_to_string(doc, &arg(args, 0))?;
+            let values: Vec<Value> = all_entries
+                .borrow()
+                .iter()
+                .filter(|(entry, _)| *entry == name)
+                .map(|(_, value)| Value::string(value.clone()))
+                .collect();
+            Ok(rt.new_array_value(values))
+        }),
+    );
+
+    let has_entries = entries.clone();
+    define_method(
+        rt,
+        &object,
+        "has",
+        1,
+        Rc::new(move |rt, doc, _this, args| {
+            let name = rt.js_to_string(doc, &arg(args, 0))?;
+            Ok(Value::Bool(
+                has_entries.borrow().iter().any(|(entry, _)| *entry == name),
+            ))
+        }),
+    );
+
+    let set_entries = entries.clone();
+    define_method(
+        rt,
+        &object,
+        "set",
+        2,
+        Rc::new(move |rt, doc, _this, args| {
+            let name = rt.js_to_string(doc, &arg(args, 0))?;
+            let value = rt.js_to_string(doc, &arg(args, 1))?;
+            let mut borrow = set_entries.borrow_mut();
+            if let Some(index) = borrow.iter().position(|(entry, _)| *entry == name) {
+                borrow[index].1 = value;
+                let mut seen = false;
+                borrow.retain(|(entry, _)| {
+                    if *entry == name {
+                        if seen {
+                            false
+                        } else {
+                            seen = true;
+                            true
+                        }
+                    } else {
+                        true
+                    }
+                });
+            } else {
+                borrow.push((name, value));
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+
+    let keys_entries = entries.clone();
+    define_method(
+        rt,
+        &object,
+        "keys",
+        0,
+        Rc::new(move |rt, _doc, _this, _args| {
+            let keys: Vec<Value> = keys_entries
+                .borrow()
+                .iter()
+                .map(|(name, _)| Value::string(name.clone()))
+                .collect();
+            Ok(rt.make_iterator_value(keys))
+        }),
+    );
+
+    let values_entries = entries.clone();
+    define_method(
+        rt,
+        &object,
+        "values",
+        0,
+        Rc::new(move |rt, _doc, _this, _args| {
+            let values: Vec<Value> = values_entries
+                .borrow()
+                .iter()
+                .map(|(_, value)| Value::string(value.clone()))
+                .collect();
+            Ok(rt.make_iterator_value(values))
+        }),
+    );
+
+    let entries_iter = entries.clone();
+    let entries_fn: NativeFn = Rc::new(move |rt, _doc, _this, _args| {
+        let pairs: Vec<Value> = entries_iter
+            .borrow()
+            .iter()
+            .map(|(name, value)| {
+                rt.new_array_value(vec![
+                    Value::string(name.clone()),
+                    Value::string(value.clone()),
+                ])
+            })
+            .collect();
+        Ok(rt.make_iterator_value(pairs))
+    });
+    define_method(rt, &object, "entries", 0, entries_fn.clone());
+    define_method(rt, &object, "@@iterator", 0, entries_fn);
+
+    let each_entries = entries.clone();
+    define_method(
+        rt,
+        &object,
+        "forEach",
+        1,
+        Rc::new(move |rt, doc, this, args| {
+            let callback = arg(args, 0);
+            if !callback.is_callable() {
+                return Err(rt.type_error("FormData.forEach callback is not a function"));
+            }
+            let this_arg = args.get(1).cloned().unwrap_or(Value::Undefined);
+            let receiver = if this_arg.is_undefined() {
+                this.clone()
+            } else {
+                this_arg
+            };
+            let snapshot = each_entries.borrow().clone();
+            for (name, value) in snapshot {
+                rt.call_value(
+                    doc,
+                    &callback,
+                    receiver.clone(),
+                    &[Value::string(value), Value::string(name), this.clone()],
+                )?;
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+
+    let size_entries = entries;
+    define_accessor(
+        rt,
+        &object,
+        "size",
+        Some(Rc::new(move |_rt, _doc, _this, _args| {
+            Ok(Value::Number(size_entries.borrow().len() as f64))
+        })),
+        None,
+    );
+
+    object
+}
+
+fn install_form_data(rt: &mut Runtime) {
+    let proto = install_constructor(
+        rt,
+        "FormData",
+        0,
+        Rc::new(|rt, doc, _this, args| {
+            let entries = rt.form_data_entries(doc, &arg(args, 0))?;
+            Ok(Value::Object(make_formdata_object(
+                rt,
+                Rc::new(RefCell::new(entries)),
+            )))
+        }),
+    );
+    set_constructor_prototype(rt, "FormData", proto);
+}
+
 fn install_uri_functions(rt: &mut Runtime) {
     define_global_method(
         rt,
@@ -2242,6 +2464,7 @@ fn install_location(rt: &mut Runtime) {
 pub(crate) fn init(rt: &mut Runtime) {
     install_url(rt);
     install_url_search_params(rt);
+    install_form_data(rt);
     install_headers(rt);
     install_uri_functions(rt);
     install_location(rt);

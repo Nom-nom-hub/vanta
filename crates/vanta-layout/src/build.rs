@@ -8,7 +8,7 @@ use vanta_style::{
 };
 
 use crate::geometry::{Edges, Point, Rect};
-use crate::tree::{BoxId, BoxKind, LayoutBox, LayoutDiagnostic, LayoutDiagnosticKind, LayoutError};
+use crate::tree::{BoxId, BoxKind, LayoutBox, LayoutDiagnostic, LayoutError};
 
 pub(crate) struct BuildResult {
     pub boxes: Vec<LayoutBox>,
@@ -60,7 +60,7 @@ fn build_element(
     parent: Option<BoxId>,
     depth: usize,
     boxes: &mut Vec<LayoutBox>,
-    diagnostics: &mut Vec<LayoutDiagnostic>,
+    _diagnostics: &mut Vec<LayoutDiagnostic>,
 ) -> Result<Option<BoxId>, LayoutError> {
     if depth > MAX_LAYOUT_DEPTH {
         return Err(LayoutError::DepthLimitExceeded {
@@ -220,38 +220,14 @@ fn build_element(
                 Some(id),
                 depth + 1,
                 boxes,
-                diagnostics,
+                _diagnostics,
             )? {
                 children.push(child_id);
             }
         }
     }
-    if kind == BoxKind::Inline && children.iter().any(|child| is_block_level(&boxes[child.0])) {
-        let all_simple = children.iter().all(|child| {
-            let layout_box = &boxes[child.0];
-            !is_block_level(layout_box)
-                || (layout_box.kind == BoxKind::Block
-                    && layout_box
-                        .children
-                        .iter()
-                        .all(|grandchild| !is_block_level(&boxes[grandchild.0])))
-        });
-        if all_simple {
-            for child in &children {
-                if is_block_level(&boxes[child.0]) {
-                    boxes[child.0].kind = BoxKind::InlineBlock;
-                }
-            }
-        } else {
-            diagnostics.push(LayoutDiagnostic {
-                kind: LayoutDiagnosticKind::UnsupportedBlockInsideInline,
-                node: Some(element),
-            });
-            kind = BoxKind::InlineBlock;
-            boxes[id.0].kind = kind;
-        }
-    }
     boxes[id.0].children = children;
+    split_inline_blocks(id, boxes);
     if matches!(
         kind,
         BoxKind::Block
@@ -386,6 +362,113 @@ fn make_anonymous(parent: BoxId, children: Vec<BoxId>, boxes: &mut Vec<LayoutBox
     }
     boxes[id.0].children = children;
     id
+}
+
+fn forces_inline_split(layout_box: &LayoutBox) -> bool {
+    is_block_level(layout_box)
+        && !layout_box.out_of_flow
+        && layout_box.style.float == vanta_style::Float::None
+}
+
+/// Splits inline boxes around block-level descendants. Inline children before
+/// and after a block become sibling inline fragments, and the block is hoisted
+/// into the parent block flow so it is laid out normally (not shrink-to-fit or
+/// converted to inline-block).
+fn split_inline_blocks(parent: BoxId, boxes: &mut Vec<LayoutBox>) {
+    let children = boxes[parent.0].children.clone();
+    let mut new_children = Vec::with_capacity(children.len());
+    for child in children {
+        split_inline_blocks(child, boxes);
+        if boxes[child.0].kind == BoxKind::Inline
+            && boxes[child.0]
+                .children
+                .iter()
+                .any(|grandchild| forces_inline_split(&boxes[grandchild.0]))
+        {
+            split_inline_box(parent, child, &mut new_children, boxes);
+        } else {
+            new_children.push(child);
+        }
+    }
+    boxes[parent.0].children = new_children;
+}
+
+fn split_inline_box(
+    parent: BoxId,
+    inline_id: BoxId,
+    output: &mut Vec<BoxId>,
+    boxes: &mut Vec<LayoutBox>,
+) {
+    let template = boxes[inline_id.0].clone();
+    let old_children = std::mem::take(&mut boxes[inline_id.0].children);
+    let mut run = Vec::new();
+    let mut reused = false;
+
+    fn flush_run(
+        parent: BoxId,
+        inline_id: BoxId,
+        template: &LayoutBox,
+        run: &mut Vec<BoxId>,
+        reused: &mut bool,
+        output: &mut Vec<BoxId>,
+        boxes: &mut Vec<LayoutBox>,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        let children = std::mem::take(run);
+        let fragment_id = if *reused {
+            let id = BoxId(boxes.len());
+            let mut fragment = template.clone();
+            fragment.id = id;
+            fragment.parent = Some(parent);
+            fragment.children = Vec::new();
+            fragment.text = None;
+            boxes.push(fragment);
+            id
+        } else {
+            *reused = true;
+            boxes[inline_id.0].parent = Some(parent);
+            boxes[inline_id.0].children.clear();
+            inline_id
+        };
+        for child in &children {
+            boxes[child.0].parent = Some(fragment_id);
+        }
+        boxes[fragment_id.0].children = children;
+        output.push(fragment_id);
+    }
+
+    for child in old_children {
+        if forces_inline_split(&boxes[child.0]) {
+            flush_run(
+                parent,
+                inline_id,
+                &template,
+                &mut run,
+                &mut reused,
+                output,
+                boxes,
+            );
+            boxes[child.0].parent = Some(parent);
+            output.push(child);
+        } else {
+            run.push(child);
+        }
+    }
+    flush_run(
+        parent,
+        inline_id,
+        &template,
+        &mut run,
+        &mut reused,
+        output,
+        boxes,
+    );
+    if !reused {
+        boxes[inline_id.0].parent = None;
+        boxes[inline_id.0].children.clear();
+    }
 }
 
 /// Wraps consecutive inline-level children in anonymous block boxes.

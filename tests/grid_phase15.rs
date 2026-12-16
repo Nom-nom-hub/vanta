@@ -236,7 +236,9 @@ fn should_support_sticky_without_unsupported_diagnostic() {
         .get(tree.box_for_node(by_id(&document, "s")).unwrap().id)
         .unwrap();
     assert_eq!(sticky.kind, BoxKind::Block);
-    approx(sticky.border_box.y, 5.0);
+    // top: 5px requests a 5px inset at scroll 0, but the 12px box cannot
+    // leave its 12px-high containing block, so clamping keeps it at 0.
+    approx(sticky.border_box.y, 0.0);
 }
 
 #[test]

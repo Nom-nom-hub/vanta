@@ -2,38 +2,28 @@ vanta-headless summary
 requested_url: https://www.bbc.com/news
 outcome: ok
 viewport: 1024x768 scale=1
-elapsed_ms: 4868.188
+elapsed_ms: 6223.372
 final_url: https://www.bbc.com/news
 http_status: 200
 title: BBC News - Breaking news, video and the latest top stories from the U.S. and around the world
-dom_node_count: 1646
-dom_arena_slots: 1647
-body_bytes: 383298
-timing_dns_ms: 3.227
-timing_connect_ms: 8.995
-timing_tls_ms: 7.392
-timing_write_ms: 0.007
-timing_read_ms: 16.761
-timing_request_total_ms: 33.412
+dom_node_count: 1681
+dom_arena_slots: 1690
+body_bytes: 390007
+timing_dns_ms: 3.666
+timing_connect_ms: 8.203
+timing_tls_ms: 6.703
+timing_write_ms: 0.008
+timing_read_ms: 6.413
+timing_request_total_ms: 24.072
 author_stylesheets_fetched: 0
-page_stylesheets_total: 3 (user-agent + inline + fetched)
-images_loaded: 20
+page_stylesheets_total: 4 (user-agent + inline + fetched)
+images_loaded: 21
 fonts_loaded: 0
 embedded_default_fonts: ready
 css_diagnostics: 0
-layout_diagnostics: 55
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967435@1:139)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967444@1:148)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967564@1:268)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967574@1:278)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967588@1:292)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967610@1:314)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967720@1:424)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967746@1:450)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967769@1:473)) }
-  layout_diag: LayoutDiagnostic { kind: UnsupportedBlockInsideInline, node: Some(NodeId(4294967790@1:494)) }
+layout_diagnostics: 0
 scripts_total: 58
-scripts_executed: 51
+scripts_executed: 55
   script[0]: kind=inline executed=false bytes=0 url=- skip_reason=unsupported script type 'application/ld+json'
   script[1]: kind=inline executed=true bytes=26 url=- skip_reason=-
   script[2]: kind=inline executed=true bytes=998 url=- skip_reason=-
@@ -41,9 +31,9 @@ scripts_executed: 51
   script[4]: kind=inline executed=true bytes=93 url=- skip_reason=-
   script[5]: kind=inline executed=true bytes=51 url=- skip_reason=-
   script[6]: kind=inline executed=true bytes=107 url=- skip_reason=-
-  script[7]: kind=external executed=false bytes=112594 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js skip_reason=script threw or failed to parse
+  script[7]: kind=external executed=true bytes=112594 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js skip_reason=-
   script[8]: kind=external executed=true bytes=26631 url=https://static.bbci.co.uk/frameworks/requirejs/0.13.0/sharedmodules/require.js skip_reason=-
-  script[9]: kind=external executed=false bytes=532334 url=https://cdn.tinypass.com/api/tinypass.min.js skip_reason=script threw or failed to parse
+  script[9]: kind=external executed=true bytes=532334 url=https://cdn.tinypass.com/api/tinypass.min.js skip_reason=-
   script[10]: kind=external executed=false bytes=0 url=- skip_reason=unsupported script type 'module'
   script[11]: kind=external executed=true bytes=135868 url=https://emp.bbci.co.uk/emp/bump-4/bump-4.js skip_reason=-
   script[12]: kind=external executed=true bytes=36524 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0k530rgixl5kt.js skip_reason=-
@@ -75,7 +65,7 @@ scripts_executed: 51
   script[38]: kind=external executed=true bytes=37689 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0-nln5u.zzf~q.js skip_reason=-
   script[39]: kind=external executed=true bytes=105091 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/04x5sp.r4nv-6.js skip_reason=-
   script[40]: kind=external executed=true bytes=69329 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0uh7wiwlzaa8..js skip_reason=-
-  script[41]: kind=external executed=false bytes=11234 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js skip_reason=script threw or failed to parse
+  script[41]: kind=external executed=true bytes=11234 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js skip_reason=-
   script[42]: kind=external executed=true bytes=21080 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0.2kqtk3c7s50.js skip_reason=-
   script[43]: kind=external executed=true bytes=23413 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/13lckzgg918t5.js skip_reason=-
   script[44]: kind=external executed=true bytes=32838 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/01xxkj.gy-f0..js skip_reason=-
@@ -87,31 +77,18 @@ scripts_executed: 51
   script[50]: kind=external executed=true bytes=15860 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0e_i3_15b69o1.js skip_reason=-
   script[51]: kind=external executed=true bytes=45407 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0ba_blb8sq-hs.js skip_reason=-
   script[52]: kind=external executed=true bytes=71738 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/0gmiriecwihw4.js skip_reason=-
-  script[53]: kind=external executed=false bytes=11399 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js skip_reason=script threw or failed to parse
+  script[53]: kind=external executed=true bytes=11399 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js skip_reason=-
   script[54]: kind=external executed=true bytes=1693 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/qKJeAQ1kmlyGe_bpf0jBY/_buildManifest.js skip_reason=-
   script[55]: kind=external executed=true bytes=80 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/qKJeAQ1kmlyGe_bpf0jBY/_ssgManifest.js skip_reason=-
   script[56]: kind=external executed=true bytes=458 url=https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/qKJeAQ1kmlyGe_bpf0jBY/_clientMiddlewareManifest.js skip_reason=-
   script[57]: kind=inline executed=false bytes=0 url=- skip_reason=unsupported script type 'application/json'
-page_errors: 4
-  page_error[0]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js: ReferenceError: Function is not defined
-    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js:1:737
-    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/03~yq9q893hmn.js:1:2
-  page_error[1]: script at https://cdn.tinypass.com/api/tinypass.min.js: ReferenceError: WeakMap is not defined
-    at https://cdn.tinypass.com/api/tinypass.min.js:1:1227
-    at https://cdn.tinypass.com/api/tinypass.min.js:1:794
-    at https://cdn.tinypass.com/api/tinypass.min.js:1:14
-  page_error[2]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js: ReferenceError: WeakMap is not defined
-    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js:1:1358
-    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0gt6imbtrt1_l.js:1:857
-  page_error[3]: script at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js: ReferenceError: WeakMap is not defined
-    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js:1:1523
-    at https://static.files.bbci.co.uk/bbcdotcom/web/20261214-134836-85fa41079a-web-3.33.0-1/_next/static/chunks/turbopack-0dog9.wq_1g_3.js:1:1022
+page_errors: 0
 html_errors: 0 (dropped=0)
 console_entries: 1
   console: [Error] NGAS load timeout
 uncaught_errors: 0
 render: painted=true full=true damage_rects=1 canvas=1024x768
-render_pixels_written: 3024935
+render_pixels_written: 3023623
 png_path: docs/screenshots/plain-bbc-news.png
 png_dimensions: 1024x768
 png_bytes: 3146804

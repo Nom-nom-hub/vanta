@@ -15,6 +15,13 @@ use crate::value::{
     PropertyKind, Value, number_to_string,
 };
 
+#[path = "bigint_builtins.rs"]
+mod bigint_builtins;
+#[path = "proxy.rs"]
+mod proxy;
+#[path = "typed_arrays.rs"]
+mod typed_arrays;
+
 pub(crate) fn init(rt: &mut Runtime) {
     install_object(rt);
     install_function(rt);
@@ -27,6 +34,9 @@ pub(crate) fn init(rt: &mut Runtime) {
     install_json(rt);
     install_errors(rt);
     install_promise(rt);
+    bigint_builtins::install(rt);
+    typed_arrays::install(rt);
+    proxy::install(rt);
     crate::collections::init(rt);
     crate::date::init(rt);
     install_console(rt);
@@ -92,14 +102,34 @@ fn require_callable(rt: &mut Runtime, value: &Value, what: &str) -> Result<Value
     }
 }
 
-fn own_enumerable_keys(object: &ObjRef) -> Vec<String> {
-    object
-        .borrow()
-        .properties
-        .iter()
-        .filter(|(_, property)| property.enumerable)
-        .map(|(name, _)| name.clone())
-        .collect()
+fn own_enumerable_keys(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    value: &Value,
+) -> Result<Vec<String>, JsError> {
+    let keys = rt.own_property_keys(doc, value)?;
+    let Value::Object(object) = value else {
+        return Ok(Vec::new());
+    };
+    let (is_proxy, is_typed) = {
+        let borrow = object.borrow();
+        (
+            matches!(borrow.kind, ObjectKind::Proxy { .. }),
+            matches!(borrow.kind, ObjectKind::TypedArray { .. }),
+        )
+    };
+    if is_proxy || is_typed {
+        return Ok(keys);
+    }
+    let borrow = object.borrow();
+    Ok(keys
+        .into_iter()
+        .filter(|key| {
+            borrow
+                .own_property(key)
+                .is_some_and(|property| property.enumerable)
+        })
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -134,12 +164,12 @@ fn install_object(rt: &mut Runtime) {
         &ctor_obj,
         "keys",
         1,
-        Rc::new(|rt, _doc, _this, args| {
+        Rc::new(|rt, doc, _this, args| {
             let value = arg(args, 0);
-            let Value::Object(object) = value else {
+            if !value.is_object() {
                 return Err(rt.type_error("Object.keys called on a non-object"));
-            };
-            let keys: Vec<Value> = own_enumerable_keys(&object)
+            }
+            let keys: Vec<Value> = own_enumerable_keys(rt, doc, &value)?
                 .into_iter()
                 .map(Value::string)
                 .collect();
@@ -153,12 +183,12 @@ fn install_object(rt: &mut Runtime) {
         1,
         Rc::new(|rt, doc, _this, args| {
             let value = arg(args, 0);
-            let Value::Object(object) = value else {
+            if !value.is_object() {
                 return Err(rt.type_error("Object.values called on a non-object"));
-            };
+            }
             let mut values = Vec::new();
-            for key in own_enumerable_keys(&object) {
-                values.push(rt.get_property(doc, &Value::Object(object.clone()), &key)?);
+            for key in own_enumerable_keys(rt, doc, &value)? {
+                values.push(rt.get_property(doc, &value, &key)?);
             }
             Ok(rt.new_array_value(values))
         }),
@@ -170,12 +200,12 @@ fn install_object(rt: &mut Runtime) {
         1,
         Rc::new(|rt, doc, _this, args| {
             let value = arg(args, 0);
-            let Value::Object(object) = value else {
+            if !value.is_object() {
                 return Err(rt.type_error("Object.entries called on a non-object"));
-            };
+            }
             let mut entries = Vec::new();
-            for key in own_enumerable_keys(&object) {
-                let item = rt.get_property(doc, &Value::Object(object.clone()), &key)?;
+            for key in own_enumerable_keys(rt, doc, &value)? {
+                let item = rt.get_property(doc, &value, &key)?;
                 entries.push(rt.new_array_value(vec![Value::string(key), item]));
             }
             Ok(rt.new_array_value(entries))
@@ -198,7 +228,7 @@ fn install_object(rt: &mut Runtime) {
                 if source_obj.borrow().is_callable() {
                     continue;
                 }
-                for key in own_enumerable_keys(source_obj) {
+                for key in own_enumerable_keys(rt, doc, source)? {
                     let item = rt.get_property(doc, source, &key)?;
                     rt.set_property(doc, &target, &key, item, true)?;
                 }
@@ -318,16 +348,15 @@ fn install_object(rt: &mut Runtime) {
         &ctor_obj,
         "getOwnPropertyNames",
         1,
-        Rc::new(|rt, _doc, _this, args| {
+        Rc::new(|rt, doc, _this, args| {
             let value = arg(args, 0);
-            let Value::Object(object) = value else {
+            if !value.is_object() {
                 return Err(rt.type_error("Object.getOwnPropertyNames called on a non-object"));
-            };
-            let keys: Vec<Value> = object
-                .borrow()
-                .properties
-                .iter()
-                .map(|(name, _)| Value::string(name.clone()))
+            }
+            let keys: Vec<Value> = rt
+                .own_property_keys(doc, &value)?
+                .into_iter()
+                .map(Value::string)
                 .collect();
             Ok(rt.new_array_value(keys))
         }),
@@ -399,33 +428,49 @@ fn install_object(rt: &mut Runtime) {
                         Ok(false)
                     }
                 };
-            let enumerable = flag(rt, doc, "enumerable")?;
-            let configurable = flag(rt, doc, "configurable")?;
+            let existing = object.borrow().own_property(&key).cloned();
+            let enumerable = if has("enumerable") {
+                flag(rt, doc, "enumerable")?
+            } else {
+                existing
+                    .as_ref()
+                    .is_some_and(|property| property.enumerable)
+            };
+            let configurable = if has("configurable") {
+                flag(rt, doc, "configurable")?
+            } else {
+                existing
+                    .as_ref()
+                    .is_some_and(|property| property.configurable)
+            };
             if has("get") || has("set") {
-                let get = if has("get") {
+                let (mut get, mut set) = match &existing {
+                    Some(Property {
+                        kind: crate::value::PropertyKind::Accessor { get, set },
+                        ..
+                    }) => (get.clone(), set.clone()),
+                    _ => (None, None),
+                };
+                if has("get") {
                     let value = rt.get_property(doc, &descriptor, "get")?;
                     if value.is_undefined() {
-                        None
+                        get = None;
                     } else if value.is_callable() {
-                        Some(value)
+                        get = Some(value);
                     } else {
                         return Err(rt.type_error("Getter must be a function"));
                     }
-                } else {
-                    None
-                };
-                let set = if has("set") {
+                }
+                if has("set") {
                     let value = rt.get_property(doc, &descriptor, "set")?;
                     if value.is_undefined() {
-                        None
+                        set = None;
                     } else if value.is_callable() {
-                        Some(value)
+                        set = Some(value);
                     } else {
                         return Err(rt.type_error("Setter must be a function"));
                     }
-                } else {
-                    None
-                };
+                }
                 object.borrow_mut().define_property(
                     key,
                     Property {
@@ -434,17 +479,44 @@ fn install_object(rt: &mut Runtime) {
                         configurable,
                     },
                 );
-            } else {
+            } else if has("value") || has("writable") {
+                let (old_value, old_writable) = match &existing {
+                    Some(Property {
+                        kind: crate::value::PropertyKind::Data { value, writable },
+                        ..
+                    }) => (Some(value.clone()), *writable),
+                    _ => (None, false),
+                };
                 let value = if has("value") {
                     rt.get_property(doc, &descriptor, "value")?
                 } else {
-                    Value::Undefined
+                    old_value.unwrap_or(Value::Undefined)
                 };
-                let writable = flag(rt, doc, "writable")?;
+                let writable = if has("writable") {
+                    flag(rt, doc, "writable")?
+                } else {
+                    old_writable
+                };
                 object.borrow_mut().define_property(
                     key,
                     Property {
                         kind: crate::value::PropertyKind::Data { value, writable },
+                        enumerable,
+                        configurable,
+                    },
+                );
+            } else if let Some(mut property) = existing {
+                property.enumerable = enumerable;
+                property.configurable = configurable;
+                object.borrow_mut().define_property(key, property);
+            } else {
+                object.borrow_mut().define_property(
+                    key,
+                    Property {
+                        kind: crate::value::PropertyKind::Data {
+                            value: Value::Undefined,
+                            writable: false,
+                        },
                         enumerable,
                         configurable,
                     },
@@ -482,6 +554,151 @@ fn install_object(rt: &mut Runtime) {
             } else {
                 Ok(Value::Bool(false))
             }
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "propertyIsEnumerable",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let key_value = arg(args, 0);
+            let key = rt.js_to_string(doc, &key_value)?;
+            let enumerable = match &this {
+                Value::Object(object) => object
+                    .borrow()
+                    .own_property(&key)
+                    .is_some_and(|property| property.enumerable),
+                _ => false,
+            };
+            Ok(Value::Bool(enumerable))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "isPrototypeOf",
+        1,
+        Rc::new(|rt, _doc, this, args| {
+            let Value::Object(prototype) = &this else {
+                return Ok(Value::Bool(false));
+            };
+            let target = arg(args, 0);
+            let Value::Object(mut current) = target else {
+                let _ = rt;
+                return Ok(Value::Bool(false));
+            };
+            let mut guard = 0usize;
+            loop {
+                guard += 1;
+                if guard > 10_000 {
+                    return Err(rt.range_error("prototype chain is too deep"));
+                }
+                let next = current.borrow().prototype.clone();
+                match next {
+                    Some(next) => {
+                        if Rc::ptr_eq(&next, prototype) {
+                            return Ok(Value::Bool(true));
+                        }
+                        current = next;
+                    }
+                    None => return Ok(Value::Bool(false)),
+                }
+            }
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "toLocaleString",
+        0,
+        Rc::new(|rt, doc, this, _args| {
+            let to_string = rt.get_property(doc, &this, "toString")?;
+            if to_string.is_callable() {
+                rt.call_value(doc, &to_string, this, &[])
+            } else {
+                Ok(Value::string("[object Object]"))
+            }
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "getOwnPropertyDescriptor",
+        2,
+        Rc::new(|rt, doc, _this, args| {
+            let target = arg(args, 0);
+            let key = rt.js_to_string(doc, &arg(args, 1))?;
+            let Value::Object(object) = target else {
+                return Ok(Value::Undefined);
+            };
+            let Some(property) = object.borrow().own_property(&key).cloned() else {
+                return Ok(Value::Undefined);
+            };
+            let descriptor = rt.new_object();
+            match property.kind {
+                PropertyKind::Data { value, writable } => {
+                    descriptor.borrow_mut().set_data("value", value);
+                    descriptor
+                        .borrow_mut()
+                        .set_data("writable", Value::Bool(writable));
+                }
+                PropertyKind::Accessor { get, set } => {
+                    descriptor
+                        .borrow_mut()
+                        .set_data("get", get.unwrap_or(Value::Undefined));
+                    descriptor
+                        .borrow_mut()
+                        .set_data("set", set.unwrap_or(Value::Undefined));
+                }
+            }
+            descriptor
+                .borrow_mut()
+                .set_data("enumerable", Value::Bool(property.enumerable));
+            descriptor
+                .borrow_mut()
+                .set_data("configurable", Value::Bool(property.configurable));
+            Ok(Value::Object(descriptor))
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "getOwnPropertySymbols",
+        1,
+        Rc::new(|rt, _doc, _this, args| {
+            let value = arg(args, 0);
+            if !value.is_object() {
+                return Err(rt.type_error("Object.getOwnPropertySymbols called on a non-object"));
+            }
+            Ok(rt.new_array_value(Vec::new()))
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "isExtensible",
+        1,
+        Rc::new(|_rt, _doc, _this, args| {
+            let value = arg(args, 0);
+            match value {
+                Value::Object(object) => Ok(Value::Bool(!object.borrow().frozen)),
+                _ => Ok(Value::Bool(false)),
+            }
+        }),
+    );
+    define_method(
+        rt,
+        &ctor_obj,
+        "preventExtensions",
+        1,
+        Rc::new(|rt, _doc, _this, args| {
+            let value = arg(args, 0);
+            let Value::Object(object) = &value else {
+                return Err(rt.type_error("Object.preventExtensions called on a non-object"));
+            };
+            object.borrow_mut().frozen = true;
+            Ok(value)
         }),
     );
 }
@@ -621,6 +838,46 @@ fn install_function(rt: &mut Runtime) {
         "toString",
         0,
         Rc::new(|_rt, _doc, _this, _args| Ok(Value::string("function () { [native code] }"))),
+    );
+    let ctor_proto = proto.clone();
+    let _ = install_constructor(
+        rt,
+        "Function",
+        1,
+        &ctor_proto,
+        Rc::new(|rt, doc, _this, args| {
+            let mut params = Vec::new();
+            if args.len() > 1 {
+                for value in &args[..args.len() - 1] {
+                    let text = rt.js_to_string(doc, value)?;
+                    if !text.trim().is_empty() {
+                        params.push(text);
+                    }
+                }
+            }
+            let body = match args.last() {
+                Some(value) => rt.js_to_string(doc, value)?,
+                None => String::new(),
+            };
+            let source_text = format!(
+                "function anonymous({}\n) {{\n{}\n}}",
+                params.join(","),
+                body
+            );
+            let source = Rc::new(crate::source::SourceFile::new("<Function>", source_text));
+            let program = crate::parser::parse_script(&source)
+                .map_err(|error| rt.syntax_error(error.message))?;
+            for stmt in &program.body {
+                if let crate::ast::StmtKind::Function(function) = &stmt.kind {
+                    return Ok(rt.create_function_value(
+                        function,
+                        rt.global_env.clone(),
+                        source.clone(),
+                    ));
+                }
+            }
+            Err(rt.syntax_error("Function constructor produced no function body"))
+        }),
     );
 }
 
@@ -792,7 +1049,7 @@ fn install_array(rt: &mut Runtime) {
             let index = length - 1;
             let key = index.to_string();
             let item = rt.get_property(doc, &target, &key)?;
-            rt.delete_property(&target, &key, false)?;
+            rt.delete_property(doc, &target, &key, false)?;
             rt.set_property(doc, &target, "length", Value::Number(index as f64), true)?;
             Ok(item)
         }),
@@ -815,7 +1072,7 @@ fn install_array(rt: &mut Runtime) {
                 rt.set_property(doc, &target, &(index - 1).to_string(), item, true)?;
             }
             let last_key = (length - 1).to_string();
-            rt.delete_property(&target, &last_key, false)?;
+            rt.delete_property(doc, &target, &last_key, false)?;
             rt.set_property(
                 doc,
                 &target,
@@ -1077,7 +1334,7 @@ fn install_array(rt: &mut Runtime) {
             next.extend(items.iter().cloned());
             next.extend(existing.drain(delete_count..));
             for i in 0..length {
-                rt.delete_property(&target, &i.to_string(), false)?;
+                rt.delete_property(doc, &target, &i.to_string(), false)?;
             }
             for (i, item) in next.iter().enumerate() {
                 rt.set_property(doc, &target, &i.to_string(), item.clone(), true)?;
@@ -3679,28 +3936,54 @@ fn install_globals(rt: &mut Runtime) {
             Ok(Value::Number(parse_float_prefix(&text)))
         }),
     );
-    define_method(
+    let symbol_proto = Rc::new(RefCell::new(Object::new(Some(
+        rt.intrinsics.object_proto.clone(),
+    ))));
+    symbol_proto.borrow_mut().class = "Symbol".to_string();
+    let proto_for_new = symbol_proto.clone();
+    let symbol_ctor = install_constructor(
         rt,
-        &rt.global.clone(),
         "Symbol",
         1,
-        Rc::new(|rt, doc, _this, args| {
+        &symbol_proto,
+        Rc::new(move |rt, doc, _this, args| {
             let description = match args.first() {
                 Some(value) if !value.is_undefined() => Some(rt.js_to_string(doc, value)?),
                 _ => None,
             };
-            let mut object = Object::new(Some(rt.intrinsics.object_proto.clone()));
+            let mut object = Object::new(Some(proto_for_new.clone()));
             object.class = "Symbol".to_string();
             if let Some(description) = description {
                 object.set_data("description", Value::string(description));
             }
+            let object = Rc::new(RefCell::new(object));
+            let key_text = format!("@@symbol_{:x}", Rc::as_ptr(&object) as usize);
             let to_string = rt.make_native_function(
                 "toString",
                 0,
-                Rc::new(|_rt, _doc, _this, _args| Ok(Value::string("Symbol()"))),
+                Rc::new(move |_rt, _doc, _this, _args| Ok(Value::string(key_text.clone()))),
             );
-            object.set_data("toString", to_string);
-            Ok(Value::Object(Rc::new(RefCell::new(object))))
+            object.borrow_mut().set_data("toString", to_string);
+            Ok(Value::Object(object))
+        }),
+    );
+    define_method(
+        rt,
+        &symbol_proto,
+        "toString",
+        0,
+        Rc::new(|rt, _doc, this, _args| {
+            if let Some(object) = this.as_object()
+                && let Some(Property {
+                    kind: PropertyKind::Data { value, .. },
+                    ..
+                }) = object.borrow().own_property("description")
+                && let Value::String(text) = value
+            {
+                return Ok(Value::string(format!("Symbol({text})")));
+            }
+            let _ = rt;
+            Ok(Value::string("Symbol()"))
         }),
     );
     let symbol_keys = [
@@ -3719,7 +4002,7 @@ fn install_globals(rt: &mut Runtime) {
     let symbol_props: Vec<(Value, String)> = symbol_keys
         .iter()
         .map(|(name, key)| {
-            let mut object = Object::new(Some(rt.intrinsics.object_proto.clone()));
+            let mut object = Object::new(Some(symbol_proto.clone()));
             object.class = "Symbol".to_string();
             object.set_data("description", Value::string(format!("Symbol.{name}")));
             let key_text = (*key).to_string();
@@ -3735,18 +4018,22 @@ fn install_globals(rt: &mut Runtime) {
             )
         })
         .collect();
-    if let Some(Property {
-        kind: PropertyKind::Data { value, .. },
-        ..
-    }) = rt.global.borrow().own_property("Symbol")
-        && let Value::Object(symbol_fn) = value
-    {
+    if let Some(symbol_fn) = symbol_ctor.as_object().cloned() {
         for (symbol_value, name) in symbol_props {
             symbol_fn
                 .borrow_mut()
                 .define_property(name, Property::data_with(symbol_value, true, false, true));
         }
     }
+    let performance = rt.new_object();
+    define_method(
+        rt,
+        &performance,
+        "now",
+        0,
+        Rc::new(|rt, _doc, _this, _args| Ok(Value::Number(rt.now_ms()))),
+    );
+    define_global(rt, "performance", Value::Object(performance));
     define_method(
         rt,
         &rt.global.clone(),
@@ -3896,11 +4183,126 @@ fn install_window(rt: &mut Runtime) {
     define_global(rt, "window", global_value.clone());
     define_global(rt, "self", global_value.clone());
     define_global(rt, "globalThis", global_value);
+    for (name, prototype) in [
+        ("Node", rt.intrinsics.node_proto.clone()),
+        ("Element", rt.intrinsics.node_proto.clone()),
+        ("HTMLElement", rt.intrinsics.node_proto.clone()),
+        ("Document", rt.intrinsics.document_proto.clone()),
+    ] {
+        let constructor = rt.make_native_function(
+            name,
+            0,
+            Rc::new(|rt, _doc, _this, _args| Err(rt.type_error("Illegal constructor"))),
+        );
+        if let Value::Object(object) = &constructor {
+            object.borrow_mut().define_property(
+                "prototype",
+                Property::data_with(Value::Object(prototype), false, false, false),
+            );
+        }
+        define_global(rt, name, constructor);
+    }
     let getter = rt.make_native_function(
         "get document",
         0,
         Rc::new(|rt, doc, _this, _args| {
             let object = rt.document_object(doc);
+            let has_current_script = object.borrow().own_property("currentScript").is_some();
+            if object.borrow().own_property("location").is_none() {
+                let location_getter = rt.make_native_function(
+                    "get location",
+                    0,
+                    Rc::new(|rt, doc, _this, _args| {
+                        let object = rt.new_object();
+                        let url = doc.url().to_string();
+                        let (scheme, rest) = url.split_once("://").unwrap_or(("https", ""));
+                        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+                        let authority = &rest[..authority_end];
+                        let remainder = &rest[authority_end..];
+                        let (host, port) = match authority.rsplit_once(':') {
+                            Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => {
+                                (host, port.to_string())
+                            }
+                            _ => (authority, String::new()),
+                        };
+                        let (before_hash, hash) = match remainder.split_once('#') {
+                            Some((before, hash)) => (before, format!("#{hash}")),
+                            None => (remainder, String::new()),
+                        };
+                        let (pathname, search) = match before_hash.split_once('?') {
+                            Some((path, query)) => (path.to_string(), format!("?{query}")),
+                            None => (
+                                if before_hash.is_empty() {
+                                    "/".to_string()
+                                } else {
+                                    before_hash.to_string()
+                                },
+                                String::new(),
+                            ),
+                        };
+                        let mut location = object.borrow_mut();
+                        location.set_data("protocol", Value::string(format!("{scheme}:")));
+                        location.set_data("hostname", Value::string(host));
+                        location.set_data(
+                            "host",
+                            Value::string(if port.is_empty() {
+                                host.to_string()
+                            } else {
+                                format!("{host}:{port}")
+                            }),
+                        );
+                        location.set_data("port", Value::string(port));
+                        location.set_data("pathname", Value::string(pathname));
+                        location.set_data("search", Value::string(search));
+                        location.set_data("hash", Value::string(hash));
+                        location.set_data("href", Value::string(url.clone()));
+                        location
+                            .set_data("origin", Value::string(format!("{scheme}://{authority}")));
+                        drop(location);
+                        Ok(Value::Object(object))
+                    }),
+                );
+                object.borrow_mut().define_property(
+                    "location",
+                    Property::accessor(Some(location_getter), None, true),
+                );
+            }
+            if !has_current_script {
+                let current_script_getter = rt.make_native_function(
+                    "get currentScript",
+                    0,
+                    Rc::new(|rt, _doc, _this, _args| {
+                        let Some(source) = rt.current_source() else {
+                            return Ok(Value::Null);
+                        };
+                        let name = source.name().to_string();
+                        if !name.starts_with("http://") && !name.starts_with("https://") {
+                            return Ok(Value::Null);
+                        }
+                        let script = rt.new_object();
+                        let url = name.clone();
+                        let get_attribute = rt.make_native_function(
+                            "getAttribute",
+                            1,
+                            Rc::new(move |rt, doc, _this, args| {
+                                let key = rt.js_to_string(doc, &arg(args, 0))?;
+                                if key.eq_ignore_ascii_case("src") {
+                                    Ok(Value::string(url.clone()))
+                                } else {
+                                    Ok(Value::Null)
+                                }
+                            }),
+                        );
+                        script.borrow_mut().set_data("getAttribute", get_attribute);
+                        script.borrow_mut().set_data("src", Value::string(name));
+                        Ok(Value::Object(script))
+                    }),
+                );
+                object.borrow_mut().define_property(
+                    "currentScript",
+                    Property::accessor(Some(current_script_getter), None, true),
+                );
+            }
             Ok(Value::Object(object))
         }),
     );

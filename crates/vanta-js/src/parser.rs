@@ -948,6 +948,10 @@ impl<'a> Parser<'a> {
                 self.bump();
                 crate::value::number_to_string(value)
             }
+            TokenKind::BigInt(value) => {
+                self.bump();
+                value.to_string()
+            }
             _ => {
                 return Err(self.error(
                     format!("invalid class member name {}", describe_token(&token)),
@@ -2179,6 +2183,63 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn try_parse_wrapped_atom_parens(&mut self) -> Result<Option<Expr>, ParseError> {
+        let start = self.pos;
+        let mut index = start;
+        while self
+            .tokens
+            .get(index)
+            .is_some_and(|token| token.is_punct(Punct::LParen))
+        {
+            index += 1;
+        }
+        let opens = index - start;
+        if opens < 2 {
+            return Ok(None);
+        }
+        let Some(atom) = self.tokens.get(index) else {
+            return Ok(None);
+        };
+        let atom_kind = match &atom.kind {
+            TokenKind::Ident(name) => Some(ExprKind::Ident(name.clone())),
+            TokenKind::Number(value) => Some(ExprKind::Number(*value)),
+            TokenKind::BigInt(value) => Some(ExprKind::BigInt(*value)),
+            TokenKind::String(value) => Some(ExprKind::String(value.clone())),
+            TokenKind::Keyword(Keyword::True) => Some(ExprKind::Bool(true)),
+            TokenKind::Keyword(Keyword::False) => Some(ExprKind::Bool(false)),
+            TokenKind::Keyword(Keyword::Null) => Some(ExprKind::Null),
+            TokenKind::Keyword(Keyword::This) => Some(ExprKind::This),
+            TokenKind::Keyword(Keyword::Super) => Some(ExprKind::Super),
+            _ => None,
+        };
+        let Some(kind) = atom_kind else {
+            return Ok(None);
+        };
+        let mut closes = 0usize;
+        while self
+            .tokens
+            .get(index + 1 + closes)
+            .is_some_and(|token| token.is_punct(Punct::RParen))
+        {
+            closes += 1;
+        }
+        if closes < opens {
+            return Ok(None);
+        }
+        if self.depth + opens > self.max_depth {
+            return Err(self.error(
+                format!("maximum parser nesting depth ({}) exceeded", self.max_depth),
+                self.tokens[start].span,
+            ));
+        }
+        let end = self.tokens[index + opens].span;
+        self.pos = index + opens + 1;
+        Ok(Some(Expr {
+            kind,
+            span: self.tokens[start].span.join(end),
+        }))
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         let token = self.token().clone();
         let span = token.span;
@@ -2187,6 +2248,13 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Ok(Expr {
                     kind: ExprKind::Number(value),
+                    span,
+                })
+            }
+            TokenKind::BigInt(value) => {
+                self.bump();
+                Ok(Expr {
+                    kind: ExprKind::BigInt(value),
                     span,
                 })
             }
@@ -2270,6 +2338,13 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Punct(Punct::LParen) => {
+                // Fast path for deeply nested parentheses around a single
+                // atom (`(((1)))`). It enforces the same depth limit without
+                // recursing once per paren, which keeps debug test stacks safe
+                // while retaining the 128-level limit needed by real bundles.
+                if let Some(wrapped) = self.try_parse_wrapped_atom_parens()? {
+                    return Ok(wrapped);
+                }
                 self.enter_depth(span)?;
                 self.bump();
                 if self.token().is_punct(Punct::RParen) {
@@ -2694,6 +2769,7 @@ fn describe_kind(kind: &TokenKind) -> String {
         TokenKind::Eof => "end of input".to_string(),
         TokenKind::Ident(name) => format!("identifier '{name}'"),
         TokenKind::Number(_) => "number".to_string(),
+        TokenKind::BigInt(_) => "bigint".to_string(),
         TokenKind::String(_) => "string".to_string(),
         TokenKind::RegExp { .. } => "regular expression".to_string(),
         TokenKind::TemplateNoSub(_) => "template literal".to_string(),

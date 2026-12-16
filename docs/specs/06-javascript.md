@@ -303,10 +303,15 @@ walk guard is 10,000 links.
   `decodeURI`, `console` (`log`, `info`, `warn`, `error`, `debug` capture into
   `Runtime`), `NaN`, `Infinity`, `undefined`, `window`, `self`, `globalThis`,
   `document` (lazy getter for the document passed to the runtime call),
-  `Event`, `Symbol`, `URL`, `URLSearchParams`, `Headers`, `location`,
-  `navigator` (basic `userAgent`, `language`, `languages`), `fetch`,
-  `XMLHttpRequest`. Web Storage (`localStorage`/`sessionStorage`) is installed
-  by the loader/browser host.
+  `Event`, `Symbol` (constructor/prototype), `WeakMap`, `WeakSet`,
+  `Function` constructor, `Proxy`, `Reflect`, `ArrayBuffer`, `DataView`,
+  `Uint8Array`, `Int32Array`, `Float64Array`, `BigInt`,
+  `URL`, `URLSearchParams`, `Headers`, `location`,
+  `navigator` (basic `userAgent`, `language`, `languages`), `performance.now`,
+  `fetch`, `XMLHttpRequest`. Node/Element/HTMLElement/Document constructor
+  globals exist for `instanceof`-style checks but throw `Illegal constructor`.
+  Web Storage (`localStorage`/`sessionStorage`) is installed by the
+  loader/browser host.
 - **Web/network APIs:** `URL` (`href`, `origin`, `protocol`, `host`,
   `hostname`, `port`, `pathname`, `search`, `hash`, `searchParams`,
   `toString`, `URL.canParse`), `URLSearchParams` (`get`, `getAll`, `has`,
@@ -319,13 +324,27 @@ walk guard is 10,000 links.
   `status`, `statusText`, `responseText`, `response`, `readyState`, `onload`,
   `onerror`, `onreadystatechange`). Requests always pass through
   `NetworkHost`; a missing host rejects with a network error.
-- **Omitted built-ins:** `WeakMap`, `WeakSet`,
-  `Function` constructor, `eval`, `Proxy`, `Reflect`, `Intl`,
-  `Atomics`, `TypedArray`/`ArrayBuffer`/`DataView`, `BigInt`, `WeakRef`,
+- **Phase 17 runtime additions and limits:** `WeakMap`/`WeakSet` enforce
+  object/function keys and are non-iterable; because the engine has no GC they
+  hold strong references (documented approximation, entries live until the
+  `Runtime` is dropped). `Function(...)`/`new Function(...)` parses the body
+  with the existing parser and evaluates in global scope. `Proxy` supports
+  `get`/`set`/`has`/`deleteProperty`/`ownKeys`/`apply`/`construct` traps;
+  `Reflect` provides basic get/set/has/deleteProperty/ownKeys/apply/construct/
+  prototype/descriptor/extensibility helpers (no Symbol-key reflection).
+  `ArrayBuffer`, `DataView` numeric endian accessors, and `Uint8Array`,
+  `Int32Array`, `Float64Array` support indexed access, length/byteLength/
+  byteOffset/buffer, `subarray`, `slice`, `set`, `from`, and `of`; full
+  TypedArray prototype methods are not implemented. BigInt covers literals,
+  `typeof 'bigint'`, arithmetic/bitwise/comparison/equality, mixed-number
+  errors, `BigInt()`, `BigInt.asIntN`/`asUintN`, and `toString(radix)` within a
+  signed 128-bit range. `document.location` is a read-only URL snapshot;
+  `document.currentScript` is a minimal `src`/`getAttribute('src')` wrapper.
+- **Omitted built-ins:** `eval`, `Intl`, `Atomics`, `WeakRef`,
   `FinalizationRegistry`, `Iterator` helpers, `escape`/`unescape`,
-  `setTimeout`/`setInterval` string callbacks, `performance`, `history`,
-  `AbortController`, and full `Symbol`/well-known symbols. `Object`/`Array`/
-  `Number` completeness is limited to the lists above.
+  `setTimeout`/`setInterval` string callbacks, `history`, `AbortController`,
+  and full `Symbol`/well-known symbols. `Object`/`Array`/`Number`
+  completeness is limited to the lists above.
 
 ## 5. DOM bindings
 
@@ -338,11 +357,15 @@ subsequent `compute_styles` and `layout_document` calls see the mutation.
   `getElementsByClassName`, `getElementsByTagName`, `querySelector`,
   `querySelectorAll`, `createElement` (HTML namespace, lowercased tag name),
   `createTextNode`, `createComment`, `addEventListener`, `removeEventListener`,
-  `dispatchEvent`, `write`/`writeln` (parse fragment and append to `body`
-  after parsing); accessors `documentElement`, `body`, `title` (get/set),
-  `cookie` (get/set, in-memory string), `activeElement`, `URL`.
-  `document.body` finds the first HTML `body` descendant of `documentElement`.
-  `querySelectorAll` returns a plain Array snapshot, not a live `NodeList`.
+  `dispatchEvent`, `createDocumentFragment`,
+  `write`/`writeln` (parse fragment and append to `body` after parsing);
+  accessors `documentElement`, `body`, `head`, `title` (get/set),
+  `cookie` (get/set, in-memory string), `activeElement`, `URL`, `location`
+  (read-only parsed snapshot), `currentScript`.
+  `document.body`/`head` find the first HTML `body`/`head` descendant of
+  `documentElement`. `getElementsByClassName`, `getElementsByTagName`,
+  `children`, and `childNodes` return live collection wrappers that reflect
+  later DOM mutations; `querySelectorAll` still returns a plain Array snapshot.
 - **Node/Element wrappers** (identity cached per `NodeId`): accessors
   `nodeType`, `nodeName`, `tagName`, `textContent` (get/set; Document returns
   null), `innerHTML` (get/set), `outerHTML` (get/set), `id`, `className`,
@@ -351,13 +374,15 @@ subsequent `compute_styles` and `layout_document` calls see the mutation.
   `children`, `childNodes`, `style`, `classList`, `dataset`, `attributes`,
   `value`, `checked`, `selected`, `form`, `elements`; methods
   `getAttribute`, `hasAttribute`, `setAttribute`, `removeAttribute`,
-  `insertAdjacentHTML`, `appendChild`, `removeChild`, `append`, `prepend`
-  (nodes or strings), `insertBefore`, `replaceChild`, `remove`, `cloneNode`
-  (shallow/deep), `contains`, `matches`, `closest`, `scrollIntoView` (safe
-  no-op hook; no scroll clamping), `getElementsByClassName`,
-  `getElementsByTagName`, `querySelector`, `querySelectorAll`, `click`,
-  `submit`, `requestSubmit`, `focus`, `blur`, `addEventListener`,
-  `removeEventListener`, `dispatchEvent`.
+  `insertAdjacentHTML`, `appendChild`, `removeChild`, `append`, `prepend`,
+  `before`, `after`, `replaceWith` (nodes, strings, or fragments),
+  `insertBefore`, `replaceChild`, `remove`, `cloneNode` (shallow/deep),
+  `contains`, `matches`, `closest`, `scrollIntoView` (queues a real host
+  vertical scroll of the document viewport or nearest scrollable ancestor;
+  `block` start/center/end/nearest), live `getElementsByClassName`,
+  `getElementsByTagName`, `children`, `childNodes`, `querySelector`,
+  `querySelectorAll`, `click`, `submit`, `requestSubmit`, `focus`, `blur`,
+  `addEventListener`, `removeEventListener`, `dispatchEvent`.
   `innerHTML`/`outerHTML`/`insertAdjacentHTML` parse fragments with
   `vanta-html` and reject invalid positions/contexts with `TypeError`.
   `querySelector`/`querySelectorAll` search descendants only (not the scope
@@ -367,10 +392,16 @@ subsequent `compute_styles` and `layout_document` calls see the mutation.
   selected state separate from the HTML attributes; `form.elements` walks
   controls in tree order; `requestSubmit`/`submit` dispatch cancelable
   `submit` events. Clicking a checkbox toggles its live `checked` state and
-  fires `change`; clicking a radio checks it and unchecks others in the same
+  fires   `change`; clicking a radio checks it and unchecks others in the same
   `name` group. An uncanceled form submit navigates to its `action` URL with
-  `method=get` (or no method) and URL-encoded successful controls; POST is not
-  implemented.
+  `method=get` (or no method) and URL-encoded successful controls, or with
+  `method=post` sends `application/x-www-form-urlencoded` through the
+  navigation worker and real network client. Multipart/plain POST encodings
+  are rejected with an explicit page event error. `FormData` supports
+  construction from a form or empty, `append`, `delete`, `get`, `getAll`,
+  `has`, `set`, `entries`, `keys`, `values`, iteration, `forEach`, and `size`;
+  values are strings only (no `File`/`Blob`) and `select multiple` is not
+  repeated per option.
 - **`style`** (`CSSStyleDeclaration` wrapper) exposes 16 camelCase properties
   mapping to inline style declarations: `color`, `backgroundColor`, `width`,
   `height`, `display`, `fontSize`, `fontWeight`, `fontFamily`, `margin`,
@@ -413,14 +444,13 @@ subsequent `compute_styles` and `layout_document` calls see the mutation.
   actions; no shadow DOM retargeting or shadow/composed events; `window`
   supports listener registration and dispatch in the runtime but is not a
   full browser event target.
-- Wrappers are not exposed as constructors except `Event`; `instanceof` checks
-  against `Node`/`Element`/`Document` constructors do not exist. Still absent:
-  `style.cssText`, live `children`/`childNodes` collections,
-  `DocumentFragment`, and full `NodeList`/`HTMLCollection`/`DOMException`
-  classes. `querySelectorAll`, `children`, and `childNodes` remain snapshot
-  arrays. `document.write`/`writeln` append to `body` after parsing rather
-  than inserting at the parser position, and `scrollIntoView` is a no-op
-  hook.
+- Wrappers expose `Node`/`Element`/`HTMLElement`/`Document` constructor
+  globals with prototype chains for basic `instanceof` checks. Still absent:
+  `style.cssText`, full `NodeList`/`HTMLCollection`/`DOMException` classes
+  beyond the live wrappers, and `querySelectorAll` remains a snapshot array.
+  `document.write`/`writeln` append to `body` after parsing rather than
+  inserting at the parser position; `scrollIntoView` adjusts vertical scroll
+  only.
 
 ## 6. Event loop and scheduling
 
@@ -525,6 +555,15 @@ Key methods: `Runtime::new()`, `Runtime::run_script(&mut Document, &str, origin)
   `KeyboardEvent`/`document.write`; `tests/browser_phase15.rs` (3 tests)
   covers form GET navigation and `preventDefault`, checkbox click plus host
   event fields, and keyboard events plus Enter submit.
+- Phase 17 tests: `crates/vanta-js/tests/js_phase17.rs` (7 tests) covers
+  `WeakMap`/`WeakSet`, `Function` constructor, `Proxy`/`Reflect`,
+  `ArrayBuffer`/`DataView`/typed arrays, and BigInt; `dom_phase17.rs` (5 tests)
+  covers live collections, `DocumentFragment`, `append`/`prepend`/`before`/
+  `after`/`replaceWith`, `classList.toggle`/`replace`, `FormData`, and
+  `scrollIntoView`; `tests/browser_phase17.rs` (2 tests) covers form POST
+  submission and real scrollIntoView host scrolling. Deep paren nesting is
+  kept safe in debug builds by an iterative wrapper fast path that still
+  enforces the 128-level parser limit.
 - End-to-end `tests/phase14.rs` (3 tests) loads local test pages through
   `PageLoader`/`BrowserSession`: script `fetch` inserts JSON via `innerHTML`,
   a click updates text/`classList`/`dataset`, and typing plus submitting a

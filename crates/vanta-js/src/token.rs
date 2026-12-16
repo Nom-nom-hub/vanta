@@ -117,6 +117,8 @@ pub enum TokenKind {
     Ident(String),
     /// Numeric literal value (IEEE-754 double).
     Number(f64),
+    /// BigInt literal value (128-bit signed range limit).
+    BigInt(i128),
     /// String literal value.
     String(String),
     /// Regular-expression literal pattern and flags.
@@ -175,8 +177,7 @@ impl Token {
 ///
 /// # Errors
 /// Returns a syntax error for invalid characters, malformed literals,
-/// unterminated strings/comments, and syntax features not in the Phase 6
-/// subset (template literals, BigInt literals).
+/// unterminated strings/comments, and unsupported syntax features.
 pub fn tokenize(source: &SourceFile) -> Result<Vec<Token>, ParseError> {
     Lexer::new(source).run()
 }
@@ -406,6 +407,9 @@ impl<'a> Lexer<'a> {
             if raw.is_empty() {
                 return Err(self.error("invalid hexadecimal number", start, self.pos));
             }
+            if self.peek() == Some('n') {
+                return self.finish_bigint(start, &raw, 16);
+            }
             let value = u128::from_str_radix(&raw, 16)
                 .map(|v| v as f64)
                 .map_err(|_| self.error("invalid hexadecimal number", start, self.pos))?;
@@ -427,6 +431,9 @@ impl<'a> Lexer<'a> {
             if raw.is_empty() {
                 return Err(self.error("invalid binary number", start, self.pos));
             }
+            if self.peek() == Some('n') {
+                return self.finish_bigint(start, &raw, 2);
+            }
             let value = u128::from_str_radix(&raw, 2)
                 .map(|v| v as f64)
                 .map_err(|_| self.error("invalid binary number", start, self.pos))?;
@@ -447,6 +454,9 @@ impl<'a> Lexer<'a> {
                 .collect();
             if raw.is_empty() {
                 return Err(self.error("invalid octal number", start, self.pos));
+            }
+            if self.peek() == Some('n') {
+                return self.finish_bigint(start, &raw, 8);
             }
             let value = u128::from_str_radix(&raw, 8)
                 .map(|v| v as f64)
@@ -481,19 +491,48 @@ impl<'a> Lexer<'a> {
             .chars()
             .filter(|c| *c != '_')
             .collect();
+        if self.peek() == Some('n') {
+            if raw.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+                return Err(self.error("invalid BigInt literal", start, self.pos + 1));
+            }
+            return self.finish_bigint(start, &raw, 10);
+        }
         let value: f64 = raw
             .parse()
             .map_err(|_| self.error("invalid numeric literal", start, self.pos))?;
         self.finish_number(start, value)
     }
 
+    fn finish_bigint(
+        &mut self,
+        start: usize,
+        raw: &str,
+        radix: u32,
+    ) -> Result<TokenKind, ParseError> {
+        let end = self.pos + 1;
+        self.bump();
+        let value = i128::from_str_radix(raw, radix).map_err(|_| {
+            self.error(
+                "BigInt literal exceeds the supported 128-bit range",
+                start,
+                end,
+            )
+        })?;
+        if let Some(c) = self.peek()
+            && (is_ident_start(c) || c.is_ascii_digit())
+        {
+            return Err(self.error(
+                "identifier starts immediately after numeric literal",
+                start,
+                self.pos + c.len_utf8(),
+            ));
+        }
+        Ok(TokenKind::BigInt(value))
+    }
+
     fn finish_number(&self, start: usize, value: f64) -> Result<TokenKind, ParseError> {
         match self.peek() {
-            Some('n') => Err(self.error(
-                "BigInt literals are not supported in the Phase 6 subset",
-                start,
-                self.pos + 1,
-            )),
+            Some('n') => Err(self.error("invalid BigInt literal", start, self.pos + 1)),
             Some(c) if is_ident_start(c) => Err(self.error(
                 "identifier starts immediately after numeric literal",
                 start,
@@ -729,6 +768,7 @@ impl<'a> Lexer<'a> {
             Some(TokenKind::Eof) => false,
             Some(
                 TokenKind::Number(_)
+                | TokenKind::BigInt(_)
                 | TokenKind::String(_)
                 | TokenKind::RegExp { .. }
                 | TokenKind::TemplateNoSub(_)

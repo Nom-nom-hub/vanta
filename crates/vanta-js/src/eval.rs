@@ -1106,6 +1106,7 @@ impl Runtime {
         self.set_span(expr.span);
         match &expr.kind {
             ExprKind::Number(value) => Ok(Value::Number(*value)),
+            ExprKind::BigInt(value) => Ok(self.new_bigint_value(*value)),
             ExprKind::String(value) => Ok(Value::string(value.clone())),
             ExprKind::RegExp { pattern, flags } => {
                 if let Err(error) = crate::regex::compile(pattern, flags) {
@@ -1267,10 +1268,28 @@ impl Runtime {
                 }
                 let value = self.eval_expr(doc, operand)?;
                 match op {
-                    UnaryOp::Plus => Ok(Value::Number(self.js_to_number(doc, &value)?)),
-                    UnaryOp::Minus => Ok(Value::Number(-self.js_to_number(doc, &value)?)),
+                    UnaryOp::Plus => {
+                        if value.as_bigint().is_some() {
+                            return Err(
+                                self.type_error("Cannot convert a BigInt value to a number")
+                            );
+                        }
+                        Ok(Value::Number(self.js_to_number(doc, &value)?))
+                    }
+                    UnaryOp::Minus => {
+                        if let Some(bigint) = value.as_bigint() {
+                            let negated = bigint.checked_neg().ok_or_else(|| {
+                                self.range_error("BigInt value exceeds the supported 128-bit range")
+                            })?;
+                            return Ok(self.new_bigint_value(negated));
+                        }
+                        Ok(Value::Number(-self.js_to_number(doc, &value)?))
+                    }
                     UnaryOp::Not => Ok(Value::Bool(!value.truthy())),
                     UnaryOp::BitNot => {
+                        if let Some(bigint) = value.as_bigint() {
+                            return Ok(self.new_bigint_value(!bigint));
+                        }
                         let number = self.js_to_number(doc, &value)?;
                         Ok(Value::Number((!to_int32(number)) as f64))
                     }
@@ -1282,6 +1301,19 @@ impl Runtime {
             ExprKind::Update { op, prefix, target } => {
                 let reference = self.eval_reference(doc, target)?;
                 let old = self.get_reference(doc, &reference)?;
+                if let Some(bigint) = old.as_bigint() {
+                    let new_bigint = match op {
+                        UpdateOp::Increment => bigint.checked_add(1),
+                        UpdateOp::Decrement => bigint.checked_sub(1),
+                    }
+                    .ok_or_else(|| {
+                        self.range_error("BigInt value exceeds the supported 128-bit range")
+                    })?;
+                    let new_value = self.new_bigint_value(new_bigint);
+                    let strict = self.current_strict();
+                    self.set_reference(doc, &reference, new_value.clone(), strict)?;
+                    return Ok(if *prefix { new_value } else { old });
+                }
                 let old_number = self.js_to_number(doc, &old)?;
                 let new_number = match op {
                     UpdateOp::Increment => old_number + 1.0,
@@ -2002,9 +2034,9 @@ impl Runtime {
             Reference::Binding { .. } => Ok(false),
             Reference::Global { name } => {
                 let global = self.global.clone();
-                self.delete_property(&Value::Object(global), name, strict)
+                self.delete_property(_doc, &Value::Object(global), name, strict)
             }
-            Reference::Property { base, key } => self.delete_property(base, key, strict),
+            Reference::Property { base, key } => self.delete_property(_doc, base, key, strict),
             Reference::Unresolved(_) => Ok(true),
         }
     }
@@ -2016,6 +2048,9 @@ impl Runtime {
         value: &Value,
         hint: ToPrimitiveHint,
     ) -> Result<Value, JsError> {
+        if value.as_bigint().is_some() {
+            return Ok(value.clone());
+        }
         let Value::Object(object) = value else {
             return Ok(value.clone());
         };
@@ -2041,6 +2076,9 @@ impl Runtime {
         doc: &mut Document,
         value: &Value,
     ) -> Result<String, JsError> {
+        if let Some(bigint) = value.as_bigint() {
+            return Ok(bigint.to_string());
+        }
         match value {
             Value::String(text) => Ok(text.to_string()),
             Value::Object(_) => {
@@ -2057,6 +2095,9 @@ impl Runtime {
         doc: &mut Document,
         value: &Value,
     ) -> Result<f64, JsError> {
+        if value.as_bigint().is_some() {
+            return Err(self.type_error("Cannot convert a BigInt value to a number"));
+        }
         match value {
             Value::Undefined => Ok(f64::NAN),
             Value::Null => Ok(0.0),
@@ -2082,6 +2123,24 @@ impl Runtime {
             Add => {
                 let left_prim = self.js_to_primitive(doc, left, ToPrimitiveHint::Default)?;
                 let right_prim = self.js_to_primitive(doc, right, ToPrimitiveHint::Default)?;
+                let left_big = left_prim.as_bigint();
+                let right_big = right_prim.as_bigint();
+                if left_big.is_some() || right_big.is_some() {
+                    if matches!(left_prim, Value::String(_))
+                        || matches!(right_prim, Value::String(_))
+                    {
+                        let left_string = self.js_to_string(doc, &left_prim)?;
+                        let right_string = self.js_to_string(doc, &right_prim)?;
+                        return Ok(Value::string(format!("{left_string}{right_string}")));
+                    }
+                    if let (Some(a), Some(b)) = (left_big, right_big) {
+                        let result = a.checked_add(b).ok_or_else(|| {
+                            self.range_error("BigInt value exceeds the supported 128-bit range")
+                        })?;
+                        return Ok(self.new_bigint_value(result));
+                    }
+                    return Err(rt_mix_error(self));
+                }
                 if matches!(left_prim, Value::String(_)) || matches!(right_prim, Value::String(_)) {
                     let left_string = self.js_to_string(doc, &left_prim)?;
                     let right_string = self.js_to_string(doc, &right_prim)?;
@@ -2093,6 +2152,36 @@ impl Runtime {
                 }
             }
             Sub | Mul | Div | Rem | Pow => {
+                if let Some(a) = left.as_bigint() {
+                    let Some(b) = right.as_bigint() else {
+                        return Err(rt_mix_error(self));
+                    };
+                    let result = match op {
+                        Sub => a.checked_sub(b),
+                        Mul => a.checked_mul(b),
+                        Div => {
+                            if b == 0 {
+                                return Err(self.range_error("Division by zero"));
+                            }
+                            a.checked_div(b)
+                        }
+                        Rem => {
+                            if b == 0 {
+                                return Err(self.range_error("Division by zero"));
+                            }
+                            a.checked_rem(b)
+                        }
+                        Pow => bigint_pow(a, b),
+                        _ => None,
+                    }
+                    .ok_or_else(|| {
+                        self.range_error("BigInt value exceeds the supported 128-bit range")
+                    })?;
+                    return Ok(self.new_bigint_value(result));
+                }
+                if right.as_bigint().is_some() {
+                    return Err(rt_mix_error(self));
+                }
                 let left_number = self.js_to_number(doc, left)?;
                 let right_number = self.js_to_number(doc, right)?;
                 let result = match op {
@@ -2106,6 +2195,57 @@ impl Runtime {
                 Ok(Value::Number(result))
             }
             BitAnd | BitOr | BitXor | Shl | Shr | UShr => {
+                if let Some(a) = left.as_bigint() {
+                    let Some(b) = right.as_bigint() else {
+                        return Err(rt_mix_error(self));
+                    };
+                    if matches!(op, UShr) {
+                        return Err(
+                            self.type_error("BigInts have no unsigned right shift, use >> instead")
+                        );
+                    }
+                    let result = match op {
+                        BitAnd => Some(a & b),
+                        BitOr => Some(a | b),
+                        BitXor => Some(a ^ b),
+                        Shl | Shr => {
+                            let shift = if b < 0 { -b } else { b };
+                            let left_shift = matches!(op, Shl) ^ (b < 0);
+                            let Ok(amount) = u32::try_from(shift) else {
+                                return Err(self.range_error("BigInt shift amount is out of range"));
+                            };
+                            if amount >= 128 {
+                                if left_shift {
+                                    if a == 0 { Some(0) } else { None }
+                                } else if a < 0 {
+                                    Some(-1)
+                                } else {
+                                    Some(0)
+                                }
+                            } else if left_shift {
+                                a.checked_shl(amount).filter(|_| {
+                                    // checked_shl only checks shift width, not value overflow.
+                                    if a == 0 {
+                                        true
+                                    } else {
+                                        let bits = 128 - a.unsigned_abs().leading_zeros();
+                                        bits + amount <= 127
+                                    }
+                                })
+                            } else {
+                                Some(a >> amount)
+                            }
+                        }
+                        _ => None,
+                    }
+                    .ok_or_else(|| {
+                        self.range_error("BigInt value exceeds the supported 128-bit range")
+                    })?;
+                    return Ok(self.new_bigint_value(result));
+                }
+                if right.as_bigint().is_some() {
+                    return Err(rt_mix_error(self));
+                }
                 let left_number = self.js_to_number(doc, left)?;
                 let right_number = self.js_to_number(doc, right)?;
                 let result = match op {
@@ -2147,33 +2287,9 @@ impl Runtime {
                 None => false,
             })),
             In => {
-                let Value::Object(object) = right else {
-                    return Err(self.type_error("right-hand side of 'in' is not an object"));
-                };
                 let key = self.js_to_string(doc, left)?;
-                let mut current = Some(object.clone());
-                let mut guard = 0;
-                while let Some(cursor) = current {
-                    guard += 1;
-                    if guard > 10_000 {
-                        return Err(self.range_error("prototype chain is too deep"));
-                    }
-                    let found = {
-                        let borrow = cursor.borrow();
-                        if let ObjectKind::Array { .. } = borrow.kind
-                            && key == "length"
-                        {
-                            true
-                        } else {
-                            borrow.own_property(&key).is_some()
-                        }
-                    };
-                    if found {
-                        return Ok(Value::Bool(true));
-                    }
-                    current = cursor.borrow().prototype.clone();
-                }
-                Ok(Value::Bool(false))
+                let found = self.has_property(doc, right, &key)?;
+                Ok(Value::Bool(found))
             }
             Instanceof => {
                 if !right.is_callable() {
@@ -2208,6 +2324,9 @@ impl Runtime {
     }
 
     pub(crate) fn strict_equal(&self, left: &Value, right: &Value) -> bool {
+        if let (Some(a), Some(b)) = (left.as_bigint(), right.as_bigint()) {
+            return a == b;
+        }
         match (left, right) {
             (Value::Undefined, Value::Undefined) => true,
             (Value::Null, Value::Null) => true,
@@ -2225,6 +2344,15 @@ impl Runtime {
         left: &Value,
         right: &Value,
     ) -> Result<bool, JsError> {
+        if let (Some(a), Some(b)) = (left.as_bigint(), right.as_bigint()) {
+            return Ok(a == b);
+        }
+        if let Some(bigint) = left.as_bigint() {
+            return bigint_equals_value(self, doc, bigint, right);
+        }
+        if let Some(bigint) = right.as_bigint() {
+            return bigint_equals_value(self, doc, bigint, left);
+        }
         match (left, right) {
             (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => Ok(true),
             (Value::Number(a), Value::Number(b)) => Ok(a == b),
@@ -2265,6 +2393,36 @@ impl Runtime {
         if let (Value::String(a), Value::String(b)) = (&left_prim, &right_prim) {
             return Ok(Some(a < b));
         }
+        let left_big = left_prim.as_bigint();
+        let right_big = right_prim.as_bigint();
+        if left_big.is_some() || right_big.is_some() {
+            return match (left_big, right_big) {
+                (Some(a), Some(b)) => Ok(Some(a < b)),
+                (Some(a), None) => {
+                    if let Value::String(text) = &right_prim {
+                        return Ok(vanta_parse_bigint(text).map(|b| a < b));
+                    }
+                    let right_number = self.js_to_number(doc, &right_prim)?;
+                    if right_number.is_nan() {
+                        Ok(None)
+                    } else {
+                        Ok(Some((a as f64) < right_number))
+                    }
+                }
+                (None, Some(b)) => {
+                    if let Value::String(text) = &left_prim {
+                        return Ok(vanta_parse_bigint(text).map(|a| a < b));
+                    }
+                    let left_number = self.js_to_number(doc, &left_prim)?;
+                    if left_number.is_nan() {
+                        Ok(None)
+                    } else {
+                        Ok(Some(left_number < (b as f64)))
+                    }
+                }
+                (None, None) => unreachable!(),
+            };
+        }
         let left_number = self.js_to_number(doc, &left_prim)?;
         let right_number = self.js_to_number(doc, &right_prim)?;
         if left_number.is_nan() || right_number.is_nan() {
@@ -2272,6 +2430,85 @@ impl Runtime {
         }
         Ok(Some(left_number < right_number))
     }
+}
+
+fn vanta_parse_bigint(text: &str) -> Option<i128> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Some(0);
+    }
+    let (negative, rest) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let (radix, digits) = if let Some(rest) = rest.strip_prefix("0x").or(rest.strip_prefix("0X")) {
+        (16, rest)
+    } else if let Some(rest) = rest.strip_prefix("0b").or(rest.strip_prefix("0B")) {
+        (2, rest)
+    } else if let Some(rest) = rest.strip_prefix("0o").or(rest.strip_prefix("0O")) {
+        (8, rest)
+    } else {
+        (10, rest)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let magnitude = i128::from_str_radix(digits, radix).ok()?;
+    if negative {
+        magnitude.checked_neg()
+    } else {
+        Some(magnitude)
+    }
+}
+
+fn bigint_equals_value(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    bigint: i128,
+    other: &Value,
+) -> Result<bool, JsError> {
+    if let Some(number_bigint) = other.as_bigint() {
+        return Ok(bigint == number_bigint);
+    }
+    match other {
+        Value::Number(number) => {
+            if !number.is_finite() || number.fract() != 0.0 {
+                return Ok(false);
+            }
+            Ok((bigint as f64) == *number)
+        }
+        Value::String(text) => Ok(vanta_parse_bigint(text).is_some_and(|value| value == bigint)),
+        Value::Bool(flag) => Ok(bigint == i128::from(*flag)),
+        Value::Null | Value::Undefined => Ok(false),
+        Value::Object(_) => {
+            let primitive = rt.js_to_primitive(doc, other, ToPrimitiveHint::Default)?;
+            if primitive.as_bigint().is_some() || !primitive.is_object() {
+                bigint_equals_value(rt, doc, bigint, &primitive)
+            } else {
+                Ok(false)
+            }
+        }
+    }
+}
+
+fn rt_mix_error(rt: &mut Runtime) -> JsError {
+    rt.type_error("Cannot mix BigInt and other types, use explicit conversions")
+}
+
+fn bigint_pow(base: i128, exponent: i128) -> Option<i128> {
+    let mut exp = u32::try_from(exponent).ok()?;
+    let mut result = 1i128;
+    let mut factor = base;
+    while exp > 0 {
+        if exp & 1 == 1 {
+            result = result.checked_mul(factor)?;
+        }
+        exp >>= 1;
+        if exp > 0 {
+            factor = factor.checked_mul(factor)?;
+        }
+    }
+    Some(result)
 }
 
 fn string_to_number(text: &str) -> f64 {

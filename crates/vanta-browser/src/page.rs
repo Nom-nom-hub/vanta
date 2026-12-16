@@ -20,11 +20,22 @@ use vanta_style::{
     default_user_agent_stylesheet, parse_stylesheet,
 };
 
+/// One queued page navigation, with an optional POST body.
+#[derive(Debug, Clone)]
+pub struct FormNavigation {
+    /// Target URL (including query for GET forms).
+    pub url: Url,
+    /// URL-encoded POST body; `None` for GET navigation.
+    pub body: Option<Vec<u8>>,
+}
+
 /// Outcome of releasing the mouse over a page.
 #[derive(Debug, Clone, Default)]
 pub struct MouseUpResult {
-    /// Resolved link URL when an uncanceled click activated `<a href>`.
+    /// Resolved link URL when an uncanceled click activated `<a href>` or a GET form.
     pub link: Option<Url>,
+    /// Resolved form POST navigation when an uncanceled click submitted a POST form.
+    pub form_navigation: Option<FormNavigation>,
     /// True when page state or layout was recomputed.
     pub changed: bool,
 }
@@ -51,7 +62,9 @@ pub struct PageView {
     pub active: Option<NodeId>,
     pressed: Option<NodeId>,
     /// Navigation queued by a key-triggered form submission.
-    pending_navigation: Option<Url>,
+    pending_navigation: Option<FormNavigation>,
+    /// Applied nested scroll-container offsets keyed by DOM node.
+    scroll_offsets: HashMap<NodeId, vanta_layout::Point>,
     /// Style or layout failure recorded while rebuilding (shown as diagnostic).
     pub rebuild_error: Option<String>,
     /// Last host dispatch error, when a dispatch could not be performed.
@@ -163,6 +176,7 @@ impl PageView {
             active: None,
             pressed: None,
             pending_navigation: None,
+            scroll_offsets: HashMap::new(),
             rebuild_error: None,
             event_error: None,
             images,
@@ -242,10 +256,12 @@ impl PageView {
             }
         }
         let metrics = PageFontMetrics { fonts: &self.fonts };
+        let mut layout_options = LayoutOptions::new(self.viewport);
+        layout_options.scroll_offsets = self.scroll_offsets.clone();
         let tree = match layout_document_with_media(
             &self.loaded.document,
             &styles,
-            &LayoutOptions::new(self.viewport),
+            &layout_options,
             &metrics,
             &image_sizes,
         ) {
@@ -265,6 +281,111 @@ impl PageView {
         self.rebuild_error = None;
         let max_scroll = self.max_scroll_y();
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+        if self.apply_pending_scroll_into_view() {
+            self.rebuild();
+        }
+    }
+
+    /// Applies a pending JS `scrollIntoView` request. Returns true when a
+    /// nested scroll offset changed and a relayout is needed.
+    fn apply_pending_scroll_into_view(&mut self) -> bool {
+        let Some((target, block)) = self
+            .loaded
+            .runtime
+            .take_pending_scroll_into_view(&self.loaded.document)
+        else {
+            return false;
+        };
+        enum ScrollAction {
+            None,
+            Document(f32),
+            Nested(NodeId, f32, f32),
+        }
+        let action = {
+            let Some(tree) = self.layout.as_ref() else {
+                return false;
+            };
+            let Some(target_box) = tree.box_for_node(target) else {
+                return false;
+            };
+            let target_rect = target_box.border_box;
+            let mut ancestor = target_box.parent;
+            let mut scroller = None;
+            while let Some(parent_id) = ancestor {
+                let Some(parent_box) = tree.get(parent_id) else {
+                    break;
+                };
+                if parent_box.scrollable()
+                    && parent_box.scroll_max_y > 0.0
+                    && let Some(node) = parent_box.node
+                {
+                    scroller = Some((
+                        node,
+                        parent_box.border_box,
+                        parent_box.scroll_max_y,
+                        parent_box.scroll_offset.y,
+                        parent_box.scroll_offset.x,
+                    ));
+                    break;
+                }
+                ancestor = parent_box.parent;
+            }
+            if let Some((node, view_rect, max_y, current_y, current_x)) = scroller {
+                let delta = match block.as_str() {
+                    "center" => {
+                        target_rect.y - view_rect.y - (view_rect.height - target_rect.height) / 2.0
+                    }
+                    "end" => target_rect.bottom() - view_rect.bottom(),
+                    "nearest" => {
+                        if target_rect.y < view_rect.y {
+                            target_rect.y - view_rect.y
+                        } else if target_rect.bottom() > view_rect.bottom() {
+                            target_rect.bottom() - view_rect.bottom()
+                        } else {
+                            0.0
+                        }
+                    }
+                    _ => target_rect.y - view_rect.y,
+                };
+                let next_y = (current_y + delta).clamp(0.0, max_y);
+                if (next_y - current_y).abs() > 0.01 {
+                    ScrollAction::Nested(node, current_x, next_y)
+                } else {
+                    ScrollAction::None
+                }
+            } else {
+                let viewport_height = self.viewport.height;
+                let current = self.scroll_y;
+                let next = match block.as_str() {
+                    "center" => target_rect.y - (viewport_height - target_rect.height) / 2.0,
+                    "end" => target_rect.bottom() - viewport_height,
+                    "nearest" => {
+                        if target_rect.y < current {
+                            target_rect.y
+                        } else if target_rect.bottom() > current + viewport_height {
+                            target_rect.bottom() - viewport_height
+                        } else {
+                            current
+                        }
+                    }
+                    _ => target_rect.y,
+                };
+                ScrollAction::Document(next)
+            }
+        };
+        match action {
+            ScrollAction::None => false,
+            ScrollAction::Document(next) => {
+                let max_scroll = self.max_scroll_y();
+                self.scroll_y = next.clamp(0.0, max_scroll);
+                false
+            }
+            ScrollAction::Nested(node, x, y) => {
+                self.scroll_offsets
+                    .insert(node, vanta_layout::Point::new(x, y));
+                true
+            }
+        }
     }
 
     /// Maximum vertical scroll offset for the current layout.
@@ -498,6 +619,7 @@ impl PageView {
             self.dispatch(target, &init);
         }
         let mut link = None;
+        let mut form_navigation = None;
         if let (Some(down), Some(up)) = (down_target, up_target)
             && down == up
         {
@@ -516,22 +638,33 @@ impl PageView {
                 if let Some(form) = self.submit_form_ancestor(up) {
                     let submit = HostEventInit::new("submit", true, true);
                     let submit_ok = self.dispatch(form, &submit);
-                    if submit_ok {
-                        link = self.form_navigation_url(form);
+                    if submit_ok && let Some(navigation) = self.form_navigation_request(form) {
+                        if navigation.body.is_some() {
+                            form_navigation = Some(navigation);
+                        } else {
+                            link = Some(navigation.url);
+                        }
                     }
                 }
-                if link.is_none() {
+                if link.is_none() && form_navigation.is_none() {
                     let pending = self
                         .loaded
                         .runtime
                         .take_pending_form_navigation(&self.loaded.document);
-                    if let Some(pending) = pending {
-                        link = self.form_navigation_url(pending);
+                    if let Some(pending) = pending
+                        && let Some(navigation) = self.form_navigation_request(pending)
+                    {
+                        if navigation.body.is_some() {
+                            form_navigation = Some(navigation);
+                        } else {
+                            link = Some(navigation.url);
+                        }
                     }
                 }
             }
             if not_canceled
                 && link.is_none()
+                && form_navigation.is_none()
                 && let Some(href) = self.anchor_href(up)
                 && let Ok(url) = self.loaded.final_url.join(&href)
             {
@@ -541,6 +674,7 @@ impl PageView {
         self.rebuild();
         MouseUpResult {
             link,
+            form_navigation,
             changed: true,
         }
     }
@@ -607,7 +741,7 @@ impl PageView {
                 let init = HostEventInit::new("submit", true, true);
                 let submit_ok = self.dispatch(form, &init);
                 if submit_ok {
-                    self.pending_navigation = self.form_navigation_url(form);
+                    self.pending_navigation = self.form_navigation_request(form);
                 }
             }
         }
@@ -633,6 +767,14 @@ impl PageView {
 
     /// Takes a navigation queued by a page key event, such as form submit.
     pub fn take_pending_navigation(&mut self) -> Option<Url> {
+        self.pending_navigation
+            .take()
+            .map(|navigation| navigation.url)
+    }
+
+    /// Takes a full navigation request (including POST body) queued by a page
+    /// key event.
+    pub fn take_pending_request(&mut self) -> Option<FormNavigation> {
         self.pending_navigation.take()
     }
 
@@ -657,7 +799,7 @@ impl PageView {
         true
     }
 
-    fn form_navigation_url(&mut self, form: NodeId) -> Option<Url> {
+    fn form_navigation_request(&mut self, form: NodeId) -> Option<FormNavigation> {
         let method = self
             .loaded
             .document
@@ -667,7 +809,24 @@ impl PageView {
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
-        if !method.is_empty() && method != "get" {
+        let is_post = method == "post";
+        if !method.is_empty() && method != "get" && !is_post {
+            self.event_error = Some(format!("form method '{method}' is not supported"));
+            return None;
+        }
+        let enctype = self
+            .loaded
+            .document
+            .get_attribute(form, "enctype")
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if is_post && !enctype.is_empty() && enctype != "application/x-www-form-urlencoded" {
+            self.event_error = Some(format!(
+                "form enctype '{enctype}' is not supported (only application/x-www-form-urlencoded)"
+            ));
             return None;
         }
         let action = self
@@ -678,75 +837,13 @@ impl PageView {
             .flatten()
             .unwrap_or_default();
         let mut url = self.loaded.final_url.join(action.trim()).ok()?;
-        let controls: Vec<NodeId> = self.loaded.document.descendants(form).collect();
-        let mut pairs: Vec<(String, String)> = Vec::new();
-        for node in controls {
-            let Some(element) = self.loaded.document.element(node) else {
-                continue;
-            };
-            let tag = element.local_name().to_ascii_lowercase();
-            if !matches!(tag.as_str(), "input" | "textarea" | "select") {
-                continue;
-            }
-            let disabled = |name: &str| {
-                self.loaded
-                    .document
-                    .has_attribute(node, name)
-                    .unwrap_or(false)
-            };
-            if disabled("disabled") {
-                continue;
-            }
-            let Some(name) = self
-                .loaded
-                .document
-                .get_attribute(node, "name")
-                .ok()
-                .flatten()
-                .filter(|name| !name.is_empty())
-            else {
-                continue;
-            };
-            let kind = if tag == "input" {
-                self.loaded
-                    .document
-                    .get_attribute(node, "type")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "text".to_string())
-                    .to_ascii_lowercase()
-            } else {
-                tag.clone()
-            };
-            if matches!(
-                kind.as_str(),
-                "submit" | "button" | "reset" | "file" | "image"
-            ) {
-                continue;
-            }
-            let value = if matches!(kind.as_str(), "checkbox" | "radio") {
-                if !self
-                    .loaded
-                    .runtime
-                    .control_checked(&self.loaded.document, node)
-                {
-                    continue;
-                }
-                self.loaded
-                    .document
-                    .get_attribute(node, "value")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "on".to_string())
-            } else {
-                self.loaded
-                    .runtime
-                    .control_value(&self.loaded.document, node)
-                    .unwrap_or_default()
-            };
-            pairs.push((name, value));
-        }
-        let query = pairs
+        let pairs = {
+            let LoadedPage {
+                runtime, document, ..
+            } = &mut self.loaded;
+            runtime.form_pairs(document, form)
+        };
+        let encoded = pairs
             .iter()
             .map(|(name, value)| {
                 format!(
@@ -757,9 +854,21 @@ impl PageView {
             })
             .collect::<Vec<_>>()
             .join("&");
-        url.query = if query.is_empty() { None } else { Some(query) };
-        url.fragment = None;
-        Some(url)
+        if is_post {
+            url.fragment = None;
+            Some(FormNavigation {
+                url,
+                body: Some(encoded.into_bytes()),
+            })
+        } else {
+            url.query = if encoded.is_empty() {
+                None
+            } else {
+                Some(encoded)
+            };
+            url.fragment = None;
+            Some(FormNavigation { url, body: None })
+        }
     }
 
     fn form_ancestor(&self, node: NodeId) -> Option<NodeId> {

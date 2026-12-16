@@ -127,8 +127,8 @@ pub fn sniff_image_format(bytes: &[u8]) -> Option<ImageFormat> {
 /// Decodes an image in any supported format into RGBA8.
 ///
 /// This dispatches on magic bytes; SVG is decoded as a standalone image
-/// document. Lossy WebP (VP8) decodes to RGBA8; lossless WebP (VP8L) returns
-/// a typed `Unsupported` error.
+/// document. Lossy WebP (VP8), lossless WebP (VP8L), and VP8X alpha planes
+/// (uncompressed or VP8L-compressed) decode to RGBA8.
 ///
 /// # Errors
 /// Returns a typed [`ImageError`] for unknown formats, malformed data,

@@ -63,7 +63,8 @@ fn should_decode_all_first_party_image_formats_and_reject_malformed() {
         Some(vanta::renderer::ImageFormat::Svg)
     );
 
-    // WebP container validation is honest: it sniffs but reports unsupported.
+    // WebP is sniffed and dispatched to the first-party VP8/VP8L decoder; a
+    // truncated VP8L stream reports a typed truncation error.
     let webp = b"RIFF\x12\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00\x00";
     assert_eq!(
         sniff_image_format(webp),
@@ -71,7 +72,7 @@ fn should_decode_all_first_party_image_formats_and_reject_malformed() {
     );
     assert!(matches!(
         decode_image(webp, &limits),
-        Err(vanta::renderer::ImageError::Unsupported(_))
+        Err(vanta::renderer::ImageError::Truncated(_))
     ));
 
     for (name, bytes) in [("jpeg", TINY_JPEG), ("gif", TINY_GIF), ("svg", TINY_SVG)] {

@@ -1,40 +1,49 @@
-# Visual fidelity (Phase 15)
+# Visual fidelity (Phase 17)
 
 This report covers the eight headless screenshots in `docs/screenshots/`,
 rendered with the release `vanta-headless` binary at 1024x768, scale 1.
-Every PNG was opened and inspected after the Phase 15 changes.
+Every PNG was opened and inspected after the Phase 17 changes except
+`plain-gnu.png`, whose host timed out (noted below). `error-page.png` and
+`loading-state.png` are unchanged from Phase 16 and were opened again.
 
 ## General fixes behind the screenshots
 
-- **CSS grid and sticky:** `display: grid` now lays out tracks (`px`, `%`,
-  `auto`, `fr`, `repeat()`, `minmax()`, `auto-fill`/`auto-fit`), explicit and
-  implicit tracks, spans, gaps, row/column auto-flow, `grid-template-areas`,
-  `grid-column`/`grid-row`, and alignment. Auto tracks use min-content base
-  sizes and max-content growth limits before stretching, which stops text
-  inside narrow grid cells from overflowing into neighboring columns.
-  `position: sticky` applies its inset offset in normal flow; it does not yet
-  clamp to scroll edges. The `UnsupportedDisplayGrid` and
-  `UnsupportedPositionSticky` diagnostics are gone.
-- **In-house lossy WebP:** a first-party RIFF/`WEBP` container parser and
-  lossy VP8 key-frame decoder (including `VP8X` extended files with
-  uncompressed `ALPH` alpha planes and fancy chroma upsampling) now decodes
-  BBC's `.webp` photos. VP8L lossless images and VP8L-compressed alpha planes
-  still return a typed `Unsupported` error.
-- **JavaScript for modern bundles:** `async`/`await` with promises and the
-  event loop, generators (`yield`, `yield*`, `next`/`return`/`throw`,
-  `for...of`), `Map`/`Set` with iteration, `Date` basics, `Array.from`,
-  `flat`/`flatMap`/`findIndex`/`at`, `Object.assign`/`entries`/`values`/
-  `fromEntries`, `padStart`/`padEnd`/`includes`/`startsWith`/`endsWith`/
-  `repeat`, tagged templates, class fields/static blocks, async generators
-  and `for await`, `&&=`/`||=`/`??=`, regex empty-class fixes, and lone
-  surrogate replacement. The parser default nesting depth was lowered to 128
-  to stay clear of debug stack overflow on deeply nested generated bundles.
-- **DOM and interaction:** `insertBefore`, `replaceChild`, `remove`,
-  `cloneNode`, `scrollIntoView` (safe no-op hook), `Node.contains`,
-  `matches`, `closest`, checkbox/radio default toggling with `change` events,
-  form GET navigation with query encoding (unless `submit` is canceled),
-  `MouseEvent`/`KeyboardEvent` constructors with button/modifier fields, and
-  basic `document.write`/`writeln` (appends to `body` after parsing).
+- **Sticky header gap:** `position: sticky` previously added its inset like
+  `position: relative` at scroll 0. BBC's nav with `top: 80px` moved 80px down
+  and left a blank band under the header. Sticky now applies its inset only
+  when the box crosses the scrollport inset and clamps to its containing block.
+  Sticky offsets for nested scroll containers are passed through layout
+  options; the page shell does not yet feed its root `scroll_y` into layout.
+- **Inline boxes around blocks:** an inline box containing block/grid children
+  was converted to a shrink-to-fit inline-block (or emitted
+  `UnsupportedBlockInsideInline`). Inline boxes are now split into before/after
+  inline fragments around the hoisted block, which stays in normal block flow.
+  All 55 BBC `UnsupportedBlockInsideInline` diagnostics and both Wikipedia
+  diagnostics are gone; the legacy enum remains for API compatibility but is
+  no longer emitted.
+- **Grid rows:** auto-height `minmax(0, 1fr)` rows now size to content instead
+  of collapsing to 0. On BBC the first story section grew from 444px to 856px,
+  so the right-side cards no longer overflow or overlap the next section. All
+  BBC card layout boxes now end at or before the 1024px viewport (previously a
+  card extended to x=1260). Grid also adds `min-content`, `max-content`,
+  `fit-content(<length-percentage>)`, intrinsic `minmax()` combinations, and
+  `dense` packing.
+- **In-house WebP lossless:** VP8L lossless images (transforms, LZ77, color
+  cache, meta-Huffman groups) and VP8L-compressed alpha planes decode to RGBA8
+  with bounds-checked streams. Animated WebP remains unsupported.
+- **JavaScript for modern bundles:** adds `WeakMap`/`WeakSet`, the global
+  `Function` constructor through the existing parser in global scope, basic
+  `Proxy`/`Reflect`, `ArrayBuffer`/`DataView` and `Uint8Array`/`Int32Array`/
+  `Float64Array`, and BigInt basics (signed 128-bit). BBC's `Function` and
+  `WeakMap` page errors are gone.
+- **DOM and forms:** live wrappers for `getElementsByClassName`,
+  `getElementsByTagName`, `children`, and `childNodes`;
+  `createDocumentFragment`; `append`/`prepend`/`before`/`after`/`replaceWith`;
+  `FormData` basics; form POST with
+  `application/x-www-form-urlencoded`; and real vertical `scrollIntoView`
+  scrolling of the nearest scrollable ancestor. `classList.toggle`/`replace`
+  behavior is covered by tests (the underlying Phase 2 class list already
+  implemented both).
 
 ## Screenshot by screenshot
 
@@ -43,19 +52,22 @@ Every PNG was opened and inspected after the Phase 15 changes.
 - Header navigation, language select, gear logo, hero, button, version and
   "Why Rust?" section render without overlap or clipping.
 - `scripts_executed: 4`, `images_loaded: 13`, `fonts_loaded: 45`,
-  `layout_diagnostics: 0`, `page_errors: 0`.
+  `layout_diagnostics: 0`, `page_errors: 0` (unchanged).
 - **Still wrong:** nothing visible in the 1024x768 viewport; content below the
   fold was not reviewed.
 
 ### `docs/screenshots/plain-gnu.png` — GNU software page
 
-- Fundraiser banner, maroon navigation, heading, rule, floating summary box
-  and wrapped intro text render correctly.
-- `images_loaded: 6`, `layout_diagnostics: 0`, `page_errors: 0`.
-- **Network note:** `www.gnu.org` timed out from the sandbox, so this PNG was
-  rendered by `vanta-headless` from a local mirror of the same page and assets
+- **Not refreshed in Phase 17:** `www.gnu.org` timed out again from the
+  sandbox (IPv4 and HTTPS, including curl), so the existing Phase 15 PNG was
+  retained and opened for this report. It was previously rendered by
+  `vanta-headless` from a local mirror of the same page and assets
   (`http://127.0.0.1:8765/gnu.html`); the address bar shows the local URL and
-  "NOT SECURE". Page content, CSS and images are the GNU page snapshot.
+  "NOT SECURE".
+- Previous recorded numbers: `images_loaded: 6`, `scripts_executed: 0`,
+  `layout_diagnostics: 0`, `page_errors: 0`.
+- **Still wrong:** no updated Phase 17 measurement exists for this page because
+  the host is unreachable here.
 
 ### `docs/screenshots/plain-example.png` — https://example.com/
 
@@ -63,6 +75,8 @@ Every PNG was opened and inspected after the Phase 15 changes.
   `max-width: 26em`; no stretched images, overlap or clipping.
 - `scripts_executed: 1` of 1 script, `images_loaded: 0`,
   `layout_diagnostics: 0`, `page_errors: 0`.
+- **Still wrong:** example.com currently serves a short notice without a
+  heading; the screenshot matches the served HTML.
 
 ### `docs/screenshots/plain-hacker-news.png` — https://news.ycombinator.com/
 
@@ -71,92 +85,87 @@ Every PNG was opened and inspected after the Phase 15 changes.
 - `scripts_executed: 1`, `images_loaded: 3`, `layout_diagnostics: 0`,
   `page_errors: 0`.
 - **Still wrong:** table layout remains approximate (no full CSS table
-  algorithm, column spanning, or `cellpadding`/`cellspacing`). `scrollIntoView`
-  exists as a no-op and voting was not clicked through in this screenshot run.
+  algorithm, column spanning, or `cellpadding`/`cellspacing`). Voting was not
+  clicked through in this screenshot run.
 
 ### `docs/screenshots/plain-wikipedia-web-browser.png` — https://en.wikipedia.org/wiki/Web_browser
 
 - Article title, site navigation, body paragraphs, infobox text and the lead
   image render in the right order without raw CSS or overlapping blocks.
 - `images_loaded: 23`, `scripts_executed: 4` of 5 scripts, `page_errors: 0`,
-  `layout_diagnostics: 2` (both `UnsupportedBlockInsideInline`; the two
-  previous `UnsupportedPositionSticky` diagnostics are gone).
-- **Still wrong:** sticky headers only apply their inset in normal flow (no
-  scroll clamping); a few icons and style blocks are missing; the two layout
-  diagnostics are visible only as minor positioning differences.
+  `layout_diagnostics: 0` (down from 2 `UnsupportedBlockInsideInline` in
+  Phase 15).
+- **Still wrong:** a few icons and style blocks are missing; `type="module"`
+  and `application/ld+json` scripts are skipped; root-document sticky headers
+  still need a page-shell scroll hook.
 
 ### `docs/screenshots/plain-bbc-news.png` — https://www.bbc.com/news
 
-Before (Phase 14) -> after (Phase 15):
+| Metric | Phase 14 | Phase 15 | Phase 17 |
+| --- | ---: | ---: | ---: |
+| `scripts_total` | 58 | 58 | 58 |
+| `scripts_executed` | 10 | 51 | 55 |
+| `page_errors` | 66 | 4 | 0 |
+| `images_loaded` | 1 | 20 | 21 |
+| `layout_diagnostics` | 219 | 55 | 0 |
 
-| Metric | Phase 14 | Phase 15 |
-| --- | ---: | ---: |
-| `scripts_total` | 58 | 58 |
-| `scripts_executed` | 10 | 51 |
-| `page_errors` | 66 | 4 |
-| `images_loaded` | 1 | 20 |
-| `layout_diagnostics` | 219 | 55 |
-
-- The top-story grid now lays out as columns: the lead headline wraps inside
-  its narrow left column, the middle column shows the real lead photo decoded
-  from WebP, and the right column shows a second real photo. The raw
-  CSS/markup, dark overlay and overlapping text from Phase 14 are gone.
-- `page_errors: 4`: one `ReferenceError: Function is not defined` from
-  `03~yq9q893hmn.js` and three `ReferenceError: WeakMap is not defined` from
-  tinypass and turbopack chunks. All 55 layout diagnostics are
-  `UnsupportedBlockInsideInline`. Seven scripts did not execute: three have
-  unsupported types (`application/ld+json`, module, `application/json`) and
-  four threw the errors above.
-- **Still wrong:** there is still a large blank vertical band in the header
-  area above the stories (spacing/positioning from CSS not fully modeled),
-  the right-hand card is clipped at the viewport edge, the bottom of the lead
-  headline is clipped by the status bar, and BBC is not pixel-faithful to a
-  mainstream browser. This is an honest first-paint improvement, not full BBC
-  fidelity.
+- The 80px sticky offset gap between "Watch Live" and the main nav is gone.
+  Inline splitting and content-sized `minmax(0, 1fr)` rows keep the lead
+  headline, middle lead photo, and right-hand card inside the viewport without
+  the old horizontal overflow or section overlap. The three-column story grid
+  and real WebP photos render.
+- `page_errors: 0`: the previous `Function` and three `WeakMap` errors are
+  gone. The 55 `UnsupportedBlockInsideInline` diagnostics are gone. Three
+  scripts are still skipped only because their types are not executed
+  (`application/ld+json`, `module`, `application/json`).
+- **Still wrong:** a 278px `#f6f6f6` ad-slot container
+  (`data-component="ad-slot"`, `height: 278px` in BBC's CSS) remains an empty
+  band between the sub-navigation and the top story because ads/iframes are not
+  loaded. That height comes from the page's own CSS, not a collapsed sticky or
+  grid rule. The right-hand card reaches the viewport right edge, the lead
+  headline continues below the 768px fold, and BBC is not pixel-faithful to a
+  mainstream browser. This is honest progress, not full BBC fidelity.
 
 ### `docs/screenshots/error-page.png` — http://127.0.0.1:1/
 
-- Centred error content, Retry button and F5 hint; no images, no visible
-  defects.
+- Centred error content, Retry button and F5 hint; shows the real
+  `connection to '127.0.0.1:1' failed: Connection refused (os error 111)`.
+  Unchanged from Phase 16.
 
 ### `docs/screenshots/loading-state.png` — local slow HTTP server
 
 - Focused address bar with orange ring, orange progress bar, "Loading..."
-  status and New Tab page; no images, no visible defects.
+  status and New Tab page; unchanged from Phase 16.
 
 ## Proof and checks
 
-- `tests/grid_phase15.rs` (6 tests): `fr` columns/gaps, `repeat`/`minmax`/
-  `auto` tracks, rows/spans/auto-placement/grid areas/column flow,
-  `auto-fill`/`auto-fit`/alignment, sticky inset without the diagnostic, and
-  negative grid lines/`fr` rows.
-- `crates/vanta-js/tests/js_phase15.rs` (7 tests): modern bundle syntax,
-  `async`/`await` with promises and timers, generators, `Map`/`Set` iteration,
-  `Date`, array/object/string/symbol-iterator helpers, class fields/static
-  blocks, and `Promise.all`/`race`/`allSettled`.
-- `crates/vanta-js/tests/dom_phase15.rs` (3 tests): mutation/clone/query/
-  `contains`/`matches`/`closest`/`scrollIntoView`, checkbox/radio toggling,
-  and `MouseEvent`/`KeyboardEvent`/`document.write`.
-- `tests/browser_phase15.rs` (3 tests): form GET navigation and
-  `preventDefault`, checkbox click default plus host event fields, and
-  keyboard event fields plus Enter submit.
-- `crates/vanta-renderer/src/webp.rs` unit tests cover lossy VP8 gradient and
-  checker reference pixels, extended `VP8X` + uncompressed `ALPH`, malformed
-  container/truncation rejection, VP8L `Unsupported`, and limits. The full
-  `cargo test -p vanta-renderer` run passed 40 tests.
+- `tests/grid_phase17.rs` (8 tests): `min-content`/`max-content`/
+  `fit-content()`, intrinsic `minmax()`, dense row packing, sticky clamping in
+  nested scroll containers, and auto-height `minmax(..., 1fr)` rows.
+- `tests/layout_phase17.rs` (3 tests): synthetic header sticky gap, inline
+  box splitting around block children (including nested/mixed content), and
+  card/grid width containment regression.
+- `crates/vanta-js/tests/js_phase17.rs` (7 tests): `WeakMap`/`WeakSet`,
+  `Function` constructor, `Proxy`/`Reflect`, `ArrayBuffer`/`DataView`/typed
+  arrays, and BigInt.
+- `crates/vanta-js/tests/dom_phase17.rs` (5 tests) and
+  `tests/browser_phase17.rs` (2 tests): live collections, `DocumentFragment`,
+  `append`/`prepend`/`before`/`after`/`replaceWith`, `classList.toggle`/
+  `replace`, `FormData`, form POST, and real `scrollIntoView` scrolling.
+- `crates/vanta-renderer/src/webp.rs` and `webp/vp8l.rs` tests cover VP8L
+  lossless RGB/RGBA fixtures with exact pixels, compressed alpha, transforms,
+  LZ77, color cache, meta-Huffman groups, and malformed/bounds cases.
 - `cargo fmt --all -- --check` and
-  `cargo clippy --workspace --all-targets -- -D warnings`: clean after Phase 15
+  `cargo clippy --workspace --all-targets -- -D warnings`: clean after Phase 17
   changes.
-- `cargo test --workspace`: all test binaries passed (see final verification
-  in the Phase 15 report).
+- `cargo test --workspace`: all test binaries passed (see the Phase 17 section
+  in `docs/TESTING.md`).
 
 ## Remaining general gaps
 
-Full CSS grid conformance (subgrid, dense packing nuances, `min-content`/
-`max-content`/`fit-content()` keywords, percentage track edge cases), sticky
-scroll clamping, WebP VP8L/animation/compressed alpha, JPEG/GIF/SVG gaps,
-full CSS table layout, modern JavaScript still absent from the subset
-(`WeakMap`/`WeakSet`, `Proxy`/`Reflect`, `Intl`, typed arrays, BigInt,
-`Function`/`eval`, ES modules, full live collections), full DOM/event
-default actions, and the limits listed in `docs/KNOWN_GAPS.md` and
+Subgrid and full CSS Grid conformance, root-document sticky scrolling in the
+page shell, CSS tables, `calc()`/`min()`/`max()`/`clamp()`, CSS custom
+properties, animated WebP, WOFF2/CFF2, complex shaping, JavaScript `Intl`,
+`eval`, ES modules, GC-backed WeakMap/WeakSet semantics, full typed-array
+prototype methods, and the limits listed in `docs/KNOWN_GAPS.md` and
 `docs/specs/06-javascript.md`.

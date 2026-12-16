@@ -369,6 +369,8 @@ pub struct Expr {
 pub enum ExprKind {
     /// Numeric literal.
     Number(f64),
+    /// BigInt literal.
+    BigInt(i128),
     /// String literal.
     String(String),
     /// Regular-expression literal.

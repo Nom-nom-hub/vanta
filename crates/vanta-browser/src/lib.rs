@@ -40,7 +40,7 @@ pub use chrome::{
 pub use chrome_paint::{fit_text, measure_text};
 pub use compose::{FrameInput, TabLabel, compose_frame};
 pub use error::{BrowserError, LoadError};
-pub use page::{MouseUpResult, PageView};
+pub use page::{FormNavigation, MouseUpResult, PageView};
 use web_storage::SharedWebStorage;
 
 use chrome::ChromeHit as Hit;
@@ -1240,6 +1240,17 @@ impl BrowserSession {
         record_history: bool,
         context: Option<CookieContext>,
     ) {
+        self.start_navigation_request_with_context(index, url, None, record_history, context);
+    }
+
+    fn start_navigation_request_with_context(
+        &mut self,
+        index: usize,
+        url: Url,
+        post_body: Option<Vec<u8>>,
+        record_history: bool,
+        context: Option<CookieContext>,
+    ) {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -1271,7 +1282,7 @@ impl BrowserSession {
         );
         let send_result = match &self.worker {
             Some(worker) => worker
-                .fetch_document(job_id, url, context.unwrap_or_default())
+                .fetch_document(job_id, url, context.unwrap_or_default(), post_body)
                 .map_err(|message| LoadError::Internal { message }),
             None => Err(LoadError::Internal {
                 message: self
@@ -1466,17 +1477,23 @@ impl BrowserSession {
             modifiers.shift,
             modifiers.super_key,
         );
-        let pending = page.take_pending_navigation();
+        let pending = page.take_pending_request();
         if changed {
             self.mark_page_damage();
         }
-        if let Some(url) = pending {
+        if let Some(navigation) = pending {
             let context = self.tabs[active]
                 .current_url
                 .as_deref()
                 .and_then(|url| Url::parse(url).ok())
                 .map(|document| CookieContext::top_level_from(&document, true));
-            self.start_navigation_with_context(active, url, true, context);
+            self.start_navigation_request_with_context(
+                active,
+                navigation.url,
+                navigation.body,
+                true,
+                context,
+            );
         }
         changed
     }
@@ -1668,7 +1685,21 @@ impl BrowserSession {
         let mut changed = result.changed;
         self.flush_web_storage();
         self.mark_page_damage();
-        if let Some(link) = result.link {
+        if let Some(navigation) = result.form_navigation {
+            let context = self.tabs[active]
+                .current_url
+                .as_deref()
+                .and_then(|url| Url::parse(url).ok())
+                .map(|document| CookieContext::top_level_from(&document, true));
+            self.start_navigation_request_with_context(
+                active,
+                navigation.url,
+                navigation.body,
+                true,
+                context,
+            );
+            changed = true;
+        } else if let Some(link) = result.link {
             let context = self.tabs[active]
                 .current_url
                 .as_deref()

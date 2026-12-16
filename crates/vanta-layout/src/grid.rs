@@ -49,16 +49,34 @@ fn resolve_length(value: ComputedLengthPercentage, available: f32) -> f32 {
     }
 }
 
-fn is_auto_breadth(breadth: &GridBreadth) -> bool {
-    matches!(breadth, GridBreadth::Auto)
-        || matches!(breadth, GridBreadth::MinMax(_, max) if matches!(max.as_ref(), GridBreadth::Auto))
+fn is_intrinsic_breadth(breadth: &GridBreadth) -> bool {
+    match breadth {
+        GridBreadth::Auto
+        | GridBreadth::MinContent
+        | GridBreadth::MaxContent
+        | GridBreadth::FitContent(_) => true,
+        GridBreadth::MinMax(min, max) => is_intrinsic_breadth(min) || is_intrinsic_breadth(max),
+        GridBreadth::Length(_) | GridBreadth::Fr(_) => false,
+    }
 }
 
 fn breadth_minimum(breadth: &GridBreadth, available: f32) -> f32 {
     match breadth {
         GridBreadth::Length(value) => resolve_length(*value, available),
-        GridBreadth::Fr(_) | GridBreadth::Auto => 0.0,
+        GridBreadth::Fr(_)
+        | GridBreadth::Auto
+        | GridBreadth::MinContent
+        | GridBreadth::MaxContent
+        | GridBreadth::FitContent(_) => 0.0,
         GridBreadth::MinMax(min, _) => breadth_minimum(min, available),
+    }
+}
+
+fn contains_fr_breadth(breadth: &GridBreadth) -> bool {
+    match breadth {
+        GridBreadth::Fr(_) => true,
+        GridBreadth::MinMax(_, max) => contains_fr_breadth(max),
+        _ => false,
     }
 }
 
@@ -70,6 +88,17 @@ fn sizing_for_breadth(
 ) -> TrackSize {
     let min_intrinsic = min_intrinsic.max(0.0);
     let max_intrinsic = max_intrinsic.max(min_intrinsic);
+    let fit = |limit: f32| {
+        let base = max_intrinsic.min(limit).max(min_intrinsic).max(0.0);
+        TrackSize {
+            base,
+            limit: base,
+            fr: 0.0,
+            auto: false,
+            inactive: false,
+            size: 0.0,
+        }
+    };
     match breadth {
         GridBreadth::Length(value) => {
             let base = resolve_length(*value, available);
@@ -98,8 +127,33 @@ fn sizing_for_breadth(
             inactive: false,
             size: 0.0,
         },
+        GridBreadth::MinContent => TrackSize {
+            base: min_intrinsic,
+            limit: min_intrinsic,
+            fr: 0.0,
+            auto: false,
+            inactive: false,
+            size: 0.0,
+        },
+        GridBreadth::MaxContent => TrackSize {
+            base: max_intrinsic,
+            limit: max_intrinsic,
+            fr: 0.0,
+            auto: false,
+            inactive: false,
+            size: 0.0,
+        },
+        GridBreadth::FitContent(value) => fit(resolve_length(*value, available).max(0.0)),
         GridBreadth::MinMax(min, max) => {
-            let min_base = breadth_minimum(min, available);
+            let min_base = match min.as_ref() {
+                GridBreadth::MinContent => min_intrinsic,
+                GridBreadth::MaxContent => max_intrinsic,
+                GridBreadth::FitContent(value) => max_intrinsic
+                    .min(resolve_length(*value, available).max(0.0))
+                    .max(min_intrinsic),
+                GridBreadth::Auto => min_intrinsic,
+                other => breadth_minimum(other, available),
+            };
             match max.as_ref() {
                 GridBreadth::Fr(factor) => TrackSize {
                     base: min_base,
@@ -116,6 +170,43 @@ fn sizing_for_breadth(
                         limit: max_intrinsic.max(base),
                         fr: 0.0,
                         auto: true,
+                        inactive: false,
+                        size: 0.0,
+                    }
+                }
+                GridBreadth::MinContent => {
+                    let base = min_base.max(min_intrinsic);
+                    TrackSize {
+                        base,
+                        limit: base,
+                        fr: 0.0,
+                        auto: false,
+                        inactive: false,
+                        size: 0.0,
+                    }
+                }
+                GridBreadth::MaxContent => {
+                    let base = min_base.max(max_intrinsic);
+                    TrackSize {
+                        base,
+                        limit: base,
+                        fr: 0.0,
+                        auto: false,
+                        inactive: false,
+                        size: 0.0,
+                    }
+                }
+                GridBreadth::FitContent(value) => {
+                    let limit = resolve_length(*value, available).max(0.0);
+                    let base = min_base
+                        .max(max_intrinsic.min(limit))
+                        .max(min_intrinsic)
+                        .max(0.0);
+                    TrackSize {
+                        base,
+                        limit: base,
+                        fr: 0.0,
+                        auto: false,
                         inactive: false,
                         size: 0.0,
                     }
@@ -808,7 +899,7 @@ pub(crate) fn layout_grid_contents(
             continue;
         };
         let auto_count = (rect.col..rect.col_end.min(grid_cols))
-            .filter(|c| is_auto_breadth(&col_slots[*c].breadth))
+            .filter(|c| is_intrinsic_breadth(&col_slots[*c].breadth))
             .count();
         if auto_count == 0 {
             continue;
@@ -826,7 +917,7 @@ pub(crate) fn layout_grid_contents(
             .take(rect.col_end.min(grid_cols))
             .skip(rect.col)
         {
-            if is_auto_breadth(&breadth.breadth) {
+            if is_intrinsic_breadth(&breadth.breadth) {
                 col_intrinsic_min[index] = col_intrinsic_min[index].max(min_share);
                 col_intrinsic_max[index] = col_intrinsic_max[index].max(max_share);
             }
@@ -928,9 +1019,13 @@ pub(crate) fn layout_grid_contents(
                 row_intrinsic[index],
                 row_intrinsic[index],
             );
-            if explicit_content_height.is_none() && matches!(slot.breadth, GridBreadth::Fr(_)) {
-                size.base = row_intrinsic[index];
+            if explicit_content_height.is_none() && contains_fr_breadth(&slot.breadth) {
+                // In an auto-height grid, flexible rows size to their content
+                // (including minmax(..., 1fr) rows) instead of collapsing.
+                size.base = size.base.max(row_intrinsic[index]);
+                size.limit = size.limit.max(size.base);
                 size.fr = 0.0;
+                size.auto = false;
             }
             size.inactive = slot.collapsible && !row_occupied[index];
             size

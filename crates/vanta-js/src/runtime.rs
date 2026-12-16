@@ -206,6 +206,11 @@ impl Runtime {
             obj.class = "RegExp".to_string();
             obj
         }));
+        let bigint_proto = Rc::new(RefCell::new({
+            let mut obj = Object::new(Some(object_proto.clone()));
+            obj.class = "BigInt".to_string();
+            obj
+        }));
         let global = Rc::new(RefCell::new({
             let mut obj = Object::new(Some(object_proto.clone()));
             obj.class = "Window".to_string();
@@ -230,6 +235,7 @@ impl Runtime {
             node_proto,
             document_proto,
             regexp_proto,
+            bigint_proto,
         };
         let global_env = Env::global(global.clone());
         let mut runtime = Self {
@@ -662,6 +668,20 @@ impl Runtime {
                     ObjectKind::Bound(_) => "[Function: bound]".to_string(),
                     ObjectKind::Promise(_) => "Promise {}".to_string(),
                     ObjectKind::Host(_) => "[object Host]".to_string(),
+                    ObjectKind::BigInt(value) => format!("{value}n"),
+                    ObjectKind::ArrayBuffer { data } => {
+                        format!("ArrayBuffer({})", data.borrow().len())
+                    }
+                    ObjectKind::TypedArray {
+                        kind,
+                        length,
+                        byte_offset,
+                        ..
+                    } => format!("{}({} @ {})", kind.name(), length, byte_offset),
+                    ObjectKind::DataView { byte_length, .. } => {
+                        format!("DataView({byte_length})")
+                    }
+                    ObjectKind::Proxy { .. } => "[object Proxy]".to_string(),
                     ObjectKind::Ordinary => {
                         if borrow.class == "Error" {
                             let name = own_data_string(&borrow, "name")
@@ -707,6 +727,42 @@ impl Runtime {
         ))))
     }
 
+    /// Creates a primitive-like `BigInt` wrapper value.
+    pub(crate) fn new_bigint_value(&self, value: i128) -> Value {
+        let mut object = Object::new(Some(self.intrinsics.bigint_proto.clone()));
+        object.class = "BigInt".to_string();
+        object.kind = ObjectKind::BigInt(value);
+        Value::Object(Rc::new(RefCell::new(object)))
+    }
+
+    /// Creates a typed-array view value over an existing `ArrayBuffer` object.
+    pub(crate) fn new_typed_array_value(
+        &self,
+        kind: crate::value::TypedArrayKind,
+        buffer: ObjRef,
+        byte_offset: usize,
+        length: usize,
+        proto: ObjRef,
+    ) -> Value {
+        let mut object = Object::new(Some(proto));
+        object.class = kind.name().to_string();
+        object.kind = ObjectKind::TypedArray {
+            kind,
+            buffer,
+            byte_offset,
+            length,
+        };
+        Value::Object(Rc::new(RefCell::new(object)))
+    }
+
+    /// Returns the shared byte storage and byte length of an `ArrayBuffer`.
+    pub(crate) fn array_buffer_data(&self, buffer: &ObjRef) -> Option<Rc<RefCell<Vec<u8>>>> {
+        match &buffer.borrow().kind {
+            ObjectKind::ArrayBuffer { data } => Some(data.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn new_object_with_proto(&self, proto: Option<ObjRef>) -> ObjRef {
         Rc::new(RefCell::new(Object::new(proto)))
     }
@@ -748,14 +804,26 @@ impl Runtime {
         match value {
             Value::String(text) => Ok(text.chars().map(|c| Value::string(c.to_string())).collect()),
             Value::Object(obj) => {
-                let (class, array_length) = {
+                let (class, array_length, typed_length) = {
                     let borrow = obj.borrow();
                     let length = match &borrow.kind {
                         ObjectKind::Array { length } => Some(*length as usize),
                         _ => None,
                     };
-                    (borrow.class.clone(), length)
+                    let typed = match &borrow.kind {
+                        ObjectKind::TypedArray { length, .. } => Some(*length),
+                        _ => None,
+                    };
+                    (borrow.class.clone(), length, typed)
                 };
+                if let Some(length) = typed_length {
+                    let mut out = Vec::with_capacity(length.min(4096));
+                    for index in 0..length {
+                        self.consume_step()?;
+                        out.push(self.get_property(doc, value, &index.to_string())?);
+                    }
+                    return Ok(out);
+                }
                 if let Some(length) = array_length {
                     let mut out = Vec::with_capacity(length);
                     for index in 0..length {
@@ -868,6 +936,194 @@ impl Runtime {
         Value::Object(Rc::new(RefCell::new(object)))
     }
 
+    /// Reads one typed-array element from an `ArrayBuffer`.
+    pub(crate) fn typed_array_read_index(
+        &self,
+        buffer: &ObjRef,
+        kind: crate::value::TypedArrayKind,
+        index: usize,
+    ) -> Option<Value> {
+        let data = self.array_buffer_data(buffer)?;
+        let borrow = data.borrow();
+        let offset = index.checked_mul(kind.element_size())?;
+        let bytes = borrow.get(offset..offset + kind.element_size())?;
+        let value = match (kind, bytes) {
+            (crate::value::TypedArrayKind::Uint8, [b]) => Value::Number(f64::from(*b)),
+            (crate::value::TypedArrayKind::Int32, bytes) => {
+                let arr: [u8; 4] = bytes.try_into().ok()?;
+                Value::Number(f64::from(i32::from_le_bytes(arr)))
+            }
+            (crate::value::TypedArrayKind::Float64, bytes) => {
+                let arr: [u8; 8] = bytes.try_into().ok()?;
+                Value::Number(f64::from_le_bytes(arr))
+            }
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    /// Writes one typed-array element into an `ArrayBuffer`.
+    pub(crate) fn typed_array_write_index(
+        &self,
+        buffer: &ObjRef,
+        kind: crate::value::TypedArrayKind,
+        index: usize,
+        number: f64,
+    ) -> bool {
+        let Some(data) = self.array_buffer_data(buffer) else {
+            return false;
+        };
+        let mut borrow = data.borrow_mut();
+        let Some(offset) = index.checked_mul(kind.element_size()) else {
+            return false;
+        };
+        if offset + kind.element_size() > borrow.len() {
+            return false;
+        }
+        match kind {
+            crate::value::TypedArrayKind::Uint8 => {
+                borrow[offset] = crate::eval::to_uint32(number) as u8;
+            }
+            crate::value::TypedArrayKind::Int32 => {
+                borrow[offset..offset + 4]
+                    .copy_from_slice(&(crate::eval::to_int32(number)).to_le_bytes());
+            }
+            crate::value::TypedArrayKind::Float64 => {
+                borrow[offset..offset + 8].copy_from_slice(&number.to_le_bytes());
+            }
+        }
+        true
+    }
+
+    /// Checks whether a property exists without reading its value.
+    pub(crate) fn has_property(
+        &mut self,
+        doc: &mut Document,
+        value: &Value,
+        key: &str,
+    ) -> Result<bool, JsError> {
+        let Value::Object(obj) = value else {
+            return Err(self.type_error("right-hand side of 'in' is not an object"));
+        };
+        let proxy = match &obj.borrow().kind {
+            ObjectKind::Proxy { target, handler } => Some((target.clone(), handler.clone())),
+            _ => None,
+        };
+        if let Some((target, handler)) = proxy {
+            let trap = self.get_property(doc, &Value::Object(handler.clone()), "has")?;
+            if trap.is_callable() {
+                let result = self.call_value(
+                    doc,
+                    &trap,
+                    Value::Object(handler),
+                    &[
+                        Value::Object(target.clone()),
+                        Value::string(key.to_string()),
+                    ],
+                )?;
+                return Ok(result.truthy());
+            }
+            return self.has_property(doc, &Value::Object(target), key);
+        }
+        let mut current = Some(obj.clone());
+        let mut guard = 0usize;
+        while let Some(cursor) = current {
+            guard += 1;
+            if guard > 10_000 {
+                return Err(self.range_error("prototype chain is too deep"));
+            }
+            let found = {
+                let borrow = cursor.borrow();
+                match &borrow.kind {
+                    ObjectKind::Array { .. } if key == "length" => true,
+                    ObjectKind::ArrayBuffer { .. } if key == "byteLength" => true,
+                    ObjectKind::TypedArray {
+                        kind: _, length, ..
+                    } => {
+                        if key == "length"
+                            || key == "byteLength"
+                            || key == "byteOffset"
+                            || key == "buffer"
+                        {
+                            true
+                        } else if let Some(index) = parse_array_index(key) {
+                            index < *length as u32
+                        } else {
+                            borrow.own_property(key).is_some()
+                        }
+                    }
+                    ObjectKind::DataView { .. }
+                        if matches!(key, "byteLength" | "byteOffset" | "buffer") =>
+                    {
+                        true
+                    }
+                    _ => borrow.own_property(key).is_some(),
+                }
+            };
+            if found {
+                return Ok(true);
+            }
+            current = cursor.borrow().prototype.clone();
+        }
+        Ok(false)
+    }
+
+    /// Returns own property keys, honoring `Proxy` `ownKeys` traps and
+    /// synthetic typed-array indices.
+    pub(crate) fn own_property_keys(
+        &mut self,
+        doc: &mut Document,
+        value: &Value,
+    ) -> Result<Vec<String>, JsError> {
+        let Value::Object(obj) = value else {
+            return Ok(Vec::new());
+        };
+        let proxy = match &obj.borrow().kind {
+            ObjectKind::Proxy { target, handler } => Some((target.clone(), handler.clone())),
+            _ => None,
+        };
+        if let Some((target, handler)) = proxy {
+            let trap = self.get_property(doc, &Value::Object(handler.clone()), "ownKeys")?;
+            if trap.is_callable() {
+                let result = self.call_value(
+                    doc,
+                    &trap,
+                    Value::Object(handler),
+                    &[Value::Object(target.clone())],
+                )?;
+                let items = self.iterable_values(doc, &result)?;
+                let mut keys = Vec::with_capacity(items.len());
+                for item in items {
+                    keys.push(self.js_to_string(doc, &item)?);
+                }
+                return Ok(keys);
+            }
+            return self.own_property_keys(doc, &Value::Object(target));
+        }
+        let borrow = obj.borrow();
+        if let ObjectKind::TypedArray { length, .. } = &borrow.kind {
+            let mut keys = Vec::with_capacity(*length);
+            for index in 0..*length {
+                keys.push(index.to_string());
+            }
+            return Ok(keys);
+        }
+        if matches!(
+            &borrow.kind,
+            ObjectKind::ArrayBuffer { .. } | ObjectKind::DataView { .. }
+        ) {
+            return Ok(Vec::new());
+        }
+        if matches!(borrow.kind, ObjectKind::BigInt(_)) {
+            return Ok(Vec::new());
+        }
+        Ok(borrow
+            .properties
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect())
+    }
+
     pub(crate) fn get_property(
         &mut self,
         doc: &mut Document,
@@ -912,6 +1168,31 @@ impl Runtime {
                 value.clone(),
             ),
             Value::Object(obj) => {
+                let proxy = match &obj.borrow().kind {
+                    ObjectKind::Proxy { target, handler } => {
+                        Some((target.clone(), handler.clone()))
+                    }
+                    _ => None,
+                };
+                if let Some((target, handler)) = proxy {
+                    let trap = self.get_property(doc, &Value::Object(handler.clone()), "get")?;
+                    if trap.is_callable() {
+                        let result = self.call_value(
+                            doc,
+                            &trap,
+                            Value::Object(handler),
+                            &[
+                                Value::Object(target.clone()),
+                                Value::string(key.to_string()),
+                                Value::Object(obj.clone()),
+                            ],
+                        )?;
+                        if !result.is_undefined() {
+                            return Ok(result);
+                        }
+                    }
+                    return self.get_property(doc, &Value::Object(target), key);
+                }
                 let mut current = Some(obj.clone());
                 let mut guard = 0usize;
                 while let Some(cursor) = current {
@@ -919,16 +1200,72 @@ impl Runtime {
                     if guard > 10_000 {
                         return Err(self.range_error("prototype chain is too deep"));
                     }
-                    let own = {
+                    let (own, synthetic) = {
                         let borrow = cursor.borrow();
-                        if let ObjectKind::Array { length } = borrow.kind
-                            && key == "length"
-                        {
-                            Some(Property::data(Value::Number(length as f64)))
-                        } else {
-                            borrow.own_property(key).cloned()
+                        match &borrow.kind {
+                            ObjectKind::Array { length } if key == "length" => {
+                                (Some(Property::data(Value::Number(*length as f64))), None)
+                            }
+                            ObjectKind::ArrayBuffer { data } if key == "byteLength" => (
+                                Some(Property::data(Value::Number(data.borrow().len() as f64))),
+                                None,
+                            ),
+                            ObjectKind::TypedArray {
+                                kind,
+                                buffer,
+                                byte_offset,
+                                length,
+                            } => {
+                                let direct = match key {
+                                    "length" => Some(Property::data(Value::Number(*length as f64))),
+                                    "byteLength" => Some(Property::data(Value::Number(
+                                        (*length * kind.element_size()) as f64,
+                                    ))),
+                                    "byteOffset" => {
+                                        Some(Property::data(Value::Number(*byte_offset as f64)))
+                                    }
+                                    "buffer" => Some(Property::data(Value::Object(buffer.clone()))),
+                                    _ => None,
+                                };
+                                if direct.is_some() {
+                                    (direct, None)
+                                } else if let Some(index) = parse_array_index(key) {
+                                    let value = if (index as usize) < *length {
+                                        let physical =
+                                            byte_offset / kind.element_size() + index as usize;
+                                        self.typed_array_read_index(buffer, *kind, physical)
+                                            .unwrap_or(Value::Undefined)
+                                    } else {
+                                        Value::Undefined
+                                    };
+                                    (None, Some(value))
+                                } else {
+                                    (borrow.own_property(key).cloned(), None)
+                                }
+                            }
+                            ObjectKind::DataView {
+                                buffer,
+                                byte_offset,
+                                byte_length,
+                            } => {
+                                let direct = match key {
+                                    "byteLength" => {
+                                        Some(Property::data(Value::Number(*byte_length as f64)))
+                                    }
+                                    "byteOffset" => {
+                                        Some(Property::data(Value::Number(*byte_offset as f64)))
+                                    }
+                                    "buffer" => Some(Property::data(Value::Object(buffer.clone()))),
+                                    _ => None,
+                                };
+                                (direct, None)
+                            }
+                            _ => (borrow.own_property(key).cloned(), None),
                         }
                     };
+                    if let Some(synthetic) = synthetic {
+                        return Ok(synthetic);
+                    }
                     if let Some(property) = own {
                         return self.read_property(doc, &property, value.clone());
                     }
@@ -998,6 +1335,85 @@ impl Runtime {
             }
             return Ok(());
         };
+        let proxy = match &obj.borrow().kind {
+            ObjectKind::Proxy { target, handler } => Some((target.clone(), handler.clone())),
+            _ => None,
+        };
+        if let Some((target, handler)) = proxy {
+            let trap = self.get_property(doc, &Value::Object(handler.clone()), "set")?;
+            if trap.is_callable() {
+                let result = self.call_value(
+                    doc,
+                    &trap,
+                    Value::Object(handler),
+                    &[
+                        Value::Object(target.clone()),
+                        Value::string(key.to_string()),
+                        value.clone(),
+                        base.clone(),
+                    ],
+                )?;
+                if !result.truthy() && strict {
+                    return Err(self.type_error(format!(
+                        "'set' on proxy: trap returned falsish for property '{key}'"
+                    )));
+                }
+                return Ok(());
+            }
+            return self.set_property(doc, &Value::Object(target), key, value, strict);
+        }
+        let typed_target = {
+            let borrow = obj.borrow();
+            match &borrow.kind {
+                ObjectKind::TypedArray {
+                    kind,
+                    buffer,
+                    byte_offset,
+                    length,
+                } => {
+                    if let Some(index) = parse_array_index(key) {
+                        Some((*kind, buffer.clone(), index as usize, *length, *byte_offset))
+                    } else if matches!(key, "length" | "byteLength" | "byteOffset" | "buffer") {
+                        if strict {
+                            return Err(self.type_error(format!(
+                                "Cannot assign to read only property '{key}'"
+                            )));
+                        }
+                        return Ok(());
+                    } else {
+                        None
+                    }
+                }
+                ObjectKind::ArrayBuffer { .. } if key == "byteLength" => {
+                    if strict {
+                        return Err(
+                            self.type_error("Cannot assign to read only property 'byteLength'")
+                        );
+                    }
+                    return Ok(());
+                }
+                ObjectKind::DataView { .. }
+                    if matches!(key, "byteLength" | "byteOffset" | "buffer") =>
+                {
+                    if strict {
+                        return Err(
+                            self.type_error(format!("Cannot assign to read only property '{key}'"))
+                        );
+                    }
+                    return Ok(());
+                }
+                _ => None,
+            }
+        };
+        if let Some((kind, buffer, index, length, byte_offset)) = typed_target {
+            if index >= length {
+                return Ok(());
+            }
+            let number = self.js_to_number(doc, &value)?;
+            let physical = byte_offset / kind.element_size() + index;
+            let _ = self.typed_array_write_index(&buffer, kind, physical, number);
+            return Ok(());
+        }
         {
             let mut borrow = obj.borrow_mut();
             if let ObjectKind::Array { length: _ } = borrow.kind {
@@ -1142,6 +1558,7 @@ impl Runtime {
 
     pub(crate) fn delete_property(
         &mut self,
+        doc: &mut Document,
         base: &Value,
         key: &str,
         strict: bool,
@@ -1149,6 +1566,57 @@ impl Runtime {
         let Value::Object(obj) = base else {
             return Ok(true);
         };
+        let proxy = match &obj.borrow().kind {
+            ObjectKind::Proxy { target, handler } => Some((target.clone(), handler.clone())),
+            _ => None,
+        };
+        if let Some((target, handler)) = proxy {
+            let trap = self.get_property(doc, &Value::Object(handler.clone()), "deleteProperty")?;
+            if trap.is_callable() {
+                let result = self.call_value(
+                    doc,
+                    &trap,
+                    Value::Object(handler),
+                    &[
+                        Value::Object(target.clone()),
+                        Value::string(key.to_string()),
+                    ],
+                )?;
+                if !result.truthy() && strict {
+                    return Err(self.type_error(format!(
+                        "'deleteProperty' on proxy: trap returned falsish for property '{key}'"
+                    )));
+                }
+                return Ok(result.truthy());
+            }
+            return self.delete_property(doc, &Value::Object(target), key, strict);
+        }
+        {
+            let borrow = obj.borrow();
+            if let ObjectKind::TypedArray { length, .. } = &borrow.kind
+                && let Some(index) = parse_array_index(key)
+                && (index as usize) < *length
+            {
+                return if strict {
+                    Err(self.type_error(format!("Cannot delete property '{key}' of typed array")))
+                } else {
+                    Ok(false)
+                };
+            }
+            if matches!(
+                &borrow.kind,
+                ObjectKind::TypedArray { .. }
+                    | ObjectKind::DataView { .. }
+                    | ObjectKind::ArrayBuffer { .. }
+            ) && matches!(key, "length" | "byteLength" | "byteOffset" | "buffer")
+            {
+                return if strict {
+                    Err(self.type_error(format!("Cannot delete property '{key}' of typed array")))
+                } else {
+                    Ok(false)
+                };
+            }
+        }
         let mut borrow = obj.borrow_mut();
         if let ObjectKind::Array { .. } = borrow.kind
             && key == "length"
@@ -1589,6 +2057,23 @@ impl Runtime {
         let Value::Object(object) = callee else {
             return Err(self.type_error("value is not a function"));
         };
+        let proxy = match &object.borrow().kind {
+            ObjectKind::Proxy { target, handler } => Some((target.clone(), handler.clone())),
+            _ => None,
+        };
+        if let Some((target, handler)) = proxy {
+            let trap = self.get_property(doc, &Value::Object(handler.clone()), "apply")?;
+            if trap.is_callable() {
+                let arg_array = self.new_array_value(args.to_vec());
+                return self.call_value(
+                    doc,
+                    &trap,
+                    Value::Object(handler),
+                    &[Value::Object(target), this, arg_array],
+                );
+            }
+            return self.call_value(doc, &Value::Object(target), this, args);
+        }
         enum Callable {
             Native(crate::value::NativeFunction),
             Function(FunctionData),
@@ -1712,6 +2197,40 @@ impl Runtime {
         let Value::Object(object) = callee else {
             return Err(self.type_error("value is not a constructor"));
         };
+        let proxy = match &object.borrow().kind {
+            ObjectKind::Proxy { target, handler } => Some((target.clone(), handler.clone())),
+            _ => None,
+        };
+        if let Some((target, handler)) = proxy {
+            let trap = self.get_property(doc, &Value::Object(handler.clone()), "construct")?;
+            if trap.is_callable() {
+                let arg_array = self.new_array_value(args.to_vec());
+                let result = self.call_value(
+                    doc,
+                    &trap,
+                    Value::Object(handler),
+                    &[
+                        Value::Object(target),
+                        arg_array,
+                        Value::Object(object.clone()),
+                    ],
+                )?;
+                if !result.is_object() {
+                    return Err(self.type_error("proxy 'construct' trap must return an object"));
+                }
+                return Ok(result);
+            }
+            return self.construct_value(doc, &Value::Object(target), args);
+        }
+        let bound = match &object.borrow().kind {
+            ObjectKind::Bound(bound) => Some(bound.clone()),
+            _ => None,
+        };
+        if let Some(bound) = bound {
+            let mut combined = bound.args.clone();
+            combined.extend_from_slice(args);
+            return self.construct_value(doc, &bound.target, &combined);
+        }
         enum Callable {
             Native(crate::value::NativeFunction),
             Function(FunctionData),
@@ -1796,7 +2315,10 @@ fn own_data_string(object: &Object, key: &str) -> Option<String> {
             Value::Bool(value) => Some(value.to_string()),
             Value::Null => Some("null".to_string()),
             Value::Undefined => Some("undefined".to_string()),
-            Value::Object(_) => None,
+            Value::Object(obj) => match obj.borrow().kind {
+                ObjectKind::BigInt(value) => Some(value.to_string()),
+                _ => None,
+            },
         },
         PropertyKind::Accessor { .. } => None,
     }
@@ -1811,6 +2333,9 @@ fn format_value_preview(value: &Value) -> String {
         Value::Number(value) => crate::value::number_to_string(*value),
         Value::Object(obj) => {
             let borrow = obj.borrow();
+            if let ObjectKind::BigInt(value) = borrow.kind {
+                return format!("{value}n");
+            }
             if let ObjectKind::Array { length } = borrow.kind {
                 return format!("[Array({length})]");
             }

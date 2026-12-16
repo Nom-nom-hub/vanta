@@ -155,7 +155,8 @@ pub enum LayoutDiagnosticKind {
     UnsupportedPositionSticky,
     /// `text-align: justify` falls back to start alignment.
     UnsupportedTextAlignJustify,
-    /// A block child inside an inline box was converted to inline-block fallback.
+    /// Legacy diagnostic code retained for API compatibility. Inline boxes are
+    /// now split around block-level descendants, so build does not emit this.
     UnsupportedBlockInsideInline,
 }
 

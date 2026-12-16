@@ -108,6 +108,8 @@ fn array_len(value: &Value) -> usize {
 pub(crate) fn init(rt: &mut Runtime) {
     install_map(rt);
     install_set(rt);
+    install_weak_map(rt);
+    install_weak_set(rt);
 }
 
 fn install_map(rt: &mut Runtime) {
@@ -647,4 +649,266 @@ fn set_add(
     let index = array_len(values);
     rt.set_property(doc, values, &index.to_string(), value, true)?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// WeakMap / WeakSet
+//
+// Phase 17 approximation: the interpreter has no tracing garbage collector,
+// so entries are held strongly for the lifetime of the runtime. Key validation,
+// get/set/has/delete/add semantics, identity comparison, and non-iterability
+// match WeakMap/WeakSet; entries are never observed to disappear.
+// ---------------------------------------------------------------------------
+
+fn is_weak_key(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Object(object) if !matches!(object.borrow().kind, crate::value::ObjectKind::BigInt(_))
+    )
+}
+
+fn weak_find(
+    rt: &mut Runtime,
+    doc: &mut Document,
+    keys: &Value,
+    key: &Value,
+) -> Result<Option<usize>, JsError> {
+    for index in 0..array_len(keys) {
+        let item = rt.get_property(doc, keys, &index.to_string())?;
+        if let (Value::Object(a), Value::Object(b)) = (&item, key)
+            && Rc::ptr_eq(a, b)
+        {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
+}
+
+fn install_weak_map(rt: &mut Runtime) {
+    let proto = Rc::new(RefCell::new(Object::new(Some(
+        rt.intrinsics.object_proto.clone(),
+    ))));
+    let ctor_proto = proto.clone();
+    let _ = install_collection_constructor(
+        rt,
+        "WeakMap",
+        &proto,
+        Rc::new(move |rt, doc, _this, args| {
+            let object = rt.new_object_with_proto(Some(ctor_proto.clone()));
+            object.borrow_mut().class = "WeakMap".to_string();
+            let keys = rt.new_array_value(Vec::new());
+            let values = rt.new_array_value(Vec::new());
+            rt.set_hidden_property(&object, "__vanta_weak_keys", keys.clone());
+            rt.set_hidden_property(&object, "__vanta_weak_values", values.clone());
+            if let Some(iterable) = args.first().filter(|value| !value.is_undefined()) {
+                let items = rt.iterable_values(doc, iterable)?;
+                for item in items {
+                    let key = rt.get_property(doc, &item, "0")?;
+                    let value = rt.get_property(doc, &item, "1")?;
+                    if !is_weak_key(&key) {
+                        return Err(rt.type_error("Invalid value used as weak map key"));
+                    }
+                    if let Some(index) = weak_find(rt, doc, &keys, &key)? {
+                        rt.set_property(doc, &values, &index.to_string(), value, true)?;
+                    } else {
+                        let index = array_len(&keys);
+                        rt.set_property(doc, &keys, &index.to_string(), key, true)?;
+                        rt.set_property(doc, &values, &index.to_string(), value, true)?;
+                    }
+                }
+            }
+            Ok(Value::Object(object))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "get",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let map = this_object(rt, &this)?;
+            let key = arg(args, 0);
+            let Some(keys) = rt.hidden_property_value(&map, "__vanta_weak_keys") else {
+                return Ok(Value::Undefined);
+            };
+            let values = rt
+                .hidden_property_value(&map, "__vanta_weak_values")
+                .unwrap_or(Value::Undefined);
+            if let Some(index) = weak_find(rt, doc, &keys, &key)? {
+                return rt.get_property(doc, &values, &index.to_string());
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "set",
+        2,
+        Rc::new(|rt, doc, this, args| {
+            let map = this_object(rt, &this)?;
+            let key = arg(args, 0);
+            if !is_weak_key(&key) {
+                return Err(rt.type_error("Invalid value used as weak map key"));
+            }
+            let value = arg(args, 1);
+            let keys = rt
+                .hidden_property_value(&map, "__vanta_weak_keys")
+                .unwrap_or(Value::Undefined);
+            let values = rt
+                .hidden_property_value(&map, "__vanta_weak_values")
+                .unwrap_or(Value::Undefined);
+            if let Some(index) = weak_find(rt, doc, &keys, &key)? {
+                rt.set_property(doc, &values, &index.to_string(), value, true)?;
+            } else {
+                let index = array_len(&keys);
+                rt.set_property(doc, &keys, &index.to_string(), key, true)?;
+                rt.set_property(doc, &values, &index.to_string(), value, true)?;
+            }
+            Ok(Value::Object(map))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "has",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let map = this_object(rt, &this)?;
+            let key = arg(args, 0);
+            let Some(keys) = rt.hidden_property_value(&map, "__vanta_weak_keys") else {
+                return Ok(Value::Bool(false));
+            };
+            Ok(Value::Bool(weak_find(rt, doc, &keys, &key)?.is_some()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "delete",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let map = this_object(rt, &this)?;
+            let key = arg(args, 0);
+            let Some(keys) = rt.hidden_property_value(&map, "__vanta_weak_keys") else {
+                return Ok(Value::Bool(false));
+            };
+            let values = rt
+                .hidden_property_value(&map, "__vanta_weak_values")
+                .unwrap_or(Value::Undefined);
+            if let Some(index) = weak_find(rt, doc, &keys, &key)? {
+                let new_keys = rt.new_array_value(Vec::new());
+                let new_values = rt.new_array_value(Vec::new());
+                let mut out_index = 0usize;
+                for old in 0..array_len(&keys) {
+                    if old == index {
+                        continue;
+                    }
+                    let old_key = rt.get_property(doc, &keys, &old.to_string())?;
+                    let old_value = rt.get_property(doc, &values, &old.to_string())?;
+                    rt.set_property(doc, &new_keys, &out_index.to_string(), old_key, true)?;
+                    rt.set_property(doc, &new_values, &out_index.to_string(), old_value, true)?;
+                    out_index += 1;
+                }
+                rt.set_hidden_property(&map, "__vanta_weak_keys", new_keys);
+                rt.set_hidden_property(&map, "__vanta_weak_values", new_values);
+                return Ok(Value::Bool(true));
+            }
+            Ok(Value::Bool(false))
+        }),
+    );
+}
+
+fn install_weak_set(rt: &mut Runtime) {
+    let proto = Rc::new(RefCell::new(Object::new(Some(
+        rt.intrinsics.object_proto.clone(),
+    ))));
+    let ctor_proto = proto.clone();
+    let _ = install_collection_constructor(
+        rt,
+        "WeakSet",
+        &proto,
+        Rc::new(move |rt, doc, _this, args| {
+            let object = rt.new_object_with_proto(Some(ctor_proto.clone()));
+            object.borrow_mut().class = "WeakSet".to_string();
+            let values = rt.new_array_value(Vec::new());
+            rt.set_hidden_property(&object, "__vanta_weak_values", values.clone());
+            if let Some(iterable) = args.first().filter(|value| !value.is_undefined()) {
+                let items = rt.iterable_values(doc, iterable)?;
+                for item in items {
+                    if !is_weak_key(&item) {
+                        return Err(rt.type_error("Invalid value used in weak set"));
+                    }
+                    if weak_find(rt, doc, &values, &item)?.is_none() {
+                        let index = array_len(&values);
+                        rt.set_property(doc, &values, &index.to_string(), item, true)?;
+                    }
+                }
+            }
+            Ok(Value::Object(object))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "add",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let set = this_object(rt, &this)?;
+            let value = arg(args, 0);
+            if !is_weak_key(&value) {
+                return Err(rt.type_error("Invalid value used in weak set"));
+            }
+            let values = rt
+                .hidden_property_value(&set, "__vanta_weak_values")
+                .unwrap_or(Value::Undefined);
+            if weak_find(rt, doc, &values, &value)?.is_none() {
+                let index = array_len(&values);
+                rt.set_property(doc, &values, &index.to_string(), value, true)?;
+            }
+            Ok(Value::Object(set))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "has",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let set = this_object(rt, &this)?;
+            let value = arg(args, 0);
+            let Some(values) = rt.hidden_property_value(&set, "__vanta_weak_values") else {
+                return Ok(Value::Bool(false));
+            };
+            Ok(Value::Bool(weak_find(rt, doc, &values, &value)?.is_some()))
+        }),
+    );
+    define_method(
+        rt,
+        &proto,
+        "delete",
+        1,
+        Rc::new(|rt, doc, this, args| {
+            let set = this_object(rt, &this)?;
+            let value = arg(args, 0);
+            let Some(values) = rt.hidden_property_value(&set, "__vanta_weak_values") else {
+                return Ok(Value::Bool(false));
+            };
+            if let Some(index) = weak_find(rt, doc, &values, &value)? {
+                let new_values = rt.new_array_value(Vec::new());
+                let mut out_index = 0usize;
+                for old in 0..array_len(&values) {
+                    if old == index {
+                        continue;
+                    }
+                    let item = rt.get_property(doc, &values, &old.to_string())?;
+                    rt.set_property(doc, &new_values, &out_index.to_string(), item, true)?;
+                    out_index += 1;
+                }
+                rt.set_hidden_property(&set, "__vanta_weak_values", new_values);
+                return Ok(Value::Bool(true));
+            }
+            Ok(Value::Bool(false))
+        }),
+    );
 }

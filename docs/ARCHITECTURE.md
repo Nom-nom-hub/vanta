@@ -459,11 +459,12 @@ Known limits:
   spaces, `calc()`, cascade layers, animations, custom properties,
   invalidation caching, and exact nested-block token spans are not present.
   See [KNOWN_GAPS.md](KNOWN_GAPS.md).
-- Layout support is the documented Phase 4 scope only. Grid layout is not
-  implemented (block fallback plus `UnsupportedDisplayGrid`); sticky
-  positioning is not implemented (normal flow plus
-  `UnsupportedPositionSticky`); inline formatting has no bidi/shaping/
-  vertical-align/justify expansion; flex lacks min/max sizes, aspect-ratio,
+- Layout support is the documented Phase 4–17 scope. Common CSS grid
+  (`px`/`%`/`auto`/`fr`, `min-content`/`max-content`/`fit-content()`,
+  `minmax`, dense packing) and sticky clamping within nested scroll containers
+  are implemented; inline boxes split around block descendants. Inline
+  formatting has no bidi/shaping/justify expansion; flex lacks min/max sizes,
+  aspect-ratio,
   baseline alignment, and auto-height column wrapping; absolute auto margins
   are not distributed; deep-tree traversal is recursive; no incremental
   relayout or layout conformance suite exists. Full details are in
@@ -521,7 +522,8 @@ tracked in [KNOWN_GAPS.md](KNOWN_GAPS.md).
   `gif.rs`, `svg.rs`, `webp.rs`), `decode_image`/`sniff_image_format`,
   `ImageTable` intrinsic sizes/backgrounds, `FontStore`, and CPU rasterization
   of decoded images, backgrounds, and web-font glyphs. WebP validates the
-  container and returns `ImageError::Unsupported` for pixels.
+  container; Phase 15 decodes lossy VP8 WebP and Phase 17 decodes VP8L
+  lossless WebP and VP8L-compressed alpha; animation remains `Unsupported`.
 - `vanta-font` is a new safe-Rust crate for TTF/OTF/WOFF parsing, cmap/metrics,
   glyph outlines, and coverage rasterization; it depends on `vanta-network`
   only for `zlib_decompress` (WOFF tables).

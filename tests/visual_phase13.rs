@@ -310,7 +310,7 @@ fn should_convert_simple_block_in_inline_and_distribute_table_cell_widths() {
     let arrow = tree
         .box_for_node(by_id(&document, "arrow"))
         .expect("arrow box");
-    assert_eq!(arrow.kind, BoxKind::InlineBlock);
+    assert_eq!(arrow.kind, BoxKind::Block);
 
     let a = tree.box_for_node(by_id(&document, "a")).expect("cell a");
     let b = tree.box_for_node(by_id(&document, "b")).expect("cell b");

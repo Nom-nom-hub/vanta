@@ -740,3 +740,43 @@ the differential check; no display server or GPU adapter on the VM.
   on Windows per `docs/WINDOW.md`.
 - `docs/screenshots/error-page.png` refreshed and opened: `WHAT HAPPENED` shows
   `connection to '127.0.0.1:1' failed: Connection refused (os error 111)`.
+
+## 17. Phase 17 results (2026-12-16)
+
+- `cargo fmt --all -- --check`: pass.
+- `cargo clippy --workspace --all-targets -- -D warnings`: pass.
+- `cargo test --workspace`: **421 tests passed, 0 failed, 0 ignored**.
+- New Phase 17 tests:
+  - `tests/grid_phase17.rs` (8): `min-content`/`max-content`/`fit-content()`
+    tracks, intrinsic `minmax()`, dense packing, sticky clamping in scroll
+    containers, and content-sized auto-height `minmax(..., 1fr)` rows.
+  - `tests/layout_phase17.rs` (3): sticky header at scroll zero, inline box
+    splitting around block children, and card width containment.
+  - `crates/vanta-js/tests/js_phase17.rs` (7): `WeakMap`/`WeakSet`,
+    `Function` constructor, `Proxy`/`Reflect`, `ArrayBuffer`/`DataView`/
+    `Uint8Array`/`Int32Array`/`Float64Array`, and BigInt.
+  - `crates/vanta-js/tests/dom_phase17.rs` (5) and
+    `tests/browser_phase17.rs` (2): live collections, `DocumentFragment`,
+    `append`/`prepend`/`before`/`after`/`replaceWith`, `classList.toggle`/
+    `replace`, `FormData`, form POST, and `scrollIntoView` host scrolling.
+  - `vanta-renderer` WebP tests: VP8L lossless RGB/RGBA real fixtures with
+    exact pixels, VP8L-compressed alpha, transforms/LZ77/color cache/
+    meta-Huffman groups, and malformed/bounds cases.
+- Headless real-site runs (release `vanta-headless`, 1024x768):
+  - example.com: `scripts_executed: 1`, `page_errors: 0`,
+    `images_loaded: 0`, `layout_diagnostics: 0` (unchanged).
+  - Hacker News: `scripts_executed: 1`, `page_errors: 0`,
+    `images_loaded: 3`, `layout_diagnostics: 0` (unchanged).
+  - rust-lang.org: `scripts_executed: 4`, `page_errors: 0`,
+    `images_loaded: 13`, `layout_diagnostics: 0` (unchanged).
+  - Wikipedia "Web browser": `scripts_executed: 4`, `page_errors: 0`,
+    `images_loaded: 23`, `layout_diagnostics: 0` (down from 2).
+  - BBC News: `scripts_executed: 55` of 58, `page_errors: 0` (down from 4),
+    `images_loaded: 21` (from 20), `layout_diagnostics: 0` (down from 55).
+  - GNU software: `www.gnu.org` timed out from the sandbox; no refreshed run.
+    The Phase 15 local-mirror screenshot was retained.
+- Refreshed screenshots opened and inspected: `plain-example.png`,
+  `plain-hacker-news.png`, `webfont-rust-lang.png`,
+  `plain-wikipedia-web-browser.png`, `plain-bbc-news.png`; unchanged
+  `error-page.png`, `loading-state.png`, and retained `plain-gnu.png` also
+  opened.
