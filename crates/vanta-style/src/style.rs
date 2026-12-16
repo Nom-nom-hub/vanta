@@ -1,0 +1,1026 @@
+use std::collections::HashMap;
+use std::fmt;
+
+use vanta_core::ByteSpan;
+use vanta_css::{
+    CssErrorKind, DEFAULT_MAX_DIAGNOSTICS, MatchContext, MatchError, Specificity, matches_selector,
+};
+use vanta_dom::{Document, NodeId};
+
+use crate::media::MediaContext;
+use crate::stylesheet::{Origin, StyleDeclaration, Stylesheet, parse_inline_style};
+use crate::values::{
+    BorderStyle, Color, ComputedLengthPercentage, ComputedLengthPercentageAuto, CssWideKeyword,
+    Display, FontFamily, FontStyle, GenericFamily, INITIAL_FONT_SIZE, LonghandProperty, Sides,
+    SpecifiedBorderWidth, SpecifiedColor, SpecifiedFontSize, SpecifiedFontWeight,
+    SpecifiedLengthPercentage, SpecifiedLengthPercentageAuto, SpecifiedValue, TextAlign,
+};
+
+/// Computed border side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ComputedBorder {
+    /// Computed border width in CSS pixels (`0` when style is none/hidden).
+    pub width: f32,
+    /// Computed border style.
+    pub style: BorderStyle,
+    /// Computed border color.
+    pub color: Color,
+}
+
+/// Complete computed style for one element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComputedStyle {
+    /// Computed `color`.
+    pub color: Color,
+    /// Computed `background-color`.
+    pub background_color: Color,
+    /// Computed `font-family`.
+    pub font_family: Vec<FontFamily>,
+    /// Computed `font-size` in CSS pixels.
+    pub font_size: f32,
+    /// Computed `font-weight` numeric value.
+    pub font_weight: f32,
+    /// Computed `font-style`.
+    pub font_style: FontStyle,
+    /// Computed `text-align`.
+    pub text_align: TextAlign,
+    /// Computed `display`.
+    pub display: Display,
+    /// Computed `width`.
+    pub width: ComputedLengthPercentageAuto,
+    /// Computed `height`.
+    pub height: ComputedLengthPercentageAuto,
+    /// Computed margin sides.
+    pub margin: Sides<ComputedLengthPercentageAuto>,
+    /// Computed padding sides.
+    pub padding: Sides<ComputedLengthPercentage>,
+    /// Computed border sides.
+    pub border: Sides<ComputedBorder>,
+    /// True when this element or an ancestor has `display: none`.
+    pub layout_excluded: bool,
+}
+
+impl ComputedStyle {
+    /// Returns the initial computed style values.
+    #[must_use]
+    pub fn initial() -> Self {
+        let zero_margin = ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Px(0.0));
+        Self {
+            color: Color::rgba(0, 0, 0, 1.0),
+            background_color: Color::rgba(0, 0, 0, 0.0),
+            font_family: vec![FontFamily::Generic(GenericFamily::Serif)],
+            font_size: INITIAL_FONT_SIZE,
+            font_weight: 400.0,
+            font_style: FontStyle::Normal,
+            text_align: TextAlign::Start,
+            display: Display::Inline,
+            width: ComputedLengthPercentageAuto::Auto,
+            height: ComputedLengthPercentageAuto::Auto,
+            margin: Sides::all(zero_margin),
+            padding: Sides::all(ComputedLengthPercentage::Px(0.0)),
+            border: Sides::all(ComputedBorder {
+                width: 0.0,
+                style: BorderStyle::None,
+                color: Color::rgba(0, 0, 0, 1.0),
+            }),
+            layout_excluded: false,
+        }
+    }
+}
+
+impl Default for ComputedStyle {
+    fn default() -> Self {
+        Self::initial()
+    }
+}
+
+/// One style-tree diagnostic tied to an element when applicable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyleDiagnostic {
+    /// Diagnostic category.
+    pub kind: CssErrorKind,
+    /// Span in inline style text or stylesheet input.
+    pub span: ByteSpan,
+    /// Element whose inline style produced the diagnostic, if any.
+    pub element: Option<NodeId>,
+}
+
+/// Computed styles and inline-style diagnostics for a document tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyleTree {
+    /// Computed style per connected element, keyed by DOM handle.
+    pub styles: HashMap<NodeId, ComputedStyle>,
+    /// Inline-style diagnostics in tree order.
+    pub diagnostics: Vec<StyleDiagnostic>,
+    /// Diagnostics discarded after the cap.
+    pub dropped_diagnostics: u64,
+}
+
+impl StyleTree {
+    /// Returns the computed style for an element.
+    #[must_use]
+    pub fn get(&self, element: NodeId) -> Option<&ComputedStyle> {
+        self.styles.get(&element)
+    }
+
+    /// Number of styled elements.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.styles.len()
+    }
+
+    /// True when no elements were styled.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty()
+    }
+}
+
+/// Style computation error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StyleError {
+    /// Selector matching failed (for example, a visit budget was exceeded).
+    Match(MatchError),
+}
+
+impl fmt::Display for StyleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Match(error) => write!(f, "selector matching failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for StyleError {}
+
+impl From<MatchError> for StyleError {
+    fn from(error: MatchError) -> Self {
+        Self::Match(error)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CascadeKey {
+    origin_rank: u8,
+    inline: bool,
+    ids: u32,
+    classes: u32,
+    elements: u32,
+    order: u64,
+}
+
+impl CascadeKey {
+    fn new(
+        origin: Origin,
+        important: bool,
+        inline: bool,
+        specificity: Specificity,
+        order: u64,
+    ) -> Self {
+        Self {
+            origin_rank: origin.precedence_rank(important),
+            inline,
+            ids: specificity.ids,
+            classes: specificity.classes,
+            elements: specificity.elements,
+            order,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CascadeWinner {
+    key: CascadeKey,
+    value: SpecifiedValue,
+}
+
+impl PartialEq for CascadeKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.origin_rank == other.origin_rank
+            && self.inline == other.inline
+            && self.ids == other.ids
+            && self.classes == other.classes
+            && self.elements == other.elements
+            && self.order == other.order
+    }
+}
+
+impl Eq for CascadeKey {}
+
+impl PartialOrd for CascadeKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CascadeKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.origin_rank
+            .cmp(&other.origin_rank)
+            .then_with(|| self.inline.cmp(&other.inline))
+            .then_with(|| self.ids.cmp(&other.ids))
+            .then_with(|| self.classes.cmp(&other.classes))
+            .then_with(|| self.elements.cmp(&other.elements))
+            .then_with(|| self.order.cmp(&other.order))
+    }
+}
+
+struct StyleDiagnosticSink {
+    diagnostics: Vec<StyleDiagnostic>,
+    dropped: u64,
+    max: usize,
+}
+
+impl StyleDiagnosticSink {
+    fn new(max: usize) -> Self {
+        Self {
+            diagnostics: Vec::new(),
+            dropped: 0,
+            max,
+        }
+    }
+
+    fn push(&mut self, diagnostic: StyleDiagnostic) {
+        if self.diagnostics.len() < self.max {
+            self.diagnostics.push(diagnostic);
+        } else {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+}
+
+/// Computes styles for all elements connected to `document`'s root.
+///
+/// Stylesheets are evaluated in the provided slice order; origin and
+/// importance ranks decide precedence first. Inline `style` attributes are
+/// parsed as author-origin inline declarations. Detached nodes and template
+/// contents are not styled.
+pub fn compute_styles(
+    document: &Document,
+    stylesheets: &[Stylesheet],
+    media: &MediaContext,
+    context: &MatchContext,
+) -> Result<StyleTree, StyleError> {
+    let mut styles: HashMap<NodeId, ComputedStyle> = HashMap::new();
+    let mut sink = StyleDiagnosticSink::new(DEFAULT_MAX_DIAGNOSTICS);
+    let mut stack: Vec<(NodeId, f32)> = document
+        .element_children(document.root())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|element| (element, INITIAL_FONT_SIZE))
+        .collect();
+
+    while let Some((element, root_font_size)) = stack.pop() {
+        let inline = document
+            .element(element)
+            .and_then(|data| data.attribute("style"))
+            .map(parse_inline_style);
+        if let Some(inline) = &inline {
+            for diagnostic in &inline.diagnostics {
+                sink.push(StyleDiagnostic {
+                    kind: diagnostic.kind,
+                    span: diagnostic.span,
+                    element: Some(element),
+                });
+            }
+        }
+        let inline_declarations = inline
+            .as_ref()
+            .map_or(&[][..], |parsed| parsed.declarations.as_slice());
+        let parent_element = document
+            .parent(element)
+            .filter(|parent| document.element(*parent).is_some());
+        let computed = {
+            let parent_style = parent_element.and_then(|parent| styles.get(&parent));
+            compute_element_style(
+                document,
+                element,
+                parent_style,
+                stylesheets,
+                inline_declarations,
+                media,
+                context,
+                root_font_size,
+            )?
+        };
+        let is_root_element = document.parent(element) == Some(document.root());
+        let child_root_font_size = if is_root_element {
+            computed.font_size
+        } else {
+            root_font_size
+        };
+        styles.insert(element, computed);
+        let children: Vec<NodeId> = document.element_children(element).collect();
+        for child in children.into_iter().rev() {
+            stack.push((child, child_root_font_size));
+        }
+    }
+
+    Ok(StyleTree {
+        styles,
+        diagnostics: sink.diagnostics,
+        dropped_diagnostics: sink.dropped,
+    })
+}
+
+fn consider(
+    winners: &mut [Option<CascadeWinner>; 30],
+    property: LonghandProperty,
+    value: &SpecifiedValue,
+    key: CascadeKey,
+) {
+    let slot = &mut winners[property.index()];
+    if slot.as_ref().is_none_or(|current| key > current.key) {
+        *slot = Some(CascadeWinner {
+            key,
+            value: value.clone(),
+        });
+    }
+}
+
+fn win(
+    winners: &[Option<CascadeWinner>; 30],
+    property: LonghandProperty,
+) -> Option<&SpecifiedValue> {
+    winners[property.index()]
+        .as_ref()
+        .map(|winner| &winner.value)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_element_style(
+    document: &Document,
+    element: NodeId,
+    parent: Option<&ComputedStyle>,
+    stylesheets: &[Stylesheet],
+    inline_declarations: &[StyleDeclaration],
+    media: &MediaContext,
+    context: &MatchContext,
+    root_font_size: f32,
+) -> Result<ComputedStyle, StyleError> {
+    let mut winners: [Option<CascadeWinner>; 30] = std::array::from_fn(|_| None);
+    let mut order = 0u64;
+    for stylesheet in stylesheets {
+        for rule in &stylesheet.rules {
+            if !rule
+                .media
+                .iter()
+                .all(|conditions| conditions.matches(media))
+            {
+                continue;
+            }
+            let mut best_specificity: Option<Specificity> = None;
+            for selector in &rule.selectors.selectors {
+                if matches_selector(document, element, selector, context)? {
+                    let specificity = selector.specificity();
+                    best_specificity = Some(match best_specificity {
+                        Some(current) if current >= specificity => current,
+                        _ => specificity,
+                    });
+                }
+            }
+            let Some(specificity) = best_specificity else {
+                continue;
+            };
+            for declaration in &rule.declarations {
+                order = order.saturating_add(1);
+                consider(
+                    &mut winners,
+                    declaration.property,
+                    &declaration.value,
+                    CascadeKey::new(
+                        stylesheet.origin,
+                        declaration.important,
+                        false,
+                        specificity,
+                        order,
+                    ),
+                );
+            }
+        }
+    }
+    for declaration in inline_declarations {
+        order = order.saturating_add(1);
+        consider(
+            &mut winners,
+            declaration.property,
+            &declaration.value,
+            CascadeKey::new(
+                Origin::Author,
+                declaration.important,
+                true,
+                Specificity::default(),
+                order,
+            ),
+        );
+    }
+
+    let parent_font_size = parent.map_or(INITIAL_FONT_SIZE, |style| style.font_size);
+    let initial_color = Color::rgba(0, 0, 0, 1.0);
+    let color_specified = resolve_color(
+        LonghandProperty::Color,
+        win(&winners, LonghandProperty::Color),
+        parent,
+        initial_color,
+    );
+    let current_color = parent.map_or(initial_color, |style| style.color);
+    let color = resolve_actual_color(color_specified, current_color);
+    let own_font_size = resolve_font_size(
+        win(&winners, LonghandProperty::FontSize),
+        parent,
+        parent_font_size,
+        root_font_size,
+    );
+    let background_color = resolve_color(
+        LonghandProperty::BackgroundColor,
+        win(&winners, LonghandProperty::BackgroundColor),
+        parent,
+        Color::rgba(0, 0, 0, 0.0),
+    );
+    let background_color = resolve_actual_color(background_color, color);
+    let font_family = resolve_font_family(win(&winners, LonghandProperty::FontFamily), parent);
+    let font_weight = resolve_font_weight(win(&winners, LonghandProperty::FontWeight), parent);
+    let font_style = resolve_font_style(win(&winners, LonghandProperty::FontStyle), parent);
+    let text_align = resolve_text_align(win(&winners, LonghandProperty::TextAlign), parent);
+    let display = resolve_display(win(&winners, LonghandProperty::Display), parent);
+    let width = resolve_width_height(
+        LonghandProperty::Width,
+        win(&winners, LonghandProperty::Width),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let height = resolve_width_height(
+        LonghandProperty::Height,
+        win(&winners, LonghandProperty::Height),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let margin_top = resolve_margin_side(
+        LonghandProperty::MarginTop,
+        win(&winners, LonghandProperty::MarginTop),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let margin_right = resolve_margin_side(
+        LonghandProperty::MarginRight,
+        win(&winners, LonghandProperty::MarginRight),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let margin_bottom = resolve_margin_side(
+        LonghandProperty::MarginBottom,
+        win(&winners, LonghandProperty::MarginBottom),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let margin_left = resolve_margin_side(
+        LonghandProperty::MarginLeft,
+        win(&winners, LonghandProperty::MarginLeft),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let padding_top = resolve_padding_side(
+        LonghandProperty::PaddingTop,
+        win(&winners, LonghandProperty::PaddingTop),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let padding_right = resolve_padding_side(
+        LonghandProperty::PaddingRight,
+        win(&winners, LonghandProperty::PaddingRight),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let padding_bottom = resolve_padding_side(
+        LonghandProperty::PaddingBottom,
+        win(&winners, LonghandProperty::PaddingBottom),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+    let padding_left = resolve_padding_side(
+        LonghandProperty::PaddingLeft,
+        win(&winners, LonghandProperty::PaddingLeft),
+        parent,
+        own_font_size,
+        root_font_size,
+    );
+
+    let border_top_style = resolve_border_style(
+        LonghandProperty::BorderTopStyle,
+        win(&winners, LonghandProperty::BorderTopStyle),
+        parent,
+    );
+    let border_right_style = resolve_border_style(
+        LonghandProperty::BorderRightStyle,
+        win(&winners, LonghandProperty::BorderRightStyle),
+        parent,
+    );
+    let border_bottom_style = resolve_border_style(
+        LonghandProperty::BorderBottomStyle,
+        win(&winners, LonghandProperty::BorderBottomStyle),
+        parent,
+    );
+    let border_left_style = resolve_border_style(
+        LonghandProperty::BorderLeftStyle,
+        win(&winners, LonghandProperty::BorderLeftStyle),
+        parent,
+    );
+    let border_top_color = resolve_border_color(
+        LonghandProperty::BorderTopColor,
+        win(&winners, LonghandProperty::BorderTopColor),
+        parent,
+        color,
+    );
+    let border_right_color = resolve_border_color(
+        LonghandProperty::BorderRightColor,
+        win(&winners, LonghandProperty::BorderRightColor),
+        parent,
+        color,
+    );
+    let border_bottom_color = resolve_border_color(
+        LonghandProperty::BorderBottomColor,
+        win(&winners, LonghandProperty::BorderBottomColor),
+        parent,
+        color,
+    );
+    let border_left_color = resolve_border_color(
+        LonghandProperty::BorderLeftColor,
+        win(&winners, LonghandProperty::BorderLeftColor),
+        parent,
+        color,
+    );
+    let finalize_border = |width: f32, style: BorderStyle, color: Color| ComputedBorder {
+        width: if matches!(style, BorderStyle::None | BorderStyle::Hidden) {
+            0.0
+        } else {
+            width
+        },
+        style,
+        color,
+    };
+    let border_top = finalize_border(
+        resolve_border_width(
+            LonghandProperty::BorderTopWidth,
+            win(&winners, LonghandProperty::BorderTopWidth),
+            parent,
+            own_font_size,
+            root_font_size,
+        ),
+        border_top_style,
+        border_top_color,
+    );
+    let border_right = finalize_border(
+        resolve_border_width(
+            LonghandProperty::BorderRightWidth,
+            win(&winners, LonghandProperty::BorderRightWidth),
+            parent,
+            own_font_size,
+            root_font_size,
+        ),
+        border_right_style,
+        border_right_color,
+    );
+    let border_bottom = finalize_border(
+        resolve_border_width(
+            LonghandProperty::BorderBottomWidth,
+            win(&winners, LonghandProperty::BorderBottomWidth),
+            parent,
+            own_font_size,
+            root_font_size,
+        ),
+        border_bottom_style,
+        border_bottom_color,
+    );
+    let border_left = finalize_border(
+        resolve_border_width(
+            LonghandProperty::BorderLeftWidth,
+            win(&winners, LonghandProperty::BorderLeftWidth),
+            parent,
+            own_font_size,
+            root_font_size,
+        ),
+        border_left_style,
+        border_left_color,
+    );
+
+    let layout_excluded =
+        display == Display::None || parent.is_some_and(|style| style.layout_excluded);
+
+    Ok(ComputedStyle {
+        color,
+        background_color,
+        font_family,
+        font_size: own_font_size,
+        font_weight,
+        font_style,
+        text_align,
+        display,
+        width,
+        height,
+        margin: Sides::new(margin_top, margin_right, margin_bottom, margin_left),
+        padding: Sides::new(padding_top, padding_right, padding_bottom, padding_left),
+        border: Sides::new(border_top, border_right, border_bottom, border_left),
+        layout_excluded,
+    })
+}
+
+enum KeywordResolution {
+    Initial,
+    Parent,
+}
+
+fn keyword_resolution(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+) -> Option<KeywordResolution> {
+    match specified {
+        Some(SpecifiedValue::Wide(keyword)) => Some(match keyword {
+            CssWideKeyword::Initial => KeywordResolution::Initial,
+            CssWideKeyword::Inherit => {
+                if parent.is_some() {
+                    KeywordResolution::Parent
+                } else {
+                    KeywordResolution::Initial
+                }
+            }
+            CssWideKeyword::Unset => {
+                if property.is_inherited() && parent.is_some() {
+                    KeywordResolution::Parent
+                } else {
+                    KeywordResolution::Initial
+                }
+            }
+        }),
+        None => Some(if property.is_inherited() && parent.is_some() {
+            KeywordResolution::Parent
+        } else {
+            KeywordResolution::Initial
+        }),
+        _ => None,
+    }
+}
+
+fn resolve_color(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    initial: Color,
+) -> SpecifiedColor {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => match property {
+                LonghandProperty::Color => {
+                    SpecifiedColor::Color(parent.map_or(initial, |style| style.color))
+                }
+                LonghandProperty::BackgroundColor => {
+                    SpecifiedColor::Color(parent.map_or(initial, |style| style.background_color))
+                }
+                _ => SpecifiedColor::Color(initial),
+            },
+            KeywordResolution::Initial => match property {
+                LonghandProperty::BackgroundColor | LonghandProperty::Color => {
+                    SpecifiedColor::Color(initial)
+                }
+                _ => SpecifiedColor::Color(initial),
+            },
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::Color(color)) => *color,
+        _ => SpecifiedColor::Color(initial),
+    }
+}
+
+fn resolve_actual_color(specified: SpecifiedColor, current_color: Color) -> Color {
+    match specified {
+        SpecifiedColor::CurrentColor => current_color,
+        SpecifiedColor::Color(color) => color,
+    }
+}
+
+fn resolve_font_size(
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    parent_font_size: f32,
+    root_font_size: f32,
+) -> f32 {
+    if let Some(resolution) = keyword_resolution(LonghandProperty::FontSize, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent_font_size,
+            KeywordResolution::Initial => INITIAL_FONT_SIZE,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::FontSize(size)) => match *size {
+            SpecifiedFontSize::Length(length) => {
+                length.resolve_px(parent_font_size, root_font_size)
+            }
+            SpecifiedFontSize::Percent(percent) => parent_font_size * percent / 100.0,
+            SpecifiedFontSize::Absolute(keyword) => keyword.px(),
+            SpecifiedFontSize::Smaller => parent_font_size / 1.2,
+            SpecifiedFontSize::Larger => parent_font_size * 1.2,
+        },
+        _ => INITIAL_FONT_SIZE,
+    }
+}
+
+fn resolve_font_family(
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+) -> Vec<FontFamily> {
+    if let Some(resolution) = keyword_resolution(LonghandProperty::FontFamily, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent
+                .map(|style| style.font_family.clone())
+                .unwrap_or_else(|| vec![FontFamily::Generic(GenericFamily::Serif)]),
+            KeywordResolution::Initial => vec![FontFamily::Generic(GenericFamily::Serif)],
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::FontFamily(families)) => families.clone(),
+        _ => vec![FontFamily::Generic(GenericFamily::Serif)],
+    }
+}
+
+fn resolve_font_weight(specified: Option<&SpecifiedValue>, parent: Option<&ComputedStyle>) -> f32 {
+    if let Some(resolution) = keyword_resolution(LonghandProperty::FontWeight, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(400.0, |style| style.font_weight),
+            KeywordResolution::Initial => 400.0,
+        };
+    }
+    let inherited_weight = parent.map_or(400.0, |style| style.font_weight);
+    match specified {
+        Some(SpecifiedValue::FontWeight(weight)) => match *weight {
+            SpecifiedFontWeight::Number(value) => value,
+            SpecifiedFontWeight::Bolder => {
+                if inherited_weight < 350.0 {
+                    400.0
+                } else if inherited_weight < 550.0 {
+                    700.0
+                } else {
+                    900.0
+                }
+            }
+            SpecifiedFontWeight::Lighter => {
+                if inherited_weight <= 500.0 {
+                    100.0
+                } else if inherited_weight <= 700.0 {
+                    400.0
+                } else {
+                    700.0
+                }
+            }
+        },
+        _ => 400.0,
+    }
+}
+
+fn resolve_font_style(
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+) -> FontStyle {
+    if let Some(resolution) = keyword_resolution(LonghandProperty::FontStyle, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(FontStyle::Normal, |style| style.font_style),
+            KeywordResolution::Initial => FontStyle::Normal,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::FontStyle(style)) => *style,
+        _ => FontStyle::Normal,
+    }
+}
+
+fn resolve_text_align(
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+) -> TextAlign {
+    if let Some(resolution) = keyword_resolution(LonghandProperty::TextAlign, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(TextAlign::Start, |style| style.text_align),
+            KeywordResolution::Initial => TextAlign::Start,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::TextAlign(align)) => *align,
+        _ => TextAlign::Start,
+    }
+}
+
+fn resolve_display(specified: Option<&SpecifiedValue>, parent: Option<&ComputedStyle>) -> Display {
+    if let Some(resolution) = keyword_resolution(LonghandProperty::Display, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(Display::Inline, |style| style.display),
+            KeywordResolution::Initial => Display::Inline,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::Display(display)) => *display,
+        _ => Display::Inline,
+    }
+}
+
+fn resolve_length_percentage_auto(
+    value: SpecifiedLengthPercentageAuto,
+    font_size: f32,
+    root_font_size: f32,
+) -> ComputedLengthPercentageAuto {
+    match value {
+        SpecifiedLengthPercentageAuto::Auto => ComputedLengthPercentageAuto::Auto,
+        SpecifiedLengthPercentageAuto::Length(length) => ComputedLengthPercentageAuto::Length(
+            ComputedLengthPercentage::Px(length.resolve_px(font_size, root_font_size)),
+        ),
+        SpecifiedLengthPercentageAuto::Percent(percent) => {
+            ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Percent(percent))
+        }
+    }
+}
+
+fn resolve_length_percentage(
+    value: SpecifiedLengthPercentage,
+    font_size: f32,
+    root_font_size: f32,
+) -> ComputedLengthPercentage {
+    match value {
+        SpecifiedLengthPercentage::Length(length) => {
+            ComputedLengthPercentage::Px(length.resolve_px(font_size, root_font_size))
+        }
+        SpecifiedLengthPercentage::Percent(percent) => ComputedLengthPercentage::Percent(percent),
+    }
+}
+
+fn resolve_width_height(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+) -> ComputedLengthPercentageAuto {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => match property {
+                LonghandProperty::Width => {
+                    parent.map_or(ComputedLengthPercentageAuto::Auto, |s| s.width)
+                }
+                LonghandProperty::Height => {
+                    parent.map_or(ComputedLengthPercentageAuto::Auto, |s| s.height)
+                }
+                _ => ComputedLengthPercentageAuto::Auto,
+            },
+            KeywordResolution::Initial => ComputedLengthPercentageAuto::Auto,
+        };
+    }
+    let value = match (property, specified) {
+        (LonghandProperty::Width, Some(SpecifiedValue::Width(value))) => *value,
+        (LonghandProperty::Height, Some(SpecifiedValue::Height(value))) => *value,
+        _ => return ComputedLengthPercentageAuto::Auto,
+    };
+    resolve_length_percentage_auto(value, font_size, root_font_size)
+}
+
+fn resolve_margin_side(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+) -> ComputedLengthPercentageAuto {
+    let initial = ComputedLengthPercentageAuto::Length(ComputedLengthPercentage::Px(0.0));
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(initial, |style| match property {
+                LonghandProperty::MarginTop => style.margin.top,
+                LonghandProperty::MarginRight => style.margin.right,
+                LonghandProperty::MarginBottom => style.margin.bottom,
+                LonghandProperty::MarginLeft => style.margin.left,
+                _ => initial,
+            }),
+            KeywordResolution::Initial => initial,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::Margin(value)) => {
+            resolve_length_percentage_auto(*value, font_size, root_font_size)
+        }
+        _ => initial,
+    }
+}
+
+fn resolve_padding_side(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+) -> ComputedLengthPercentage {
+    let initial = ComputedLengthPercentage::Px(0.0);
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(initial, |style| match property {
+                LonghandProperty::PaddingTop => style.padding.top,
+                LonghandProperty::PaddingRight => style.padding.right,
+                LonghandProperty::PaddingBottom => style.padding.bottom,
+                LonghandProperty::PaddingLeft => style.padding.left,
+                _ => initial,
+            }),
+            KeywordResolution::Initial => initial,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::Padding(value)) => {
+            resolve_length_percentage(*value, font_size, root_font_size)
+        }
+        _ => initial,
+    }
+}
+
+fn resolve_border_style(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+) -> BorderStyle {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(BorderStyle::None, |style| match property {
+                LonghandProperty::BorderTopStyle => style.border.top.style,
+                LonghandProperty::BorderRightStyle => style.border.right.style,
+                LonghandProperty::BorderBottomStyle => style.border.bottom.style,
+                LonghandProperty::BorderLeftStyle => style.border.left.style,
+                _ => BorderStyle::None,
+            }),
+            KeywordResolution::Initial => BorderStyle::None,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::BorderStyle(style)) => *style,
+        _ => BorderStyle::None,
+    }
+}
+
+fn resolve_border_color(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    current_color: Color,
+) -> Color {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(current_color, |style| match property {
+                LonghandProperty::BorderTopColor => style.border.top.color,
+                LonghandProperty::BorderRightColor => style.border.right.color,
+                LonghandProperty::BorderBottomColor => style.border.bottom.color,
+                LonghandProperty::BorderLeftColor => style.border.left.color,
+                _ => current_color,
+            }),
+            KeywordResolution::Initial => current_color,
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::Color(color)) => match *color {
+            SpecifiedColor::CurrentColor => current_color,
+            SpecifiedColor::Color(color) => color,
+        },
+        _ => current_color,
+    }
+}
+
+fn resolve_border_width(
+    property: LonghandProperty,
+    specified: Option<&SpecifiedValue>,
+    parent: Option<&ComputedStyle>,
+    font_size: f32,
+    root_font_size: f32,
+) -> f32 {
+    if let Some(resolution) = keyword_resolution(property, specified, parent) {
+        return match resolution {
+            KeywordResolution::Parent => parent.map_or(0.0, |style| match property {
+                LonghandProperty::BorderTopWidth => style.border.top.width,
+                LonghandProperty::BorderRightWidth => style.border.right.width,
+                LonghandProperty::BorderBottomWidth => style.border.bottom.width,
+                LonghandProperty::BorderLeftWidth => style.border.left.width,
+                _ => 0.0,
+            }),
+            KeywordResolution::Initial => {
+                // Initial border width is `medium` (3px); it is zeroed later
+                // when the computed border style is none/hidden.
+                SpecifiedBorderWidth::Medium.resolve_px(font_size, root_font_size)
+            }
+        };
+    }
+    match specified {
+        Some(SpecifiedValue::BorderWidth(width)) => width.resolve_px(font_size, root_font_size),
+        _ => 0.0,
+    }
+}

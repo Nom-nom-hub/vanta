@@ -1,0 +1,1711 @@
+use vanta_css::{ComponentValue, TokenKind};
+
+/// Initial font size used for root and media-query `em`/`rem` units.
+pub const INITIAL_FONT_SIZE: f32 = 16.0;
+/// CSS `medium` border width in CSS pixels.
+pub const MEDIUM_BORDER_WIDTH: f32 = 3.0;
+
+/// A color with 8-bit channels and normalized alpha.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color {
+    /// Red channel.
+    pub red: u8,
+    /// Green channel.
+    pub green: u8,
+    /// Blue channel.
+    pub blue: u8,
+    /// Alpha in `0.0..=1.0`.
+    pub alpha: f32,
+}
+
+impl Color {
+    /// Creates a color.
+    #[must_use]
+    pub const fn rgba(red: u8, green: u8, blue: u8, alpha: f32) -> Self {
+        Self {
+            red,
+            green,
+            blue,
+            alpha,
+        }
+    }
+}
+
+/// A specified color that may still be `currentColor`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpecifiedColor {
+    /// The element's computed `color` value.
+    CurrentColor,
+    /// Concrete RGBA color.
+    Color(Color),
+}
+
+/// CSS-wide keywords supported by this phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CssWideKeyword {
+    /// `inherit`.
+    Inherit,
+    /// `initial`.
+    Initial,
+    /// `unset`.
+    Unset,
+}
+
+/// Supported length units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LengthUnit {
+    /// `px`.
+    Px,
+    /// `em`.
+    Em,
+    /// `rem`.
+    Rem,
+    /// `pt`.
+    Pt,
+    /// `pc`.
+    Pc,
+    /// `in`.
+    In,
+    /// `cm`.
+    Cm,
+    /// `mm`.
+    Mm,
+    /// `q`.
+    Q,
+}
+
+/// A specified length value before font-relative resolution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Length {
+    /// Numeric value.
+    pub value: f32,
+    /// Unit.
+    pub unit: LengthUnit,
+}
+
+impl Length {
+    /// Creates a length.
+    #[must_use]
+    pub const fn new(value: f32, unit: LengthUnit) -> Self {
+        Self { value, unit }
+    }
+
+    /// Resolves to CSS pixels using the given font sizes.
+    #[must_use]
+    pub fn resolve_px(self, font_size: f32, root_font_size: f32) -> f32 {
+        match self.unit {
+            LengthUnit::Px => self.value,
+            LengthUnit::Em => self.value * font_size,
+            LengthUnit::Rem => self.value * root_font_size,
+            LengthUnit::Pt => self.value * 96.0 / 72.0,
+            LengthUnit::Pc => self.value * 16.0,
+            LengthUnit::In => self.value * 96.0,
+            LengthUnit::Cm => self.value * 96.0 / 2.54,
+            LengthUnit::Mm => self.value * 96.0 / 25.4,
+            LengthUnit::Q => self.value * 96.0 / 101.6,
+        }
+    }
+}
+
+/// Specified length-or-percentage.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpecifiedLengthPercentage {
+    /// Absolute or font-relative length.
+    Length(Length),
+    /// Percentage.
+    Percent(f32),
+}
+
+/// Specified length, percentage, or `auto`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpecifiedLengthPercentageAuto {
+    /// `auto`.
+    Auto,
+    /// Length.
+    Length(Length),
+    /// Percentage.
+    Percent(f32),
+}
+
+/// Computed length-or-percentage (percentages stay unresolved for layout).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ComputedLengthPercentage {
+    /// CSS pixels.
+    Px(f32),
+    /// Percentage of the containing block.
+    Percent(f32),
+}
+
+/// Computed width/height or margin value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ComputedLengthPercentageAuto {
+    /// `auto`.
+    Auto,
+    /// Computed length or percentage.
+    Length(ComputedLengthPercentage),
+}
+
+impl ComputedLengthPercentageAuto {
+    /// The initial value `auto`.
+    pub const AUTO: Self = Self::Auto;
+}
+
+/// Generic four-side property value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sides<T> {
+    /// Top side.
+    pub top: T,
+    /// Right side.
+    pub right: T,
+    /// Bottom side.
+    pub bottom: T,
+    /// Left side.
+    pub left: T,
+}
+
+impl<T: Copy> Sides<T> {
+    /// Creates four sides.
+    #[must_use]
+    pub const fn new(top: T, right: T, bottom: T, left: T) -> Self {
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+
+    /// Creates four equal sides.
+    #[must_use]
+    pub const fn all(value: T) -> Self {
+        Self::new(value, value, value, value)
+    }
+
+    /// Expands a 1-4 value CSS box shorthand.
+    #[must_use]
+    pub fn from_shorthand(values: &[T]) -> Option<Self> {
+        match values {
+            [all] => Some(Self::all(*all)),
+            [vertical, horizontal] => {
+                Some(Self::new(*vertical, *horizontal, *vertical, *horizontal))
+            }
+            [top, horizontal, bottom] => Some(Self::new(*top, *horizontal, *bottom, *horizontal)),
+            [top, right, bottom, left] => Some(Self::new(*top, *right, *bottom, *left)),
+            _ => None,
+        }
+    }
+
+    /// Maps each side with the same function.
+    #[must_use]
+    pub fn map<U>(self, mut function: impl FnMut(T) -> U) -> Sides<U> {
+        Sides {
+            top: function(self.top),
+            right: function(self.right),
+            bottom: function(self.bottom),
+            left: function(self.left),
+        }
+    }
+}
+
+/// Standard CSS generic font families.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GenericFamily {
+    /// `serif`.
+    Serif,
+    /// `sans-serif`.
+    SansSerif,
+    /// `monospace`.
+    Monospace,
+    /// `cursive`.
+    Cursive,
+    /// `fantasy`.
+    Fantasy,
+    /// `system-ui`.
+    SystemUi,
+    /// `ui-serif`.
+    UiSerif,
+    /// `ui-sans-serif`.
+    UiSansSerif,
+    /// `ui-monospace`.
+    UiMonospace,
+    /// `ui-rounded`.
+    UiRounded,
+    /// `emoji`.
+    Emoji,
+    /// `math`.
+    Math,
+    /// `fangsong`.
+    Fangsong,
+}
+
+/// One font family entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FontFamily {
+    /// A concrete family name.
+    Named(String),
+    /// A generic family keyword.
+    Generic(GenericFamily),
+}
+
+/// Computed font style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FontStyle {
+    /// `normal`.
+    Normal,
+    /// `italic`.
+    Italic,
+    /// `oblique`.
+    Oblique,
+}
+
+/// Computed text alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextAlign {
+    /// `start`.
+    Start,
+    /// `end`.
+    End,
+    /// `left`.
+    Left,
+    /// `right`.
+    Right,
+    /// `center`.
+    Center,
+    /// `justify`.
+    Justify,
+}
+
+/// Computed display type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Display {
+    /// `none`.
+    None,
+    /// `inline`.
+    Inline,
+    /// `block`.
+    Block,
+    /// `inline-block`.
+    InlineBlock,
+    /// `flex`.
+    Flex,
+    /// `grid`.
+    Grid,
+}
+
+/// Computed border line style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BorderStyle {
+    /// `none`.
+    None,
+    /// `hidden`.
+    Hidden,
+    /// `dotted`.
+    Dotted,
+    /// `dashed`.
+    Dashed,
+    /// `solid`.
+    Solid,
+    /// `double`.
+    Double,
+    /// `groove`.
+    Groove,
+    /// `ridge`.
+    Ridge,
+    /// `inset`.
+    Inset,
+    /// `outset`.
+    Outset,
+}
+
+impl BorderStyle {
+    fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "none" => Some(Self::None),
+            "hidden" => Some(Self::Hidden),
+            "dotted" => Some(Self::Dotted),
+            "dashed" => Some(Self::Dashed),
+            "solid" => Some(Self::Solid),
+            "double" => Some(Self::Double),
+            "groove" => Some(Self::Groove),
+            "ridge" => Some(Self::Ridge),
+            "inset" => Some(Self::Inset),
+            "outset" => Some(Self::Outset),
+            _ => None,
+        }
+    }
+}
+
+/// Absolute font-size keywords with this engine's documented scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AbsoluteFontSize {
+    /// `xx-small` (9px).
+    XxSmall,
+    /// `x-small` (10px).
+    XSmall,
+    /// `small` (13px).
+    Small,
+    /// `medium` (16px).
+    Medium,
+    /// `large` (18px).
+    Large,
+    /// `x-large` (24px).
+    XLarge,
+    /// `xx-large` (32px).
+    XxLarge,
+    /// `xxx-large` (48px).
+    XxxLarge,
+}
+
+impl AbsoluteFontSize {
+    /// Resolves the keyword using this engine's fixed 16px medium scale.
+    #[must_use]
+    pub const fn px(self) -> f32 {
+        match self {
+            Self::XxSmall => 9.0,
+            Self::XSmall => 10.0,
+            Self::Small => 13.0,
+            Self::Medium => 16.0,
+            Self::Large => 18.0,
+            Self::XLarge => 24.0,
+            Self::XxLarge => 32.0,
+            Self::XxxLarge => 48.0,
+        }
+    }
+}
+
+/// Specified font size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpecifiedFontSize {
+    /// Length value.
+    Length(Length),
+    /// Percentage of parent font size.
+    Percent(f32),
+    /// Absolute keyword.
+    Absolute(AbsoluteFontSize),
+    /// `smaller` relative keyword.
+    Smaller,
+    /// `larger` relative keyword.
+    Larger,
+}
+
+/// Specified font weight.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpecifiedFontWeight {
+    /// Numeric weight in `1..=1000`.
+    Number(f32),
+    /// Relative bolder.
+    Bolder,
+    /// Relative lighter.
+    Lighter,
+}
+
+/// Specified border width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpecifiedBorderWidth {
+    /// `thin` (1px).
+    Thin,
+    /// `medium` (3px).
+    Medium,
+    /// `thick` (5px).
+    Thick,
+    /// Non-negative length.
+    Length(Length),
+}
+
+impl SpecifiedBorderWidth {
+    /// Resolves keyword or length to CSS pixels.
+    #[must_use]
+    pub fn resolve_px(self, font_size: f32, root_font_size: f32) -> f32 {
+        match self {
+            Self::Thin => 1.0,
+            Self::Medium => MEDIUM_BORDER_WIDTH,
+            Self::Thick => 5.0,
+            Self::Length(length) => length.resolve_px(font_size, root_font_size),
+        }
+    }
+}
+
+/// All longhand properties supported in Phase 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LonghandProperty {
+    /// `color`.
+    Color,
+    /// `background-color`.
+    BackgroundColor,
+    /// `font-family`.
+    FontFamily,
+    /// `font-size`.
+    FontSize,
+    /// `font-weight`.
+    FontWeight,
+    /// `font-style`.
+    FontStyle,
+    /// `text-align`.
+    TextAlign,
+    /// `display`.
+    Display,
+    /// `width`.
+    Width,
+    /// `height`.
+    Height,
+    /// `margin-top`.
+    MarginTop,
+    /// `margin-right`.
+    MarginRight,
+    /// `margin-bottom`.
+    MarginBottom,
+    /// `margin-left`.
+    MarginLeft,
+    /// `padding-top`.
+    PaddingTop,
+    /// `padding-right`.
+    PaddingRight,
+    /// `padding-bottom`.
+    PaddingBottom,
+    /// `padding-left`.
+    PaddingLeft,
+    /// `border-top-width`.
+    BorderTopWidth,
+    /// `border-right-width`.
+    BorderRightWidth,
+    /// `border-bottom-width`.
+    BorderBottomWidth,
+    /// `border-left-width`.
+    BorderLeftWidth,
+    /// `border-top-style`.
+    BorderTopStyle,
+    /// `border-right-style`.
+    BorderRightStyle,
+    /// `border-bottom-style`.
+    BorderBottomStyle,
+    /// `border-left-style`.
+    BorderLeftStyle,
+    /// `border-top-color`.
+    BorderTopColor,
+    /// `border-right-color`.
+    BorderRightColor,
+    /// `border-bottom-color`.
+    BorderBottomColor,
+    /// `border-left-color`.
+    BorderLeftColor,
+}
+
+impl LonghandProperty {
+    /// All longhands in canonical declaration order.
+    pub const ALL: [Self; 30] = [
+        Self::Color,
+        Self::BackgroundColor,
+        Self::FontFamily,
+        Self::FontSize,
+        Self::FontWeight,
+        Self::FontStyle,
+        Self::TextAlign,
+        Self::Display,
+        Self::Width,
+        Self::Height,
+        Self::MarginTop,
+        Self::MarginRight,
+        Self::MarginBottom,
+        Self::MarginLeft,
+        Self::PaddingTop,
+        Self::PaddingRight,
+        Self::PaddingBottom,
+        Self::PaddingLeft,
+        Self::BorderTopWidth,
+        Self::BorderRightWidth,
+        Self::BorderBottomWidth,
+        Self::BorderLeftWidth,
+        Self::BorderTopStyle,
+        Self::BorderRightStyle,
+        Self::BorderBottomStyle,
+        Self::BorderLeftStyle,
+        Self::BorderTopColor,
+        Self::BorderRightColor,
+        Self::BorderBottomColor,
+        Self::BorderLeftColor,
+    ];
+
+    /// Returns the CSS property name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Color => "color",
+            Self::BackgroundColor => "background-color",
+            Self::FontFamily => "font-family",
+            Self::FontSize => "font-size",
+            Self::FontWeight => "font-weight",
+            Self::FontStyle => "font-style",
+            Self::TextAlign => "text-align",
+            Self::Display => "display",
+            Self::Width => "width",
+            Self::Height => "height",
+            Self::MarginTop => "margin-top",
+            Self::MarginRight => "margin-right",
+            Self::MarginBottom => "margin-bottom",
+            Self::MarginLeft => "margin-left",
+            Self::PaddingTop => "padding-top",
+            Self::PaddingRight => "padding-right",
+            Self::PaddingBottom => "padding-bottom",
+            Self::PaddingLeft => "padding-left",
+            Self::BorderTopWidth => "border-top-width",
+            Self::BorderRightWidth => "border-right-width",
+            Self::BorderBottomWidth => "border-bottom-width",
+            Self::BorderLeftWidth => "border-left-width",
+            Self::BorderTopStyle => "border-top-style",
+            Self::BorderRightStyle => "border-right-style",
+            Self::BorderBottomStyle => "border-bottom-style",
+            Self::BorderLeftStyle => "border-left-style",
+            Self::BorderTopColor => "border-top-color",
+            Self::BorderRightColor => "border-right-color",
+            Self::BorderBottomColor => "border-bottom-color",
+            Self::BorderLeftColor => "border-left-color",
+        }
+    }
+
+    /// Returns true for inherited properties.
+    #[must_use]
+    pub const fn is_inherited(self) -> bool {
+        matches!(
+            self,
+            Self::Color
+                | Self::FontFamily
+                | Self::FontSize
+                | Self::FontWeight
+                | Self::FontStyle
+                | Self::TextAlign
+        )
+    }
+
+    /// Returns the canonical index in [`Self::ALL`].
+    pub(crate) fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|property| *property == self)
+            .unwrap_or(0)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BorderOrBox {
+    Margin,
+    Padding,
+    BorderWidth,
+    BorderStyle,
+    BorderColor,
+}
+
+/// A specified longhand value after CSS-wide keyword and shorthand handling.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpecifiedValue {
+    /// CSS-wide keyword applicable to any property.
+    Wide(CssWideKeyword),
+    /// Color value for `color`, `background-color`, or border colors.
+    Color(SpecifiedColor),
+    /// Font family list.
+    FontFamily(Vec<FontFamily>),
+    /// Font size.
+    FontSize(SpecifiedFontSize),
+    /// Font weight.
+    FontWeight(SpecifiedFontWeight),
+    /// Font style.
+    FontStyle(FontStyle),
+    /// Text alignment.
+    TextAlign(TextAlign),
+    /// Display type.
+    Display(Display),
+    /// Width value.
+    Width(SpecifiedLengthPercentageAuto),
+    /// Height value.
+    Height(SpecifiedLengthPercentageAuto),
+    /// Margin side value.
+    Margin(SpecifiedLengthPercentageAuto),
+    /// Padding side value.
+    Padding(SpecifiedLengthPercentage),
+    /// Border width.
+    BorderWidth(SpecifiedBorderWidth),
+    /// Border style.
+    BorderStyle(BorderStyle),
+}
+
+/// Property parse failure category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclarationParseError {
+    /// Unknown or unimplemented property.
+    UnsupportedProperty,
+    /// Known property with an invalid or unsupported value.
+    InvalidValue,
+}
+
+fn trim_whitespace(mut values: &[ComponentValue]) -> &[ComponentValue] {
+    while values.first().is_some_and(ComponentValue::is_whitespace) {
+        values = &values[1..];
+    }
+    while values.last().is_some_and(ComponentValue::is_whitespace) {
+        values = &values[..values.len() - 1];
+    }
+    values
+}
+
+fn single_ident(values: &[ComponentValue]) -> Option<&str> {
+    match trim_whitespace(values) {
+        [ComponentValue::Token(TokenKind::Ident(name))] => Some(name),
+        _ => None,
+    }
+}
+
+fn css_wide(values: &[ComponentValue]) -> Option<CssWideKeyword> {
+    let name = single_ident(values)?;
+    if name.eq_ignore_ascii_case("inherit") {
+        Some(CssWideKeyword::Inherit)
+    } else if name.eq_ignore_ascii_case("initial") {
+        Some(CssWideKeyword::Initial)
+    } else if name.eq_ignore_ascii_case("unset") {
+        Some(CssWideKeyword::Unset)
+    } else {
+        None
+    }
+}
+
+fn single_component(values: &[ComponentValue]) -> Option<&ComponentValue> {
+    match trim_whitespace(values) {
+        [value] => Some(value),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_length_component(value: &ComponentValue) -> Option<Length> {
+    match value {
+        ComponentValue::Token(TokenKind::Number { value, .. }) if *value == 0.0 => {
+            Some(Length::new(0.0, LengthUnit::Px))
+        }
+        ComponentValue::Token(TokenKind::Dimension { value, unit, .. }) if value.is_finite() => {
+            let unit = match unit.to_ascii_lowercase().as_str() {
+                "px" => LengthUnit::Px,
+                "em" => LengthUnit::Em,
+                "rem" => LengthUnit::Rem,
+                "pt" => LengthUnit::Pt,
+                "pc" => LengthUnit::Pc,
+                "in" => LengthUnit::In,
+                "cm" => LengthUnit::Cm,
+                "mm" => LengthUnit::Mm,
+                "q" => LengthUnit::Q,
+                _ => return None,
+            };
+            Some(Length::new(*value as f32, unit))
+        }
+        _ => None,
+    }
+}
+
+fn parse_length_percentage_component(value: &ComponentValue) -> Option<SpecifiedLengthPercentage> {
+    match value {
+        ComponentValue::Token(TokenKind::Percentage { value, .. }) if value.is_finite() => {
+            Some(SpecifiedLengthPercentage::Percent(*value as f32))
+        }
+        _ => parse_length_component(value).map(SpecifiedLengthPercentage::Length),
+    }
+}
+
+pub(crate) fn parse_media_length(value: &ComponentValue) -> Option<f32> {
+    let length = parse_length_component(value)?;
+    if length.value < 0.0 {
+        return None;
+    }
+    Some(length.resolve_px(INITIAL_FONT_SIZE, INITIAL_FONT_SIZE))
+}
+
+fn parse_width_height_value(values: &[ComponentValue]) -> Option<SpecifiedLengthPercentageAuto> {
+    let value = single_component(values)?;
+    if let ComponentValue::Token(TokenKind::Ident(name)) = value {
+        if name.eq_ignore_ascii_case("auto") {
+            return Some(SpecifiedLengthPercentageAuto::Auto);
+        }
+        return None;
+    }
+    match parse_length_percentage_component(value)? {
+        SpecifiedLengthPercentage::Length(length) => {
+            if length.value < 0.0 {
+                None
+            } else {
+                Some(SpecifiedLengthPercentageAuto::Length(length))
+            }
+        }
+        SpecifiedLengthPercentage::Percent(percent) => {
+            if percent < 0.0 {
+                None
+            } else {
+                Some(SpecifiedLengthPercentageAuto::Percent(percent))
+            }
+        }
+    }
+}
+
+fn parse_margin_value(values: &[ComponentValue]) -> Option<SpecifiedLengthPercentageAuto> {
+    let value = single_component(values)?;
+    if let ComponentValue::Token(TokenKind::Ident(name)) = value {
+        if name.eq_ignore_ascii_case("auto") {
+            return Some(SpecifiedLengthPercentageAuto::Auto);
+        }
+        return None;
+    }
+    match parse_length_percentage_component(value)? {
+        SpecifiedLengthPercentage::Length(length) => {
+            Some(SpecifiedLengthPercentageAuto::Length(length))
+        }
+        SpecifiedLengthPercentage::Percent(percent) => {
+            Some(SpecifiedLengthPercentageAuto::Percent(percent))
+        }
+    }
+}
+
+fn parse_padding_value(values: &[ComponentValue]) -> Option<SpecifiedLengthPercentage> {
+    let value = single_component(values)?;
+    match parse_length_percentage_component(value)? {
+        SpecifiedLengthPercentage::Length(length) if length.value < 0.0 => None,
+        SpecifiedLengthPercentage::Percent(percent) if percent < 0.0 => None,
+        other => Some(other),
+    }
+}
+
+fn parse_border_width_value(values: &[ComponentValue]) -> Option<SpecifiedBorderWidth> {
+    let value = single_component(values)?;
+    if let ComponentValue::Token(TokenKind::Ident(name)) = value {
+        return match name.to_ascii_lowercase().as_str() {
+            "thin" => Some(SpecifiedBorderWidth::Thin),
+            "medium" => Some(SpecifiedBorderWidth::Medium),
+            "thick" => Some(SpecifiedBorderWidth::Thick),
+            _ => None,
+        };
+    }
+    let length = parse_length_component(value)?;
+    if length.value < 0.0 {
+        None
+    } else {
+        Some(SpecifiedBorderWidth::Length(length))
+    }
+}
+
+fn parse_border_style_value(values: &[ComponentValue]) -> Option<BorderStyle> {
+    let name = single_ident(values)?;
+    BorderStyle::parse(name)
+}
+
+fn parse_color_value(values: &[ComponentValue]) -> Option<SpecifiedColor> {
+    let value = single_component(values)?;
+    parse_color_component(value)
+}
+
+fn parse_color_component(value: &ComponentValue) -> Option<SpecifiedColor> {
+    match value {
+        ComponentValue::Token(TokenKind::Ident(name)) => {
+            let lower = name.to_ascii_lowercase();
+            if lower == "currentcolor" {
+                return Some(SpecifiedColor::CurrentColor);
+            }
+            named_color(&lower).map(SpecifiedColor::Color)
+        }
+        ComponentValue::Token(TokenKind::Hash { value, .. }) => {
+            parse_hex_color(value).map(SpecifiedColor::Color)
+        }
+        ComponentValue::Function { name, values } => {
+            let lower = name.to_ascii_lowercase();
+            match lower.as_str() {
+                "rgb" | "rgba" => parse_rgb_function(values),
+                "hsl" | "hsla" => parse_hsl_function(values),
+                _ => None,
+            }
+            .map(SpecifiedColor::Color)
+        }
+        _ => None,
+    }
+}
+
+fn named_color(name: &str) -> Option<Color> {
+    let (r, g, b, a) = match name {
+        "transparent" => (0, 0, 0, 0.0),
+        "black" => (0, 0, 0, 1.0),
+        "silver" => (192, 192, 192, 1.0),
+        "gray" | "grey" => (128, 128, 128, 1.0),
+        "white" => (255, 255, 255, 1.0),
+        "maroon" => (128, 0, 0, 1.0),
+        "red" => (255, 0, 0, 1.0),
+        "purple" => (128, 0, 128, 1.0),
+        "fuchsia" | "magenta" => (255, 0, 255, 1.0),
+        "green" => (0, 128, 0, 1.0),
+        "lime" => (0, 255, 0, 1.0),
+        "olive" => (128, 128, 0, 1.0),
+        "yellow" => (255, 255, 0, 1.0),
+        "navy" => (0, 0, 128, 1.0),
+        "blue" => (0, 0, 255, 1.0),
+        "teal" => (0, 128, 128, 1.0),
+        "aqua" | "cyan" => (0, 255, 255, 1.0),
+        "orange" => (255, 165, 0, 1.0),
+        "rebeccapurple" => (102, 51, 153, 1.0),
+        _ => return None,
+    };
+    Some(Color::rgba(r, g, b, a))
+}
+
+fn parse_hex_color(raw: &str) -> Option<Color> {
+    if !raw.is_ascii() || !raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let digit = |ch: u8| -> u8 {
+        match ch {
+            b'0'..=b'9' => ch - b'0',
+            b'a'..=b'f' => ch - b'a' + 10,
+            b'A'..=b'F' => ch - b'A' + 10,
+            _ => 0,
+        }
+    };
+    let bytes = raw.as_bytes();
+    let (red, green, blue, alpha) = match bytes.len() {
+        3 => (
+            digit(bytes[0]) * 17,
+            digit(bytes[1]) * 17,
+            digit(bytes[2]) * 17,
+            1.0,
+        ),
+        4 => (
+            digit(bytes[0]) * 17,
+            digit(bytes[1]) * 17,
+            digit(bytes[2]) * 17,
+            f32::from(digit(bytes[3]) * 17) / 255.0,
+        ),
+        6 => (
+            digit(bytes[0]) * 16 + digit(bytes[1]),
+            digit(bytes[2]) * 16 + digit(bytes[3]),
+            digit(bytes[4]) * 16 + digit(bytes[5]),
+            1.0,
+        ),
+        8 => (
+            digit(bytes[0]) * 16 + digit(bytes[1]),
+            digit(bytes[2]) * 16 + digit(bytes[3]),
+            digit(bytes[4]) * 16 + digit(bytes[5]),
+            f32::from(digit(bytes[6]) * 16 + digit(bytes[7])) / 255.0,
+        ),
+        _ => return None,
+    };
+    Some(Color::rgba(red, green, blue, alpha))
+}
+
+#[derive(Clone, Copy)]
+enum ColorValueToken<'a> {
+    Number(f64),
+    Percentage(f64),
+    Dimension(f64, &'a str),
+}
+
+enum ColorItem<'a> {
+    Value(ColorValueToken<'a>),
+    Comma,
+    Slash,
+    Whitespace,
+}
+
+fn flatten_color_items(values: &[ComponentValue]) -> Option<Vec<ColorItem<'_>>> {
+    let mut items = Vec::new();
+    for value in values {
+        match value {
+            ComponentValue::Token(TokenKind::Whitespace) => items.push(ColorItem::Whitespace),
+            ComponentValue::Token(TokenKind::Comma) => items.push(ColorItem::Comma),
+            ComponentValue::Token(TokenKind::Delim('/')) => items.push(ColorItem::Slash),
+            ComponentValue::Token(TokenKind::Number { value, .. }) if value.is_finite() => {
+                items.push(ColorItem::Value(ColorValueToken::Number(*value)));
+            }
+            ComponentValue::Token(TokenKind::Percentage { value, .. }) if value.is_finite() => {
+                items.push(ColorItem::Value(ColorValueToken::Percentage(*value)));
+            }
+            ComponentValue::Token(TokenKind::Dimension { value, unit, .. })
+                if value.is_finite() =>
+            {
+                items.push(ColorItem::Value(ColorValueToken::Dimension(*value, unit)));
+            }
+            _ => return None,
+        }
+    }
+    Some(items)
+}
+
+fn parse_color_arguments<'a>(
+    values: &'a [ComponentValue],
+) -> Option<(
+    Vec<ColorValueToken<'a>>,
+    Option<ColorValueToken<'a>>,
+    &'static str,
+)> {
+    let items = flatten_color_items(values)?;
+    let has_comma = items.iter().any(|item| matches!(item, ColorItem::Comma));
+    if has_comma {
+        let mut segments: Vec<Vec<ColorValueToken<'a>>> = vec![Vec::new()];
+        for item in items {
+            match item {
+                ColorItem::Comma => segments.push(Vec::new()),
+                ColorItem::Whitespace => {}
+                ColorItem::Slash => return None,
+                ColorItem::Value(value) => segments.last_mut()?.push(value),
+            }
+        }
+        if segments.len() != 3 && segments.len() != 4 {
+            return None;
+        }
+        let mut values_out = Vec::with_capacity(segments.len());
+        for segment in segments {
+            if segment.len() != 1 {
+                return None;
+            }
+            values_out.push(segment[0]);
+        }
+        let alpha = if values_out.len() == 4 {
+            Some(values_out.pop()?)
+        } else {
+            None
+        };
+        Some((values_out, alpha, "comma"))
+    } else {
+        let mut channels = Vec::with_capacity(3);
+        let mut alpha = None;
+        let mut saw_slash = false;
+        let mut whitespace = false;
+        let mut last_was_value = false;
+        for item in items {
+            match item {
+                ColorItem::Whitespace => {
+                    whitespace = true;
+                }
+                ColorItem::Comma => return None,
+                ColorItem::Slash => {
+                    if saw_slash || channels.len() != 3 {
+                        return None;
+                    }
+                    saw_slash = true;
+                    whitespace = false;
+                    last_was_value = false;
+                }
+                ColorItem::Value(value) => {
+                    if saw_slash {
+                        if alpha.is_some() || whitespace && last_was_value {
+                            return None;
+                        }
+                        alpha = Some(value);
+                    } else {
+                        if channels.len() >= 3 {
+                            return None;
+                        }
+                        if last_was_value && !whitespace {
+                            return None;
+                        }
+                        channels.push(value);
+                    }
+                    whitespace = false;
+                    last_was_value = true;
+                }
+            }
+        }
+        if saw_slash && alpha.is_none() {
+            return None;
+        }
+        if channels.len() != 3 {
+            return None;
+        }
+        Some((channels, alpha, "modern"))
+    }
+}
+
+fn channel_to_u8(value: ColorValueToken<'_>) -> Option<u8> {
+    let number = match value {
+        ColorValueToken::Number(value) => value.clamp(0.0, 255.0),
+        ColorValueToken::Percentage(value) => value.clamp(0.0, 100.0) * 255.0 / 100.0,
+        ColorValueToken::Dimension(..) => return None,
+    };
+    Some(number.round() as u8)
+}
+
+fn alpha_to_f32(value: Option<ColorValueToken<'_>>) -> Option<f32> {
+    let Some(value) = value else {
+        return Some(1.0);
+    };
+    let alpha = match value {
+        ColorValueToken::Number(value) => value.clamp(0.0, 1.0),
+        ColorValueToken::Percentage(value) => value.clamp(0.0, 100.0) / 100.0,
+        ColorValueToken::Dimension(..) => return None,
+    };
+    Some(alpha as f32)
+}
+
+fn parse_rgb_function(values: &[ComponentValue]) -> Option<Color> {
+    let (channels, alpha, _) = parse_color_arguments(values)?;
+    let red = channel_to_u8(channels[0])?;
+    let green = channel_to_u8(channels[1])?;
+    let blue = channel_to_u8(channels[2])?;
+    let alpha = alpha_to_f32(alpha)?;
+    Some(Color::rgba(red, green, blue, alpha))
+}
+
+fn hue_degrees(value: ColorValueToken<'_>) -> Option<f32> {
+    let degrees = match value {
+        ColorValueToken::Number(value) => value as f32,
+        ColorValueToken::Dimension(value, unit) => {
+            let factor = match unit.to_ascii_lowercase().as_str() {
+                "deg" => 1.0,
+                "grad" => 0.9,
+                "rad" => 180.0 / std::f32::consts::PI,
+                "turn" => 360.0,
+                _ => return None,
+            };
+            value as f32 * factor
+        }
+        ColorValueToken::Percentage(_) => return None,
+    };
+    if !degrees.is_finite() {
+        return None;
+    }
+    let normalized = degrees.rem_euclid(360.0);
+    Some(normalized)
+}
+
+fn percentage_unit(value: ColorValueToken<'_>) -> Option<f32> {
+    match value {
+        ColorValueToken::Percentage(value) => Some((value as f32).clamp(0.0, 100.0)),
+        _ => None,
+    }
+}
+
+fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> (u8, u8, u8) {
+    let s = saturation / 100.0;
+    let l = lightness / 100.0;
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let h_prime = hue / 60.0;
+    let x = c * (1.0 - ((h_prime % 2.0) - 1.0).abs());
+    let (r1, g1, b1) = match h_prime {
+        h if h < 1.0 => (c, x, 0.0),
+        h if h < 2.0 => (x, c, 0.0),
+        h if h < 3.0 => (0.0, c, x),
+        h if h < 4.0 => (0.0, x, c),
+        h if h < 5.0 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    let convert = |value: f32| ((value + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    (convert(r1), convert(g1), convert(b1))
+}
+
+fn parse_hsl_function(values: &[ComponentValue]) -> Option<Color> {
+    let (channels, alpha, _) = parse_color_arguments(values)?;
+    let hue = hue_degrees(channels[0])?;
+    let saturation = percentage_unit(channels[1])?;
+    let lightness = percentage_unit(channels[2])?;
+    let alpha = alpha_to_f32(alpha)?;
+    let (red, green, blue) = hsl_to_rgb(hue, saturation, lightness);
+    Some(Color::rgba(red, green, blue, alpha))
+}
+
+fn parse_font_family(values: &[ComponentValue]) -> Option<Vec<FontFamily>> {
+    let values = trim_whitespace(values);
+    if values.is_empty() {
+        return None;
+    }
+    let mut segments: Vec<&[ComponentValue]> = Vec::new();
+    let mut start = 0usize;
+    for (index, value) in values.iter().enumerate() {
+        if matches!(value, ComponentValue::Token(TokenKind::Comma)) {
+            segments.push(&values[start..index]);
+            start = index + 1;
+        }
+    }
+    segments.push(&values[start..]);
+    let mut families = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let segment = trim_whitespace(segment);
+        if segment.is_empty() {
+            return None;
+        }
+        if let [ComponentValue::Token(TokenKind::String(name))] = segment {
+            families.push(FontFamily::Named(name.clone()));
+            continue;
+        }
+        let mut words = Vec::new();
+        let mut expect_word = true;
+        for value in segment {
+            match value {
+                ComponentValue::Token(TokenKind::Whitespace) => {
+                    if !expect_word {
+                        expect_word = true;
+                    }
+                }
+                ComponentValue::Token(TokenKind::Ident(word)) if expect_word => {
+                    words.push(word.clone());
+                    expect_word = false;
+                }
+                _ => return None,
+            }
+        }
+        if words.is_empty() {
+            return None;
+        }
+        if words.len() == 1 {
+            let lower = words[0].to_ascii_lowercase();
+            if let Some(generic) = generic_family(&lower) {
+                families.push(FontFamily::Generic(generic));
+                continue;
+            }
+            if matches!(
+                lower.as_str(),
+                "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+            ) {
+                return None;
+            }
+            families.push(FontFamily::Named(words.remove(0)));
+        } else {
+            for word in &words {
+                let lower = word.to_ascii_lowercase();
+                if generic_family(&lower).is_some()
+                    || matches!(
+                        lower.as_str(),
+                        "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+                    )
+                {
+                    return None;
+                }
+            }
+            families.push(FontFamily::Named(words.join(" ")));
+        }
+    }
+    Some(families)
+}
+
+fn generic_family(name: &str) -> Option<GenericFamily> {
+    Some(match name {
+        "serif" => GenericFamily::Serif,
+        "sans-serif" => GenericFamily::SansSerif,
+        "monospace" => GenericFamily::Monospace,
+        "cursive" => GenericFamily::Cursive,
+        "fantasy" => GenericFamily::Fantasy,
+        "system-ui" => GenericFamily::SystemUi,
+        "ui-serif" => GenericFamily::UiSerif,
+        "ui-sans-serif" => GenericFamily::UiSansSerif,
+        "ui-monospace" => GenericFamily::UiMonospace,
+        "ui-rounded" => GenericFamily::UiRounded,
+        "emoji" => GenericFamily::Emoji,
+        "math" => GenericFamily::Math,
+        "fangsong" => GenericFamily::Fangsong,
+        _ => return None,
+    })
+}
+
+fn parse_font_size(values: &[ComponentValue]) -> Option<SpecifiedFontSize> {
+    let value = single_component(values)?;
+    if let ComponentValue::Token(TokenKind::Ident(name)) = value {
+        return match name.to_ascii_lowercase().as_str() {
+            "xx-small" => Some(SpecifiedFontSize::Absolute(AbsoluteFontSize::XxSmall)),
+            "x-small" => Some(SpecifiedFontSize::Absolute(AbsoluteFontSize::XSmall)),
+            "small" => Some(SpecifiedFontSize::Absolute(AbsoluteFontSize::Small)),
+            "medium" => Some(SpecifiedFontSize::Absolute(AbsoluteFontSize::Medium)),
+            "large" => Some(SpecifiedFontSize::Absolute(AbsoluteFontSize::Large)),
+            "x-large" => Some(SpecifiedFontSize::Absolute(AbsoluteFontSize::XLarge)),
+            "xx-large" => Some(SpecifiedFontSize::Absolute(AbsoluteFontSize::XxLarge)),
+            "xxx-large" => Some(SpecifiedFontSize::Absolute(AbsoluteFontSize::XxxLarge)),
+            "smaller" => Some(SpecifiedFontSize::Smaller),
+            "larger" => Some(SpecifiedFontSize::Larger),
+            _ => None,
+        };
+    }
+    match value {
+        ComponentValue::Token(TokenKind::Percentage { value, .. }) if value.is_finite() => {
+            if *value < 0.0 {
+                None
+            } else {
+                Some(SpecifiedFontSize::Percent(*value as f32))
+            }
+        }
+        _ => {
+            let length = parse_length_component(value)?;
+            if length.value < 0.0 {
+                None
+            } else {
+                Some(SpecifiedFontSize::Length(length))
+            }
+        }
+    }
+}
+
+fn parse_font_weight(values: &[ComponentValue]) -> Option<SpecifiedFontWeight> {
+    let value = single_component(values)?;
+    match value {
+        ComponentValue::Token(TokenKind::Ident(name)) => match name.to_ascii_lowercase().as_str() {
+            "normal" => Some(SpecifiedFontWeight::Number(400.0)),
+            "bold" => Some(SpecifiedFontWeight::Number(700.0)),
+            "bolder" => Some(SpecifiedFontWeight::Bolder),
+            "lighter" => Some(SpecifiedFontWeight::Lighter),
+            _ => None,
+        },
+        ComponentValue::Token(TokenKind::Number { value, .. })
+            if value.is_finite() && (1.0..=1000.0).contains(value) =>
+        {
+            Some(SpecifiedFontWeight::Number(*value as f32))
+        }
+        _ => None,
+    }
+}
+
+fn parse_font_style(values: &[ComponentValue]) -> Option<FontStyle> {
+    match single_ident(values)?.to_ascii_lowercase().as_str() {
+        "normal" => Some(FontStyle::Normal),
+        "italic" => Some(FontStyle::Italic),
+        "oblique" => Some(FontStyle::Oblique),
+        _ => None,
+    }
+}
+
+fn parse_text_align(values: &[ComponentValue]) -> Option<TextAlign> {
+    match single_ident(values)?.to_ascii_lowercase().as_str() {
+        "start" => Some(TextAlign::Start),
+        "end" => Some(TextAlign::End),
+        "left" => Some(TextAlign::Left),
+        "right" => Some(TextAlign::Right),
+        "center" => Some(TextAlign::Center),
+        "justify" => Some(TextAlign::Justify),
+        _ => None,
+    }
+}
+
+fn parse_display(values: &[ComponentValue]) -> Option<Display> {
+    match single_ident(values)?.to_ascii_lowercase().as_str() {
+        "none" => Some(Display::None),
+        "inline" => Some(Display::Inline),
+        "block" => Some(Display::Block),
+        "inline-block" => Some(Display::InlineBlock),
+        "flex" => Some(Display::Flex),
+        "grid" => Some(Display::Grid),
+        _ => None,
+    }
+}
+
+fn non_whitespace(values: &[ComponentValue]) -> Vec<&ComponentValue> {
+    values
+        .iter()
+        .filter(|value| !value.is_whitespace())
+        .collect()
+}
+
+fn parse_box_shorthand<T: Copy>(
+    values: &[ComponentValue],
+    parse_one: impl Fn(&[ComponentValue]) -> Option<T>,
+) -> Option<[T; 4]> {
+    let components = non_whitespace(trim_whitespace(values));
+    if components.is_empty() || components.len() > 4 {
+        return None;
+    }
+    let mut parsed = Vec::with_capacity(components.len());
+    for component in components {
+        parsed.push(parse_one(std::slice::from_ref(component))?);
+    }
+    let sides = Sides::<T>::from_shorthand(&parsed)?;
+    Some([sides.top, sides.right, sides.bottom, sides.left])
+}
+
+fn border_shorthand_values(
+    values: &[ComponentValue],
+) -> Option<(SpecifiedValue, SpecifiedValue, SpecifiedValue)> {
+    let components = non_whitespace(trim_whitespace(values));
+    if components.is_empty() || components.len() > 3 {
+        return None;
+    }
+    let mut width: Option<SpecifiedValue> = None;
+    let mut style: Option<SpecifiedValue> = None;
+    let mut color: Option<SpecifiedValue> = None;
+    for component in components {
+        let one = std::slice::from_ref(component);
+        if style.is_none()
+            && let Some(parsed) = parse_border_style_value(one)
+        {
+            style = Some(SpecifiedValue::BorderStyle(parsed));
+            continue;
+        }
+        if width.is_none()
+            && let Some(parsed) = parse_border_width_value(one)
+        {
+            width = Some(SpecifiedValue::BorderWidth(parsed));
+            continue;
+        }
+        if color.is_none()
+            && let Some(parsed) = parse_color_value(one)
+        {
+            color = Some(SpecifiedValue::Color(parsed));
+            continue;
+        }
+        return None;
+    }
+    Some((
+        width.unwrap_or(SpecifiedValue::Wide(CssWideKeyword::Initial)),
+        style.unwrap_or(SpecifiedValue::Wide(CssWideKeyword::Initial)),
+        color.unwrap_or(SpecifiedValue::Wide(CssWideKeyword::Initial)),
+    ))
+}
+
+fn side_longhands(
+    base: BorderOrBox,
+    values: [SpecifiedValue; 4],
+) -> Vec<(LonghandProperty, SpecifiedValue)> {
+    let [top, right, bottom, left] = values;
+    let properties = match base {
+        BorderOrBox::Margin => [
+            LonghandProperty::MarginTop,
+            LonghandProperty::MarginRight,
+            LonghandProperty::MarginBottom,
+            LonghandProperty::MarginLeft,
+        ],
+        BorderOrBox::Padding => [
+            LonghandProperty::PaddingTop,
+            LonghandProperty::PaddingRight,
+            LonghandProperty::PaddingBottom,
+            LonghandProperty::PaddingLeft,
+        ],
+        BorderOrBox::BorderWidth => [
+            LonghandProperty::BorderTopWidth,
+            LonghandProperty::BorderRightWidth,
+            LonghandProperty::BorderBottomWidth,
+            LonghandProperty::BorderLeftWidth,
+        ],
+        BorderOrBox::BorderStyle => [
+            LonghandProperty::BorderTopStyle,
+            LonghandProperty::BorderRightStyle,
+            LonghandProperty::BorderBottomStyle,
+            LonghandProperty::BorderLeftStyle,
+        ],
+        BorderOrBox::BorderColor => [
+            LonghandProperty::BorderTopColor,
+            LonghandProperty::BorderRightColor,
+            LonghandProperty::BorderBottomColor,
+            LonghandProperty::BorderLeftColor,
+        ],
+    };
+    properties
+        .into_iter()
+        .zip([top, right, bottom, left])
+        .collect()
+}
+
+fn wide_for_properties(
+    properties: &[LonghandProperty],
+    keyword: CssWideKeyword,
+) -> Vec<(LonghandProperty, SpecifiedValue)> {
+    properties
+        .iter()
+        .map(|property| (*property, SpecifiedValue::Wide(keyword)))
+        .collect()
+}
+
+/// Parses one declaration property name and value into one or more longhand
+/// values. Shorthands expand here; `!important` is handled by the caller.
+pub fn parse_property_value(
+    property_name: &str,
+    raw_value: &[ComponentValue],
+) -> Result<Vec<(LonghandProperty, SpecifiedValue)>, DeclarationParseError> {
+    let lower = property_name.to_ascii_lowercase();
+    let value = trim_whitespace(raw_value);
+    let wide = css_wide(value);
+    let single = |property: LonghandProperty,
+                  parsed: Option<SpecifiedValue>|
+     -> Result<Vec<(LonghandProperty, SpecifiedValue)>, DeclarationParseError> {
+        if let Some(keyword) = wide {
+            return Ok(vec![(property, SpecifiedValue::Wide(keyword))]);
+        }
+        parsed
+            .map(|parsed| vec![(property, parsed)])
+            .ok_or(DeclarationParseError::InvalidValue)
+    };
+    match lower.as_str() {
+        "color" => single(
+            LonghandProperty::Color,
+            parse_color_value(value).map(SpecifiedValue::Color),
+        ),
+        "background-color" => single(
+            LonghandProperty::BackgroundColor,
+            parse_color_value(value).map(SpecifiedValue::Color),
+        ),
+        "font-family" => single(
+            LonghandProperty::FontFamily,
+            parse_font_family(value).map(SpecifiedValue::FontFamily),
+        ),
+        "font-size" => single(
+            LonghandProperty::FontSize,
+            parse_font_size(value).map(SpecifiedValue::FontSize),
+        ),
+        "font-weight" => single(
+            LonghandProperty::FontWeight,
+            parse_font_weight(value).map(SpecifiedValue::FontWeight),
+        ),
+        "font-style" => single(
+            LonghandProperty::FontStyle,
+            parse_font_style(value).map(SpecifiedValue::FontStyle),
+        ),
+        "text-align" => single(
+            LonghandProperty::TextAlign,
+            parse_text_align(value).map(SpecifiedValue::TextAlign),
+        ),
+        "display" => single(
+            LonghandProperty::Display,
+            parse_display(value).map(SpecifiedValue::Display),
+        ),
+        "width" => single(
+            LonghandProperty::Width,
+            parse_width_height_value(value).map(SpecifiedValue::Width),
+        ),
+        "height" => single(
+            LonghandProperty::Height,
+            parse_width_height_value(value).map(SpecifiedValue::Height),
+        ),
+        "margin" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[
+                        LonghandProperty::MarginTop,
+                        LonghandProperty::MarginRight,
+                        LonghandProperty::MarginBottom,
+                        LonghandProperty::MarginLeft,
+                    ],
+                    keyword,
+                ));
+            }
+            let values = parse_box_shorthand(value, parse_margin_value)
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(side_longhands(
+                BorderOrBox::Margin,
+                values.map(SpecifiedValue::Margin),
+            ))
+        }
+        "margin-top" => single(
+            LonghandProperty::MarginTop,
+            parse_margin_value(value).map(SpecifiedValue::Margin),
+        ),
+        "margin-right" => single(
+            LonghandProperty::MarginRight,
+            parse_margin_value(value).map(SpecifiedValue::Margin),
+        ),
+        "margin-bottom" => single(
+            LonghandProperty::MarginBottom,
+            parse_margin_value(value).map(SpecifiedValue::Margin),
+        ),
+        "margin-left" => single(
+            LonghandProperty::MarginLeft,
+            parse_margin_value(value).map(SpecifiedValue::Margin),
+        ),
+        "padding" => {
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(
+                    &[
+                        LonghandProperty::PaddingTop,
+                        LonghandProperty::PaddingRight,
+                        LonghandProperty::PaddingBottom,
+                        LonghandProperty::PaddingLeft,
+                    ],
+                    keyword,
+                ));
+            }
+            let values = parse_box_shorthand(value, parse_padding_value)
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(side_longhands(
+                BorderOrBox::Padding,
+                values.map(SpecifiedValue::Padding),
+            ))
+        }
+        "padding-top" => single(
+            LonghandProperty::PaddingTop,
+            parse_padding_value(value).map(SpecifiedValue::Padding),
+        ),
+        "padding-right" => single(
+            LonghandProperty::PaddingRight,
+            parse_padding_value(value).map(SpecifiedValue::Padding),
+        ),
+        "padding-bottom" => single(
+            LonghandProperty::PaddingBottom,
+            parse_padding_value(value).map(SpecifiedValue::Padding),
+        ),
+        "padding-left" => single(
+            LonghandProperty::PaddingLeft,
+            parse_padding_value(value).map(SpecifiedValue::Padding),
+        ),
+        "border" => {
+            if let Some(keyword) = wide {
+                let properties = [
+                    LonghandProperty::BorderTopWidth,
+                    LonghandProperty::BorderRightWidth,
+                    LonghandProperty::BorderBottomWidth,
+                    LonghandProperty::BorderLeftWidth,
+                    LonghandProperty::BorderTopStyle,
+                    LonghandProperty::BorderRightStyle,
+                    LonghandProperty::BorderBottomStyle,
+                    LonghandProperty::BorderLeftStyle,
+                    LonghandProperty::BorderTopColor,
+                    LonghandProperty::BorderRightColor,
+                    LonghandProperty::BorderBottomColor,
+                    LonghandProperty::BorderLeftColor,
+                ];
+                return Ok(wide_for_properties(&properties, keyword));
+            }
+            let (width, style, color) =
+                border_shorthand_values(value).ok_or(DeclarationParseError::InvalidValue)?;
+            let mut out = side_longhands(
+                BorderOrBox::BorderWidth,
+                [width.clone(), width.clone(), width.clone(), width],
+            );
+            out.extend(side_longhands(
+                BorderOrBox::BorderStyle,
+                [style.clone(), style.clone(), style.clone(), style],
+            ));
+            out.extend(side_longhands(
+                BorderOrBox::BorderColor,
+                [color.clone(), color.clone(), color.clone(), color],
+            ));
+            Ok(out)
+        }
+        "border-width" => {
+            let properties = [
+                LonghandProperty::BorderTopWidth,
+                LonghandProperty::BorderRightWidth,
+                LonghandProperty::BorderBottomWidth,
+                LonghandProperty::BorderLeftWidth,
+            ];
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(&properties, keyword));
+            }
+            let values = parse_box_shorthand(value, parse_border_width_value)
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(side_longhands(
+                BorderOrBox::BorderWidth,
+                [values[0], values[1], values[2], values[3]].map(SpecifiedValue::BorderWidth),
+            ))
+        }
+        "border-style" => {
+            let properties = [
+                LonghandProperty::BorderTopStyle,
+                LonghandProperty::BorderRightStyle,
+                LonghandProperty::BorderBottomStyle,
+                LonghandProperty::BorderLeftStyle,
+            ];
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(&properties, keyword));
+            }
+            let values = parse_box_shorthand(value, parse_border_style_value)
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(side_longhands(
+                BorderOrBox::BorderStyle,
+                values.map(SpecifiedValue::BorderStyle),
+            ))
+        }
+        "border-color" => {
+            let properties = [
+                LonghandProperty::BorderTopColor,
+                LonghandProperty::BorderRightColor,
+                LonghandProperty::BorderBottomColor,
+                LonghandProperty::BorderLeftColor,
+            ];
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(&properties, keyword));
+            }
+            let values = parse_box_shorthand(value, parse_color_value)
+                .ok_or(DeclarationParseError::InvalidValue)?;
+            Ok(side_longhands(
+                BorderOrBox::BorderColor,
+                values.map(SpecifiedValue::Color),
+            ))
+        }
+        "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            let (properties, side) = match lower.as_str() {
+                "border-top" => (
+                    [
+                        LonghandProperty::BorderTopWidth,
+                        LonghandProperty::BorderTopStyle,
+                        LonghandProperty::BorderTopColor,
+                    ],
+                    0usize,
+                ),
+                "border-right" => (
+                    [
+                        LonghandProperty::BorderRightWidth,
+                        LonghandProperty::BorderRightStyle,
+                        LonghandProperty::BorderRightColor,
+                    ],
+                    1,
+                ),
+                "border-bottom" => (
+                    [
+                        LonghandProperty::BorderBottomWidth,
+                        LonghandProperty::BorderBottomStyle,
+                        LonghandProperty::BorderBottomColor,
+                    ],
+                    2,
+                ),
+                _ => (
+                    [
+                        LonghandProperty::BorderLeftWidth,
+                        LonghandProperty::BorderLeftStyle,
+                        LonghandProperty::BorderLeftColor,
+                    ],
+                    3,
+                ),
+            };
+            if let Some(keyword) = wide {
+                return Ok(wide_for_properties(&properties, keyword));
+            }
+            let (width, style, color) =
+                border_shorthand_values(value).ok_or(DeclarationParseError::InvalidValue)?;
+            let _ = side;
+            Ok(vec![
+                (properties[0], width),
+                (properties[1], style),
+                (properties[2], color),
+            ])
+        }
+        "border-top-width" => single(
+            LonghandProperty::BorderTopWidth,
+            parse_border_width_value(value).map(SpecifiedValue::BorderWidth),
+        ),
+        "border-right-width" => single(
+            LonghandProperty::BorderRightWidth,
+            parse_border_width_value(value).map(SpecifiedValue::BorderWidth),
+        ),
+        "border-bottom-width" => single(
+            LonghandProperty::BorderBottomWidth,
+            parse_border_width_value(value).map(SpecifiedValue::BorderWidth),
+        ),
+        "border-left-width" => single(
+            LonghandProperty::BorderLeftWidth,
+            parse_border_width_value(value).map(SpecifiedValue::BorderWidth),
+        ),
+        "border-top-style" => single(
+            LonghandProperty::BorderTopStyle,
+            parse_border_style_value(value).map(SpecifiedValue::BorderStyle),
+        ),
+        "border-right-style" => single(
+            LonghandProperty::BorderRightStyle,
+            parse_border_style_value(value).map(SpecifiedValue::BorderStyle),
+        ),
+        "border-bottom-style" => single(
+            LonghandProperty::BorderBottomStyle,
+            parse_border_style_value(value).map(SpecifiedValue::BorderStyle),
+        ),
+        "border-left-style" => single(
+            LonghandProperty::BorderLeftStyle,
+            parse_border_style_value(value).map(SpecifiedValue::BorderStyle),
+        ),
+        "border-top-color" => single(
+            LonghandProperty::BorderTopColor,
+            parse_color_value(value).map(SpecifiedValue::Color),
+        ),
+        "border-right-color" => single(
+            LonghandProperty::BorderRightColor,
+            parse_color_value(value).map(SpecifiedValue::Color),
+        ),
+        "border-bottom-color" => single(
+            LonghandProperty::BorderBottomColor,
+            parse_color_value(value).map(SpecifiedValue::Color),
+        ),
+        "border-left-color" => single(
+            LonghandProperty::BorderLeftColor,
+            parse_color_value(value).map(SpecifiedValue::Color),
+        ),
+        _ => Err(DeclarationParseError::UnsupportedProperty),
+    }
+}

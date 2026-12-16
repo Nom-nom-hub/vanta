@@ -1,11 +1,11 @@
 # Performance Measurement
 
 Status date: 2026-12-16. This file records measured baseline results for the
-Phase 2 worktree (document-tagged 8-byte `NodeId`). No speedup claim is made;
-this is a measurement on one shared cloud VM. Numbers must not be extrapolated
-to other hardware.
+Phase 2 HTML/DOM worktree (document-tagged 8-byte `NodeId`) and the Phase 3
+CSS/style worktree. No speedup claim is made; these are measurements on one
+shared cloud VM. Numbers must not be extrapolated to other hardware.
 
-## Recorded run
+## Recorded Phase 2 run
 
 - **Git revision:** Phase 2 worktree based on `b01299c` (uncommitted changes at
   run time; `NodeId` packed into `NonZeroU64`)
@@ -81,10 +81,76 @@ before/after optimization measurement and no performance claim is made.
   the same harness and corpus, with before/after numbers and noise context,
   before it is called an improvement.
 
+## Phase 3 CSS/style measured run
+
+- **Git revision:** Phase 3 worktree on local `main` after the pushed Phase 2
+  commit `c33bd773128e0df6a31c903492ab9f40eaa8da44`; these are the final
+  recorded numbers from the Phase 3 benchmark run before the local Phase 3
+  commit.
+- **Date:** 2026-12-16
+- **Compiler:** `rustc 1.100.1 (20ddd0171 2026-11-25)` (cargo 1.100.1)
+- **Build profile:** `cargo bench` (`bench` profile, optimized, derived from
+  release)
+- **Machine:** AMD Ryzen 7 3800X 8-Core Processor, 2 logical CPUs exposed to the
+  VM; x86_64; Linux 7.0.0-38-generic; Ubuntu 24.04.5 LTS
+- **Command:** `cargo bench --bench phase3`
+- **Method:** single-threaded `std::time::Instant` harness in
+  `benches/phase3.rs` using only public APIs and `std::hint::black_box`.
+  Adaptive warmup selects a batch size so each timed sample covers at least
+  10 ms; 15 timed samples per workload; throughput uses median latency and
+  input bytes. Inputs are deterministic synthetic CSS/DOM fixtures generated
+  in the benchmark and checked with assertions before timing.
+- **Workloads:**
+  - `tokenize-tiny`: 70 B tiny stylesheet.
+  - `tokenize-medium`: 38,051 B generated stylesheet, 15,444 tokens (batch=32).
+  - `tokenize-malformed`: 6,510 B malformed stylesheet with recovery cases.
+  - `parse-syntax-medium`: CSS Syntax tokenizer + parser over the 38,051 B
+    stylesheet (`vanta_css::parse_stylesheet`), including result allocation and
+    drop.
+  - `parse-syntax-malformed`: syntax parse over the 6,510 B malformed input.
+  - `parse-style-medium`: `vanta_style::parse_stylesheet` over the 38,051 B
+    stylesheet (syntax parse, selector parsing, media/at-rule handling,
+    shorthand expansion, property value parsing).
+  - `style-tiny`: style computation on a 593 B stylesheet and 19 connected
+    elements (8 generated rules plus implied `html`/`head`/`body`).
+  - `style-medium`: style computation on a 13,837 B stylesheet and 387
+    connected elements (192 cards with child spans plus document elements).
+  - `style-inline-only`: style computation with an empty sheet on a 4-element
+    document carrying an inline `style` attribute.
+
+### Measured results (Phase 3)
+
+| Workload | Bytes | Median ns/op | Mean ns/op | Min ns/op | P95 ns/op | Median MiB/s | Batch | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `tokenize-tiny` | 70 | 968.3 | 980.4 | 948.9 | 1,072.5 | 68.94 | 16,384 | |
+| `tokenize-medium` | 38,051 | 609,484.3 | 613,088.0 | 600,931.1 | 648,284.0 | 59.54 | 32 | 15,444 tokens |
+| `tokenize-malformed` | 6,510 | 106,142.1 | 107,387.4 | 104,651.3 | 115,023.0 | 58.49 | 128 | |
+| `parse-syntax-medium` | 38,051 | 1,619,435.2 | 1,642,102.7 | 1,510,296.2 | 1,924,645.4 | 22.41 | 8 | |
+| `parse-syntax-malformed` | 6,510 | 315,839.0 | 395,736.2 | 302,231.2 | 770,700.0 | 19.66 | 32 | |
+| `parse-style-medium` | 38,051 | 2,484,289.6 | 2,491,736.5 | 2,386,465.8 | 2,589,137.2 | 14.61 | 8 | |
+| `style-tiny` | 593 | 13,684.3 | 14,334.5 | 13,339.6 | 20,378.3 | 41.33 | 1,024 | 19 elements |
+| `style-medium` | 13,837 | 1,742,036.5 | 1,763,301.1 | 1,712,727.8 | 2,059,014.4 | 7.58 | 8 | 387 elements |
+| `style-inline-only` | 80 | 3,162.7 | 3,561.8 | 3,105.4 | 5,513.4 | 24.12 | 4,096 | |
+
+Caveats and scope limits for this run:
+
+- These are one-run baseline numbers on a shared VM with two logical CPUs.
+  Run-to-run noise is significant; no speedup or comparison claim is made.
+- Style computation currently re-matches all rules against each connected
+  element and recomputes all styles from scratch. `style-medium` timing
+  includes that full scan; no invalidation cache or optimization is claimed.
+- Parse timings include allocation and dropping of result structures.
+  Memory/allocation counters, startup time, and idle CPU are not measured.
+- Inputs are synthetic and deterministic; real-world CSS/DOM corpora are not
+  benchmarked yet.
+- Any future optimizer must use the same harness and corpus with before/after
+  measurements recorded here before it is called an improvement.
+
 ## Reproduce
 
 ```sh
 cargo bench --bench phase1
+cargo bench --bench phase3
 ```
 
 The benchmark prints the CPU model, Rust version, logical CPU count, method,

@@ -19,12 +19,18 @@ only at the edges in later phases.
   interfaces, traversal, checked mutations, attributes/class list,
   document-tagged handles that reject foreign documents, HTML fragment
   parsing with `innerHTML`/`outerHTML`, and the event dispatch foundation.
-- **Phases 3–9 — CSS/style, layout, renderer, JavaScript, networking,
-  storage/browser, security/compatibility:** planned and not started. No empty
-  placeholder crates exist.
+- **Phase 3 — CSS/style:** implemented for the documented scope: custom CSS
+  Syntax 3 tokenizer/parser and An+B, selector subset with Selectors 4
+  specificity and Phase 2 DOM matching, `@media` subset, cascade origins/
+  importance/inline styles, inheritance, `inherit`/`initial`/`unset`, and
+  typed computed values for 30 longhands plus shorthands.
+- **Phases 4–9 — layout, renderer, JavaScript, networking, storage/browser,
+  security/compatibility:** planned and not started. No empty placeholder
+  crates exist.
 
 The workspace has **zero external runtime or development dependencies**. The
-workspace contains only `vanta`, `vanta-core`, `vanta-dom`, and `vanta-html`.
+workspace contains only `vanta`, `vanta-core`, `vanta-dom`, `vanta-html`,
+`vanta-css`, and `vanta-style`.
 
 ## What works now
 
@@ -57,9 +63,26 @@ workspace contains only `vanta`, `vanta-core`, `vanta-dom`, and `vanta-html`.
   - iterative HTML serializer with escaping, void elements, qualified
     attributes, raw-text parents, comments, processing instructions, name-only
     doctypes, template contents, and checked handle helpers.
-- `examples/parse_html.rs` and `examples/dump_tree.rs`: stdin/file parser
-  diagnostics and html5lib-style tree dump tools (including fragment context).
-- `benches/phase1.rs`: standard-library-only benchmark harness.
+- `vanta-css`: CSS Syntax Level 3 preprocessing/tokenizer, component values,
+  stylesheet/rule/declaration/at-rule parsing with recovery, An+B parsing,
+  selector parsing and matching against the Phase 2 DOM, Selectors Level 4
+  specificity, bounded diagnostics, nesting-depth and match-visit limits.
+- `vanta-style`: `@media` subset (type, `not`/`only`, comma OR lists, `and`
+  with width/height min/max/equality and orientation); other at-rules skipped
+  with `UnsupportedAtRule`; cascade order UA/user/author normal+important with
+  inline author styles, specificity, and source order; inheritance and
+  CSS-wide keywords; computed values for `color`, `background-color`,
+  `font-family`, `font-size`, `font-weight`, `font-style`, `text-align`,
+  `display`, `width`, `height`, margins, paddings, and border
+  widths/styles/colors on four sides; shorthands `margin`, `padding`,
+  `border`, `border-width/style/color`, and per-side border shorthands;
+  optional UA stylesheet as data (`DEFAULT_USER_AGENT_CSS`), `display: none`
+  layout-exclusion marking, and recomputation after DOM mutations.
+- `examples/parse_html.rs`, `examples/dump_tree.rs`, and
+  `examples/dump_css.rs`: parser diagnostics, html5lib-style tree dump, and CSS
+  parsing probe JSON output tools.
+- `benches/phase1.rs` and `benches/phase3.rs`: standard-library-only benchmark
+  harnesses for HTML/DOM and CSS/style.
 
 The parser follows the WHATWG HTML Living Standard as reviewed on 2026-12-16,
 including processing-instruction tokens/nodes and the folded select parsing
@@ -77,8 +100,16 @@ sanitizer.
   foundation only.
 - Encoding sniffing/decoding from bytes and streaming parse input.
 - Upstream experimental `<selectedcontent>` select behavior.
-- CSS/style, layout, rendering, networking, storage, browser UI, CSP,
-  sandboxing, and site isolation.
+- CSS beyond the documented subset: full CSS Color 4/5 spaces/functions and
+  the full named-color table, `calc()`/`min()`/`max()`/`clamp()`,
+  `revert`/`revert-layer`, `font-style: oblique`, cascade layers, animations/
+  transitions, custom properties, selector namespaces/pseudo-elements,
+  `:nth-child(... of ...)`, live form state, fieldset legend exception,
+  unsupported `@media` feature evaluation (whole rule is skipped), and
+  invalidation caching. Exact per-token spans inside nested at-rule blocks are
+  not retained.
+- Layout, rendering, networking, storage, browser UI, CSP, sandboxing, and
+  site isolation.
 - HTML sanitizer, fuzzing harness, and full conformance runners.
 - Legacy `serialize_node` returns an empty string for an unknown handle;
   checked serializers and HTML mutation APIs report typed errors instead.
@@ -95,6 +126,7 @@ cargo run --example parse_html -- tests/fixtures/simple.html
 printf '<p>Hello &amp; <b>world' | cargo run --example parse_html
 printf '<p>Hello &amp; <b>world' | cargo run --example dump_tree
 cargo bench --bench phase1
+cargo bench --bench phase3
 ```
 
 External WPT tree-construction probe (development-only; fixtures are not
@@ -103,11 +135,14 @@ vendored):
 ```sh
 cargo build --example dump_tree
 python3 tools/tree_construction_probe.py <path-to-WPT-tree-construction-directory>
+
+cargo build --example dump_css
+python3 tools/css_parsing_probe.py <path-to-css-parsing-tests-directory>
 ```
 
 ## Verification snapshot (2026-12-16)
 
-- `cargo test --workspace`: **118 passed, 0 failed**
+- `cargo test --workspace`: **152 passed, 0 failed**
   - `vanta-core`: 6 unit tests
   - `vanta-dom`: 2 unit tests
   - `vanta-html`: 32 unit tests
@@ -120,6 +155,10 @@ python3 tools/tree_construction_probe.py <path-to-WPT-tree-construction-director
   - `tests/serializer.rs`: 9
   - `tests/tokenizer.rs`: 9
   - `tests/tree_construction.rs`: 16
+  - `tests/css_tokenizer.rs`: 8
+  - `tests/css_parser.rs`: 6
+  - `tests/css_selectors.rs`: 7
+  - `tests/css_style.rs`: 13
 - `cargo fmt --all -- --check`: pass (rustfmt 1.11.0-stable)
 - `cargo clippy --workspace --all-targets -- -D warnings`: pass
   (clippy 0.1.100)
@@ -129,9 +168,13 @@ python3 tools/tree_construction_probe.py <path-to-WPT-tree-construction-director
   Fragment cases: **206/206 passed**. Failures: six `scripted_*` cases need
   JavaScript execution; four `webkit02.dat` cases expect upstream
   `<selectedcontent>` behavior absent from the reviewed live specification.
-- Benchmark baseline (AMD Ryzen 7 3800X, 2 logical CPUs, rustc 1.100.1,
-  release/bench profile): see [docs/PERFORMANCE.md](docs/PERFORMANCE.md). It
-  records full environment, method, and median/mean/min/p95/MiB/s numbers.
+- External CSS parsing probe (`tools/css_parsing_probe.py`): **277 total,
+  277 passed, 0 failed across 9 files**; 14 files skipped with printed reasons
+  (byte-encoding stylesheets and CSS Color 3/4/5 fixtures).
+- Benchmark baselines for Phase 1–2 HTML/DOM and Phase 3 CSS/style (AMD
+  Ryzen 7 3800X, 2 logical CPUs, rustc 1.100.1, release/bench profile): see
+  [docs/PERFORMANCE.md](docs/PERFORMANCE.md). It records full environment,
+  method, and median/mean/min/p95/MiB/s numbers; no speedup is claimed.
 
 ## Documentation
 

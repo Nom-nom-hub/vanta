@@ -32,6 +32,7 @@ test is never weakened or skipped to get a green run.
 | Workspace integration tests | top-level `tests/` | End-to-end parse -> DOM -> serialize behavior through the public facade |
 | Standards-derived fixtures | `tests/fixtures/` and inline fixtures | Expected serialized output for reviewed inputs |
 | Conformance probe (dev only) | `tools/tree_construction_probe.py` | External WPT tree-construction `.dat` fixtures through `examples/dump_tree` |
+| CSS parsing probe (dev only) | `tools/css_parsing_probe.py` | External `css-parsing-tests` JSON fixtures through `examples/dump_css` |
 | Conformance runners (later) | `vanta-testing` / `tests/conformance/` | Full html5lib tokenizer/tree-construction data, WPT, test262 |
 | Fuzzing (later) | `fuzz/` with `cargo-fuzz` | Crash, hang, and panic discovery on malformed input |
 | Benchmarks | top-level `benches/` | Throughput and memory measurements, separate from correctness |
@@ -71,6 +72,15 @@ expect `<selectedcontent>` behavior absent from the reviewed live
 specification. Passing this subset is not full compliance; see
 `docs/KNOWN_GAPS.md`.
 
+Phase 3 adds a second development-only probe,
+`tools/css_parsing_probe.py <fixture-dir>`, that runs external
+`css-parsing-tests` JSON fixtures through `examples/dump_css` (built with
+`cargo build --example dump_css`). Last recorded result: 9 files, 277 total,
+277 passed, 0 failed; 14 files skipped with printed reasons (byte-encoding
+stylesheets and CSS Color 3/4/5 fixtures). Supported files are reported
+per-file. Passing these fixtures is not full CSS conformance; see
+`docs/KNOWN_GAPS.md`.
+
 ## 3. Naming and structure
 
 - Test function names use `should_<expected>_when_<condition>` or a close
@@ -104,6 +114,10 @@ Run from the workspace root with a Rust toolchain installed.
 | Lint (if installed) | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format check (if installed) | `cargo fmt --all -- --check` |
 | Phase 1 benchmark | `cargo bench --bench phase1` |
+| Phase 3 benchmark | `cargo bench --bench phase3` |
+| Top-level CSS tests | `cargo test --test css_tokenizer --test css_parser --test css_selectors --test css_style` |
+| Dump CSS parse output | `cargo run --example dump_css -- <mode> < input.css` (modes listed in `examples/dump_css.rs`) |
+| External CSS parsing probe | `cargo build --example dump_css && python3 tools/css_parsing_probe.py <fixture-dir>` |
 | Parse a file or stdin | `cargo run --example parse_html -- tests/fixtures/simple.html` |
 | Dump a tree | `cargo run --example dump_tree < input.html` |
 | External WPT tree-construction probe | `cargo build --example dump_tree && python3 tools/tree_construction_probe.py <fixture-dir>` |
@@ -276,6 +290,32 @@ regression test.
 - The WPT probe runs fragment cases with `VANTA_FRAGMENT_CONTEXT` and reports
   the fragment count separately from full-document cases.
 
+### 7.8 Phase 3 CSS and style
+
+- `tests/css_tokenizer.rs`: preprocessing (newline/NUL), numbers/percentages/
+  dimensions, identifiers/hashes/at-keywords/match operators, escapes and
+  invalid escapes, comments and unclosed comments, bad strings, URLs and
+  bad-URL EOF handling, and clean EOF in every construct state.
+- `tests/css_parser.rs`: component value lists/blocks; stylesheet rules,
+  declarations, at-rules and recovery; one-component/one-declaration/one-rule
+  entry points and extra input; block contents and `</style>`-style markers;
+  An+B parsing; nesting-depth and diagnostic caps.
+- `tests/css_selectors.rs`: specificity rules including `:where()`/`:is()`/
+  `:not()`; invalid/unsupported selectors and forgiving lists; type/class/ID/
+  attribute matching (operators and `i`/`s`); all four combinators;
+  dynamic/structural/logical/form/link pseudo-classes; depth cap, visit
+  budget, and foreign/non-element handles.
+- `tests/css_style.rs`: initial values for all 30 longhands; every supported
+  shorthand/longhand; color forms and invalid values; font family/size/weight/
+  style and relative keywords; lengths/percentages/auto/border widths;
+  `inherit`/`initial`/`unset` and inheritance; origin/importance/specificity/
+  source order; inline styles and `!important`; `@media` matching and skipped
+  at-rules; invalid declaration recovery/diagnostics; `display: none`
+  exclusion and inline diagnostics; DOM mutation recomputation and optional UA
+  stylesheet; standalone inline parse and diagnostic cap.
+- External CSS probe: `tools/css_parsing_probe.py` + `examples/dump_css`;
+  results and skipped files are in `docs/KNOWN_GAPS.md`.
+
 ## 8. Fuzzing and property testing (planned)
 
 - **Fuzzing:** `cargo-fuzz` targets for `parse_document`, `Tokenizer`, and
@@ -318,16 +358,18 @@ regression test.
 - Weaken an assertion, delete a test, or widen a tolerance to hide a regression.
 - Claim standards compliance from a small fixture set.
 
-## 12. Current Phase 2 results
+## 12. Current Phase 3 results
 
 Last run: 2026-12-16, Rust 1.100.1.
 
-- `cargo test --workspace`: **118 tests passed, 0 failed**. Breakdown:
+- `cargo test --workspace`: **152 tests passed, 0 failed**. Breakdown:
   `vanta-core` 6 unit tests, `vanta-dom` 2 unit tests, `vanta-html` 32 unit
   tests, `tests/dom.rs` 9, `tests/dom_interfaces.rs` 10, `tests/events.rs` 7,
   `tests/error_recovery.rs` 8, `tests/fixtures.rs` 2, `tests/fragments.rs` 8,
-  `tests/serializer.rs` 9, `tests/tokenizer.rs` 9, and
-  `tests/tree_construction.rs` 16.
+  `tests/serializer.rs` 9, `tests/tokenizer.rs` 9,
+  `tests/tree_construction.rs` 16, `tests/css_tokenizer.rs` 8,
+  `tests/css_parser.rs` 6, `tests/css_selectors.rs` 7, and
+  `tests/css_style.rs` 13.
 - `cargo fmt --all -- --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass (rustfmt 1.11.0,
   clippy 0.1.100).
@@ -337,5 +379,8 @@ Last run: 2026-12-16, Rust 1.100.1.
   206/206 passed. Failures: six scripted tests need JavaScript execution and
   four `webkit02.dat` tests expect `<selectedcontent>` behavior not present in
   the reviewed live specification.
-- Benchmark numbers for the Phase 2 worktree are recorded in
+- External CSS parsing probe (`tools/css_parsing_probe.py /tmp/css-parsing-tests`):
+  277 total, 277 passed, 0 failed across 9 files; 14 files skipped with
+  printed reasons (byte-encoding stylesheets and CSS Color 3/4/5 fixtures).
+- Benchmark numbers for Phases 2 and 3 are recorded in
   `docs/PERFORMANCE.md`.

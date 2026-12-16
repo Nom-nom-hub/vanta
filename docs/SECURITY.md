@@ -1,8 +1,8 @@
 # VANTA Security Threat Model
 
-Status: Phase 0 threat model, updated for the Phase 1–2 HTML and DOM
-subsystems (reviewed 2026-12-16).
-Scope: the whole browser architecture, with concrete Phase 1–2 controls. Later
+Status: Phase 0 threat model, updated for the Phase 1–3 HTML, DOM, and
+CSS/style subsystems (reviewed 2026-12-16).
+Scope: the whole browser architecture, with concrete Phase 1–3 controls. Later
 phases add controls as their code lands; this document is updated with every
 trust-boundary change.
 
@@ -88,6 +88,8 @@ Network ──(1)──> vanta-network ──(2)──> vanta-html/tokenizer ─
 | Denial of service | Diagnostic flooding | Bounded diagnostic buffer with drop count; no unbounded `String` growth | 1 |
 | Denial of service | Infinite loops on malformed tokens or EOF | Every tokenizer state consumes or reaches EOF; EOF emits a final EOF token; tests for every state | 1 |
 | Denial of service | Huge entity or numeric reference parsing cost | Named entity lookup is bounded by the longest entity name; numeric accumulator caps and fails to U+FFFD | 1 |
+| Denial of service | Pathological CSS nesting, selector matching, or diagnostic floods | CSS parser depth cap (default 256), diagnostic cap (256) with dropped count, selector depth cap (32), match visit budget (1,000,000); typed errors on exhaustion | 3 |
+| Information disclosure | Visited-link styling leaks browsing history | `:visited` matches only explicit caller-supplied `MatchContext` state; CSS engine reads no history | 3/9 |
 | Elevation of privilege | Memory corruption leads to code execution | `#![forbid(unsafe_code)]`; safe Rust; dependencies reviewed; unsafe only with ADR and review | all |
 | Elevation of privilege | Content escapes renderer sandbox | OS sandbox, seccomp-like profile, no direct network from renderer, broker process for files/network | 9 |
 | Elevation of privilege | Malicious dependency gains build/runtime access | Zero dependencies in Phase 1; every dependency recorded and reviewed; lockfile pinned; CVE triage | all |
@@ -182,6 +184,39 @@ again.
   processing-instruction target/data belong to the PI node. No parser state
   points into input memory after parsing ends.
 
+
+### 6.6 CSS and style security model (Phase 3)
+
+`vanta-css` and `vanta-style` process untrusted stylesheet text and inline
+`style` attributes against the DOM. They do not fetch URLs, decode bytes, run
+scripts, or write to the page.
+
+- **Resource limits:** CSS parser nesting depth defaults to 256 and stored
+  diagnostics to 256 (dropped diagnostics counted); selector nesting depth
+  defaults to 32; selector matching has a default budget of 1,000,000 compound
+  checks and returns `MatchError::BudgetExceeded` on exhaustion. All are
+  configurable through explicit option types and covered by tests.
+- **No panics on input:** tokenizer/parser paths use checked indexing and
+  return diagnostics for malformed input; fuzz targets are still future work.
+- **No external effects:** `url()` and `@import` are parsed as data only;
+  `@import` is skipped with `UnsupportedAtRule`. No file, network, or script
+  access occurs in either crate.
+- **Style traversal:** connected-tree style computation is iterative (explicit
+  stack), not recursive on DOM depth; matching walks ancestors/siblings through
+  public DOM APIs with the visit budget.
+- **History privacy:** `:visited` is driven only by caller-supplied
+  `MatchContext::visited`; the engine does not read or store browsing history.
+  Browser/JS layers must restrict visited styling when they expose it.
+- **Error visibility:** invalid selectors, values, properties, unsupported
+  at-rules, skipped media queries, and dropped diagnostics are reported in
+  return values; no silent defaults are substituted for unsupported
+  properties.
+- **Known limitations:** full selector invalidation caching is absent; full
+  rule × element recomputation is a performance (not memory-safety) limitation.
+  Unsupported media features skip the whole `@media` rule conservatively.
+  Unsupported selectors in a list invalidate the list per strict parsing rules.
+  No CSS sanitizer contract exists.
+
 ## 7. Security requirements and invariants (all phases)
 
 1. **No `unsafe`.** Active crates forbid it at the crate root. Exceptions need an
@@ -257,12 +292,14 @@ address is invented here.
   planned in `docs/TESTING.md`. The external WPT tree-construction probe
   passes 1963 of 1973 cases, including all 206 fragment cases; 10 known
   failures remain (six need script execution; four expect `<selectedcontent>`
-  behavior absent from the reviewed live spec). No script execution, network
-  access, or sanitizer exists, so end-to-end XSS, CSP, and mXSS behavior is not
-  exercised yet.
+  behavior absent from the reviewed live spec). The external CSS parsing probe
+  passes 277 of 277 enabled cases across 9 files, with 14 color/byte-encoding
+  files skipped. No script execution, network access, or sanitizer exists, so
+  end-to-end XSS, CSP, and mXSS behavior is not exercised yet.
 - Third-party dependency review is a future gate, not a completed audit.
 - OS sandbox design depends on the target platforms selected in a later ADR.
 
 Related records: ADR-0004 (parse diagnostics and recovery), ADR-0005 (dependency
-policy), ADR-0007 (security and process isolation roadmap), and
+policy), ADR-0007 (security and process isolation roadmap), ADR-0014 through
+ADR-0017 (CSS parser, selectors, cascade, and property/media scope), and
 `docs/specs/10-security.md`.

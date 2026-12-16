@@ -7,13 +7,23 @@ name = "vanta"
 version = "0.1.0"
 dependencies = [
  "vanta-core",
+ "vanta-css",
  "vanta-dom",
  "vanta-html",
+ "vanta-style",
 ]
 
 [[package]]
 name = "vanta-core"
 version = "0.1.0"
+
+[[package]]
+name = "vanta-css"
+version = "0.1.0"
+dependencies = [
+ "vanta-core",
+ "vanta-dom",
+]
 
 [[package]]
 name = "vanta-dom"
@@ -24,5 +34,14 @@ name = "vanta-html"
 version = "0.1.0"
 dependencies = [
  "vanta-core",
+ "vanta-dom",
+]
+
+[[package]]
+name = "vanta-style"
+version = "0.1.0"
+dependencies = [
+ "vanta-core",
+ "vanta-css",
  "vanta-dom",
 ]

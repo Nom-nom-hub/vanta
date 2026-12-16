@@ -2,7 +2,7 @@
 
 Status date: 2026-12-16.
 
-VANTA targets web standards where they are testable and practical, and records limits instead of hiding them. This file lists the standards that govern each subsystem, the current Phase 1–2 scope, known limitations, and how conformance will be tested. Phase 1–2 have a measured development probe against external WPT tree-construction fixtures, including fragment parsing, but do not claim full html5lib-tests or web-platform-tests conformance.
+VANTA targets web standards where they are testable and practical, and records limits instead of hiding them. This file lists the standards that govern each subsystem, the current Phase 1–3 scope, known limitations, and how conformance will be tested. Phases 1–2 have a measured development probe against external WPT tree-construction fixtures (including fragment parsing). Phase 3 has a measured development probe against external `css-parsing-tests` JSON fixtures. None of these is a full html5lib-tests, CSS WPT, or web-platform-tests conformance claim.
 
 ## Standards map
 
@@ -11,13 +11,13 @@ VANTA targets web standards where they are testable and practical, and records l
 | HTML parsing | WHATWG HTML Living Standard: tokenization, tree construction, serialization, fragments, named character references; WHATWG Infra (reviewed 2026-12-16) | Phases 1–2 implemented for HTML documents and fragments; external WPT tree-construction probe: 1963/1973 passed, 0 fragment skips, 10 known failures (fragments 206/206). No full conformance claim. |
 | DOM | WHATWG DOM Living Standard; WHATWG HTML document interfaces; Web IDL (for later bindings) | Phase 2 implemented Rust-level interfaces, traversal, checked mutations, attributes/class list, document-tagged `NodeId`, events foundation, and HTML fragment `innerHTML`/`outerHTML`. No Web IDL/JS bindings, live collections, selectors, or shadow DOM yet. |
 | Encoding | WHATWG Encoding Standard | Deferred. Phase 1 accepts decoded UTF-8 `&str`; byte decoding/sniffing arrives with networking and is tracked for Phase 7. |
-| CSS and style | CSS Syntax 3, Selectors 4 (subset), CSS Cascading and Inheritance, CSS Values and Units, CSS Color, property specs (Display, Box Model, Inline, Text, Positioning, Flexbox, Grid, Overflow) | Planned for Phases 3–4. No implementation yet. |
+| CSS and style | CSS Syntax 3, Selectors 4 (subset), CSS Cascading and Inheritance, CSS Values and Units, CSS Color (subset), CSS Media Queries (subset), property specs (Display, Box Model, Text, Fonts) | Phase 3 implemented for the documented subset: CSS Syntax tokenizer/parser and An+B; selector subset with DOM matching and specificity; `@media` subset; cascade/inheritance/CSS-wide keywords; 30 computed longhands and documented shorthands. External CSS parsing probe: 277/277 passed across 9 files, 14 files skipped with reasons (byte-encoding stylesheets and CSS Color 3/4/5)._No full CSS conformance or modern-site compatibility claim._ Layout properties and later CSS features are not implemented. |
 | JavaScript | ECMA-262; WHATWG HTML event loop/timers; Web IDL (subset) | Planned for Phase 6. No implementation yet. |
 | URL and Fetch | WHATWG URL, WHATWG Fetch, WHATWG Infra | Planned for Phase 7 (URL foundations) and later integration. No implementation yet. |
 | Networking | RFC 9110 (HTTP semantics), RFC 9111 (caching), RFC 9112 (HTTP/1.1), RFC 9113 (HTTP/2), RFC 9114 (HTTP/3 when feasible); DNS RFCs | Planned for Phase 7. No implementation yet. |
 | TLS | RFC 8446 (TLS 1.3), certificate/hostname validation per RFC 5280 and related PKIX standards; TLS 1.2 for compatibility where required | Planned for Phase 7. Verification always enabled. No implementation yet. |
 | Cookies and web security | RFC 6265bis (cookies), W3C CSP3, Secure Contexts, Permissions; mixed content and same-origin rules from WHATWG HTML/Fetch | Planned for Phases 7–9. No implementation yet. |
-| Testing suites | html5lib-tests, web-platform-tests (WPT), test262, CSS WPT | Development-only WPT tree-construction probe (`tools/tree_construction_probe.py`) covers full documents and fragments separately; results are recorded in `docs/KNOWN_GAPS.md`. Full runners are planned for later phases. |
+| Testing suites | html5lib-tests, web-platform-tests (WPT), test262, CSS WPT, css-parsing-tests | Development-only probes: `tools/tree_construction_probe.py` (WPT tree construction, full documents and fragments separately) and `tools/css_parsing_probe.py` (external `css-parsing-tests` JSON fixtures). Results and skips are recorded in `docs/KNOWN_GAPS.md`. Full runners are planned for later phases. |
 
 ## Phase 1 HTML scope
 
@@ -63,11 +63,28 @@ VANTA targets web standards where they are testable and practical, and records l
 - **Approach:** unit and integration tests for interfaces, traversal order, mutation algorithms and hierarchy/cycle errors, cross-document handle rejection, fragment contexts and `innerHTML`/`outerHTML`, and event dispatch order/cancellation. WPT DOM tests require a browser/JS harness and are deferred.
 - **Non-claims:** no Web IDL/JS bindings, live collections, selectors, shadow DOM, mutation observers, ranges, predefined UI events, or event-loop timers yet.
 
-### CSS and style (Phases 3–4)
+### CSS and style (Phase 3; Phase 4 layout later)
 
-- **Standards:** CSS Syntax Level 3, Selectors Level 4 (documented subset), CSS Cascading and Inheritance, CSS Values and Units, CSS Color, CSS Box Model, CSS Display, CSS Inline Layout, CSS Text, CSS Positioning, CSS Flexbox, CSS Grid, CSS Overflow (scope decided per ADR).
-- **Approach:** parser tokenizer/error-recovery tests; specificity and selector matching tables; cascade/inheritance tests with computed values; WPT CSS tests once a browser harness exists. Report supported properties explicitly.
-- **Non-claims:** no CSS support currently; unsupported properties/selectors must not be treated as implemented. No layout or pixel compatibility claims before Phase 5/9 measurements.
+- **Status:** implemented for the documented Phase 3 subset (ADR-0014 through
+  ADR-0017).
+- **Standards:** CSS Syntax Level 3; Selectors Level 4 subset; CSS Cascading
+  and Inheritance with the documented origin/importance order; CSS Values and
+  Units subset; CSS Color subset; CSS Media Queries subset; CSS Display, Box
+  Model, Text, and Fonts for the supported properties.
+- **Implemented evidence:** custom tokenizer/parser with recovery and bounded
+  diagnostics; An+B official cases 128/128; selector parsing/specificity/
+  matching tests; cascade/inheritance/computed-value tests; external
+  `css-parsing-tests` probe 277/277 across component values, declarations,
+  blocks, rules, stylesheets, and An+B; 14 skipped files printed with reasons.
+- **Approach:** parser tokenizer/error-recovery tests; selector matching and
+  specificity tables; cascade/inheritance tests; computed values for all 30
+  longhands; external CSS parsing probe; benchmarks in `benches/phase3.rs`.
+- **Limits / non-claims:** no full CSS Color 4/5 functions or full named-color
+  table; no `calc()`/`min()`/`max()`/`clamp()`; no `revert`/`revert-layer`;
+  no cascade layers, animations, transitions, custom properties, selector
+  namespaces, pseudo-elements, `:nth-child(... of ...)`, or live form state;
+  unsupported `@media` features skip the whole rule; no layout or pixel
+  compatibility claims; no WPT CSS browser harness exists.
 
 ### Layout (Phase 4)
 

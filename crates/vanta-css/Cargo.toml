@@ -1,0 +1,13 @@
+[package]
+name = "vanta-css"
+description = "VANTA CSS Syntax tokenizer, parser, selectors, and matching."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+vanta-core = { path = "../vanta-core" }
+vanta-dom = { path = "../vanta-dom" }

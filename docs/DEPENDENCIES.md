@@ -4,7 +4,7 @@ Status date: 2026-12-16.
 
 ## Current state
 
-Phases 1–2 are implemented and have **zero external runtime or dev dependencies**. `Cargo.lock` contains only the VANTA workspace crates (`vanta`, `vanta-core`, `vanta-dom`, `vanta-html`). The tokenizer, character-reference table, DOM arena, DOM interfaces/events, fragment parser, tree builder, serializer, tests, examples, and benchmark harness (`benches/phase1.rs`, standard `Instant`/`black_box` only) use the Rust standard library only. No service, tool, or third-party crate was added; the WPT probe script is a development-only tool that reads external fixtures and uses Python's standard library.
+Phases 1–3 are implemented and have **zero external runtime or dev dependencies**. `Cargo.lock` contains only the VANTA workspace crates (`vanta`, `vanta-core`, `vanta-dom`, `vanta-html`, `vanta-css`, `vanta-style`). The HTML tokenizer/character-reference table/DOM arena/DOM interfaces/events/fragment parser/tree builder/serializer, the CSS tokenizer/parser/An+B/selectors/style cascade and computed values, tests, examples, and benchmark harnesses (`benches/phase1.rs`, `benches/phase3.rs`, standard `Instant`/`black_box` only) use the Rust standard library and first-party crates only. No service, tool, or third-party crate was added; the WPT tree-construction and `css-parsing-tests` probes are development-only scripts that read external fixtures and use Python's standard library.
 
 Nothing in the candidate tables below has been added to the workspace. Each entry is an evaluation input for a later phase, not an installed dependency. Exact versions, checksums, features, and transitive trees must be re-evaluated at adoption time against the policy in this document.
 
@@ -27,7 +27,7 @@ Before adding any dependency:
 11. **CVE triage by exploitability.** Rank by reachability and impact in VANTA, not just CVSS. A high-score bug in unused code is lower priority than a medium-score bug reachable from untrusted web content. Record the decision, fixed version, and regression test.
 12. **TLS verification is non-negotiable.** No dependency or configuration may add an option that disables certificate or hostname verification in production paths. Test-only trust anchors are allowed through explicit test APIs.
 
-## Phase 1 evaluation summary
+## Phase 1–3 evaluation summary
 
 | Need | Decision | Reason |
 |---|---|---|
@@ -36,6 +36,9 @@ Before adding any dependency:
 | DOM tree | Build in-house (`vanta-dom`) | Core engine subsystem. |
 | Benchmark harness | In-house `std::time` harness (`harness = false`, `benches/phase1.rs`) | Avoids benchmark-framework dependency in Phase 1; transparent and reproducible. Baseline results are in `docs/PERFORMANCE.md`. Re-evaluate Criterion in a later phase when statistical tooling is worth its dependency weight. |
 | Diagnostics/error crates | None (`std` only) | Typed enums and spans are small; no dependency needed. |
+| CSS tokenizer/parser/selectors/style | Build in-house (`vanta-css`, `vanta-style`) | Core engine subsystems; CSS parsers/selector engines from browser projects are explicitly rejected. Zero third-party crates added. |
+| CSS parsing conformance probe | External `css-parsing-tests` JSON fixtures via Python standard library (`tools/css_parsing_probe.py`) | Development-only oracle; fixtures are not vendored and no runtime dependency is added. |
+| Benchmark harness (Phase 3) | In-house `std::time` harness (`harness = false`, `benches/phase3.rs`) | Same transparent dependency-free approach as Phase 1; no Criterion dependency. |
 
 ## Candidate evaluation for later phases
 

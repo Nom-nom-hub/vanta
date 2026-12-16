@@ -18,7 +18,7 @@ VANTA is an independent browser engine written from scratch in Rust. It does not
 | 0 | Research and architecture | Complete | Architecture, subsystem specifications, ADRs, dependency evaluation, testing, performance, security, roadmap, and Phase 1 plan are written. |
 | 1 | HTML | Complete for the documented scope | HTML tokenizer, tree construction, error recovery, and serializer in `vanta-core`, `vanta-dom`, and `vanta-html`, with zero external dependencies. Fragment parsing was closed in Phase 2; encoding sniffing remains deferred. |
 | 2 | DOM | Complete for the documented scope | Rust-level DOM interfaces, traversal, checked mutations, attributes/class list, document-tagged `NodeId` rejection, event foundation, and HTML fragment parsing with `innerHTML`/`outerHTML`. JS bindings, live collections, selectors, and shadow DOM remain later work. |
-| 3 | CSS | Planned | CSS tokenizer/parser, selectors, cascade, inheritance, computed style. |
+| 3 | CSS | Complete for the documented scope | Custom CSS Syntax 3 tokenizer/parser and An+B, Selectors 4 subset with matching against Phase 2 DOM, `@media` subset, cascade/inheritance/CSS-wide keywords, and 30 computed longhands with shorthands. Known gaps are listed in `docs/KNOWN_GAPS.md`. |
 | 4 | Layout | Planned | Box model, block and inline formatting, text measurement, positioning, flexbox, grid, overflow. |
 | 5 | Rendering | Planned | wgpu initialization, display list, text, images, clipping, compositing, dirty regions. |
 | 6 | JavaScript | Planned | Custom lexer/parser/interpreter, objects, closures, exceptions, DOM bindings, event loop, timers, promises. |
@@ -171,30 +171,32 @@ JavaScript (Phase 6) and networking (Phase 7) are the main parallel tracks. They
 
 ## Phase 3 — CSS
 
-**Status:** Planned.
+**Status:** Complete for the documented scope (2026-12-16). Later CSS features remain deferred and are tracked in [KNOWN_GAPS.md](KNOWN_GAPS.md).
 
 **Goal:** Parse CSS and compute cascaded, inherited, and computed styles for DOM elements.
 
 **Prerequisites:** Phases 1 and 2.
 
-**Deliverables**
+**Delivered**
 
-- `vanta-css`: CSS tokenizer and parser from css-syntax-3, stylesheet rules, declarations, component values, error recovery, and source spans.
-- Selector parser and matcher: type, universal, class, ID, attribute, combinators, pseudo-classes and pseudo-elements for the supported set; specificity calculation.
-- `vanta-style`: cascade origin and importance, style attributes, inheritance, initial values, selector matching, and computed values.
-- First supported property set: color, background color, display, margin, padding, border widths/styles, font family/size/weight, line-height, width/height, and other properties needed by Phase 4 block/inline layout.
-- User-agent stylesheet as data, not hardcoded rendering output.
-- Tests: tokenizer/parser unit tests, selector/specificity tests, cascade and inheritance tests, malformed CSS recovery tests.
+- `vanta-css`: custom CSS Syntax Level 3 preprocessing, tokenizer, component values, stylesheet/rule/declaration/at-rule/block-contents parsers, An+B parser, selector parser, specificity, and DOM matching, with no third-party dependencies and bounded diagnostics/spans.
+- Selector subset: type/universal/class/ID, attributes (`=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i`/`s`), descendant/child/next-sibling/subsequent-sibling combinators, dynamic `:hover`/`:focus`/`:active`/`:visited` via explicit `MatchContext`, structural `:root`/`:empty`/child/type `:nth-*` and `:first-*`/`:last-*`/`:only-*`, logical `:not()`/`:is()`/`:where()`, and `:disabled`/`:enabled`/`:checked`/`:link`/`:any-link`; Selectors Level 4 specificity; default match visit budget 1,000,000 and selector depth cap 32.
+- `vanta-style`: `@media` subset (type/`not`/`only`/comma OR/`and` with width/height min/max/equality and orientation) flattened into style rules; other at-rules parsed by syntax and skipped with `UnsupportedAtRule`; bounded style diagnostics.
+- Cascade: UA/user/author normal and important order, inline styles as author inline, specificity, source order; inheritance and `inherit`/`initial`/`unset`; computed values for 30 longhands (color, background color, font family/size/weight/style, text align, display, width, height, margins, paddings, border widths/styles/colors on four sides) plus `margin`, `padding`, `border`, `border-width/style/color`, and per-side border shorthands. No stub properties.
+- Optional user-agent stylesheet as data (`DEFAULT_USER_AGENT_CSS`/`default_user_agent_stylesheet()`), `display: none` layout-exclusion marking, connected-tree iterative computation, and automatic recomputation after DOM mutations.
+- Tests: `tests/css_tokenizer.rs` (8), `tests/css_parser.rs` (6), `tests/css_selectors.rs` (7), `tests/css_style.rs` (13). Development probe against external `css-parsing-tests` JSON fixtures via `examples/dump_css` + `tools/css_parsing_probe.py`: **277/277 passed, 0 failed across 9 files**, with 14 files skipped for printed reasons (byte-encoding stylesheets and CSS Color 3/4/5 files). Benchmarks: `cargo bench --bench phase3` with measured numbers in [PERFORMANCE.md](PERFORMANCE.md).
 
-**Exit criteria:** For the documented property set, stylesheet + DOM produces computed styles that match the documented cascade rules in tests. Unsupported properties and invalid declarations are preserved as diagnostics, not treated as success. No layout or rendering code is embedded in the style engine.
+**Explicitly deferred from Phase 3**
 
-**Standards:** CSS Syntax Level 3, Selectors Level 4 (implemented subset documented), CSS Cascading and Inheritance, CSS Values and Units, CSS Color, CSS Custom Properties (later or scoped), relevant property specifications. CSS Snapshot as an index.
+- Full CSS Color named-color table and CSS Color 4/5 spaces/functions (`lab`/`lch`/`oklab`/`oklch`/`hwb`/`color()`); `font-style: oblique`; `calc()`/`min()`/`max()`/`clamp()`; `revert`/`revert-layer`.
+- Layout-oriented properties beyond the baseline (`line-height`, `position`, flex/grid subproperties, etc.); display keywords compute but do not lay out.
+- Cascade layers, animations/transitions, custom properties, selector namespaces, column combinator, pseudo-elements, `:nth-child(... of ...)`, live form state, fieldset legend exception, and element-level invalidation caching.
+- `@supports`, `@import`, `@font-face`, `@keyframes`, `@layer`, `@container`, `@scope`, `@charset`, `@namespace` application; unknown media features skip the entire `@media` rule conservatively.
+- Byte/streaming stylesheet input, `querySelector`/`querySelectorAll` script APIs, and exact per-token spans inside nested at-rule blocks.
 
-**Risks and mitigations**
+**Exit criteria met:** For the documented property set, stylesheets + DOM produce computed styles matching the documented cascade rules in tests. Unsupported properties, values, selectors, and at-rules are reported as diagnostics/errors and not treated as success. No layout or rendering code exists in the style engine.
 
-- CSS is effectively many languages: ship a defined property baseline and track unsupported features explicitly.
-- Performance of selector matching: cache per-element style data; benchmark after correctness.
-- Dependency temptation (`cssparser`, `selectors` from Servo): rejected as core engine replacement; implement custom parsers.
+**Standards:** CSS Syntax Level 3, Selectors Level 4 (implemented subset documented in ADR-0015), CSS Cascading and Inheritance, CSS Values and Units, CSS Color (documented subset), CSS Media Queries (subset), CSS Display/Box Model/Text/Fonts for the supported properties. ADR-0014 through ADR-0017 record the decisions.
 
 ## Phase 4 — Layout
 

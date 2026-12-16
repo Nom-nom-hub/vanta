@@ -1,0 +1,14 @@
+[package]
+name = "vanta-style"
+description = "VANTA CSS cascade, inheritance, media queries, and computed styles."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+vanta-core = { path = "../vanta-core" }
+vanta-css = { path = "../vanta-css" }
+vanta-dom = { path = "../vanta-dom" }

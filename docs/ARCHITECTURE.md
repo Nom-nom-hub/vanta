@@ -1,6 +1,6 @@
 # VANTA Architecture
 
-Status: updated with Phase 2 implementation status (2026-12-16). Phases 0–2
+Status: updated with Phase 3 implementation status (2026-12-16). Phases 0–3
 are implemented for their documented scopes; later phases are planned.
 
 This document describes the whole browser architecture and clearly separates
@@ -57,21 +57,24 @@ The ranking resolves design conflicts. Higher items win ties.
 Crates are created only when they contain real code. Planned crates are listed
 in the roadmap but are not represented by empty directories.
 
-### Active in Phases 1–2
+### Active in Phases 1–3
 
 | Crate | Path | Responsibility | Allowed dependencies |
 | --- | --- | --- | --- |
-| `vanta` | `/` (`src/lib.rs`) | Umbrella facade and integration surface. Re-exports the public API. Holds top-level integration tests and benchmarks. | `vanta-html`, `vanta-dom` |
+| `vanta` | `/` (`src/lib.rs`) | Umbrella facade and integration surface. Re-exports the public API. Holds top-level integration tests and benchmarks. | `vanta-html`, `vanta-dom`, `vanta-css`, `vanta-style` |
 | `vanta-core` | `crates/vanta-core` | Shared low-level value types: byte spans and source locations. | Rust standard library |
 | `vanta-dom` | `crates/vanta-dom` | Custom arena-backed document tree: nodes, elements, namespaced attributes, text, comments, doctypes, processing instructions, template fragments, document-tagged `NodeId` handles, read-only DOM views, traversal iterators, checked mutations, attributes/class list, document metadata, quirks mode, and event listener/dispatch foundation. | Rust standard library |
 | `vanta-html` | `crates/vanta-html` | Custom HTML input preprocessing, tokenizer (including processing instructions), full named character reference table, tree builder with error recovery (including templates, framesets, and SVG/MathML foreign content), iterative HTML serializer, fragment parsing with context rules, and `innerHTML`/`outerHTML` integration. | `vanta-core`, `vanta-dom` |
+| `vanta-css` | `crates/vanta-css` | CSS Syntax Level 3 preprocessing, tokenizer, component values, stylesheet/rule/declaration/at-rule parsing with recovery, An+B, selector parsing, specificity, and DOM selector matching with limits. | `vanta-core`, `vanta-dom` |
+| `vanta-style` | `crates/vanta-style` | `@media` subset, stylesheet/inline style conversion, cascade origins/importance/inline/specificity/order, inheritance, CSS-wide keywords, typed computed values for the supported property set, and style computation. | `vanta-css`, `vanta-core`, `vanta-dom` |
 
 Dependency direction is one-way:
 
 ```text
 vanta (facade)
-  ├── vanta-html ──► vanta-dom
-  │      └────────► vanta-core
+  ├── vanta-html ──► vanta-dom ──► vanta-core
+  ├── vanta-css  ──► vanta-dom ──► vanta-core
+  ├── vanta-style ──► vanta-css ──► vanta-dom ──► vanta-core
   └── vanta-dom
 ```
 
@@ -82,8 +85,6 @@ The workspace has **zero third-party crate dependencies**.
 
 | Crate | Planned phase | Responsibility | Expected general-purpose dependencies |
 | --- | --- | --- | --- |
-| `vanta-css` | 3 | CSS tokenizer, parser, selectors, specificity | Standard library only in the initial design |
-| `vanta-style` | 3 | Cascade, inheritance, computed values | `vanta-css`, `vanta-dom` |
 | `vanta-layout` | 4 | Box tree, block/inline/flex/grid layout, positioning, overflow | `vanta-dom`, `vanta-style`, `vanta-css` |
 | `vanta-renderer` | 5 | Display list, GPU pipeline, text and image drawing, clipping, compositing, dirty regions | `wgpu`, `winit` (edge crates only), layout/style/dom as inputs |
 | `vanta-js` | 6 | Custom JavaScript lexer, parser, AST, interpreter, runtime, event loop, bindings boundary | `vanta-dom` only through explicit binding interfaces |
@@ -134,6 +135,13 @@ caller-provided UTF-8 &str
                    error recovery)
   -> vanta-dom arena Document + bounded diagnostics
   -> serializer (Document/NodeId -> HTML String, explicit work stack)
+
+Phase 3 style path:
+  stylesheet text + Origin, inline style attribute text, MediaContext
+  -> CSS tokenizer/parser + selector parser
+  -> vanta-style @media filtering, shorthand expansion, declaration diagnostics
+  -> cascade (origin, importance, inline, specificity, order) + inheritance
+  -> StyleTree: NodeId -> ComputedStyle for connected elements
 
 Phase 2 fragment and mutation path:
   fragment HTML + FragmentContext
@@ -276,7 +284,7 @@ Security is ranked first and is detailed in [SECURITY.md](SECURITY.md) and
 | GPU driver or surface failure (planned) | Error results from wgpu/winit | Report to browser layer; fall back safely without faking content |
 | Storage corruption (planned) | SQLite integrity checks and migrations | Per-profile database; recover or disable affected feature with diagnostics |
 
-## 11. Phase 1 and Phase 2 scope and known limits
+## 11. Phase 1, Phase 2, and Phase 3 scope and known limits
 
 Phase 1 covers HTML tokenization, parsing, DOM construction, error recovery,
 and serialization. Phase 2 adds Rust-level DOM interfaces, traversal, checked
@@ -285,12 +293,18 @@ parsing with `innerHTML`/`outerHTML`, and the event dispatch foundation. Scope
 and contracts are in [specs/01-html.md](specs/01-html.md) and
 [specs/02-dom.md](specs/02-dom.md), with ADRs 0010–0013.
 
-Verification (2026-12-16): 118 workspace tests pass; the external WPT
+Phase 3 adds CSS Syntax tokenization/parsing, a Selectors Level 4 subset with
+matching, an `@media` subset, cascade/inheritance/computed styles for 30
+longhands and documented shorthands, and an optional UA stylesheet as data.
+Scope and contracts are in [specs/03-css-style.md](specs/03-css-style.md) and
+ADR-0014 through ADR-0017.
+
+Verification (2026-12-16): 152 workspace tests pass; the external WPT
 tree-construction probe reports 1973 total, 1963 passed, 10 failed, and 0
-skipped fragment tests. Full-document cases are 1757/1767 and fragment cases
-are 206/206. The six scripted failures need JavaScript execution; the four
-upstream `<selectedcontent>` failures are not part of the reviewed live
-specification snapshot. Benchmark numbers are in [PERFORMANCE.md](PERFORMANCE.md).
+skipped fragment tests (full documents 1757/1767, fragments 206/206); the
+external CSS parsing probe reports 277 total, 277 passed, 0 failed across 9
+files with 14 files skipped for printed reasons. Benchmark numbers are in
+[PERFORMANCE.md](PERFORMANCE.md).
 
 Known limits:
 
@@ -316,9 +330,17 @@ Known limits:
   subtree. They are not sanitizers and guarantee no security property about
   serialized output. Doctypes serialize name-only, and `noscript` text is
   serialized raw without a scripting flag.
-- CSS, style, layout, rendering, JavaScript, networking, storage, browser UI,
-  permissions, CSP, sandboxing, and process isolation are planned phases and
-  are not present.
+- CSS support is the documented Phase 3 subset only: 30 longhand properties
+  and listed shorthands, 22 named colors plus hex/rgb/hsl forms, limited
+  `@media`, selector subset without namespaces/pseudo-elements, and no
+  layout/rendering. Full color spaces, `calc()`, cascade layers, animations,
+  custom properties, invalidation caching, and exact nested-block token spans
+  are not present. See [KNOWN_GAPS.md](KNOWN_GAPS.md).
+- Style computation currently recomputes all connected elements on each call
+  and does not style detached nodes or template contents.
+- Layout, rendering, JavaScript, networking, storage, browser UI, permissions,
+  CSP, sandboxing, and process isolation are planned phases and are not
+  present.
 - Character encoding errors are not repaired by the HTML parser because input
   is already Unicode text.
 

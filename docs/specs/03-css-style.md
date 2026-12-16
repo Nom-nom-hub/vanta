@@ -1,169 +1,193 @@
 # Subsystem specification: CSS and style (`vanta-css`, `vanta-style`)
 
-Status: **planned — Phase 3**. No implementation exists yet.
+Status: **implemented for the documented Phase 3 scope** (2026-12-16).
+Known gaps are in [../KNOWN_GAPS.md](../KNOWN_GAPS.md). Decisions are recorded
+in ADR-0014 through ADR-0017.
 
 ## 1. Purpose and ownership
 
-- `vanta-css` owns the CSS tokenizer, parser, rule and declaration
-  representation, selector parsing, selector matching primitives, and
-  specificity calculation.
-- `vanta-style` owns cascade and inheritance, computed value calculation, the
-  style data attached to DOM elements, and style invalidation hints.
+- `vanta-css` owns CSS Syntax Level 3 preprocessing, tokenization, component
+  values, stylesheet/rule/declaration/at-rule parsing, An+B parsing, selector
+  parsing, specificity, and selector matching against the Phase 2 DOM.
+- `vanta-style` owns media query parsing/evaluation, stylesheet conversion to
+  rules and expanded declarations, inline style parsing, cascade ordering,
+  inheritance, CSS-wide keywords, computed values, and the per-element style
+  map.
 
-Neither crate fetches stylesheets, executes scripts, lays out boxes, or
-renders. The browser/network layer supplies stylesheet text and origins.
+Neither crate fetches stylesheets, decodes bytes, executes scripts, lays out
+boxes, or renders. Both crates are `#![forbid(unsafe_code)]` and use only the
+Rust standard library plus first-party crates (`vanta-core`, `vanta-dom`).
 
 ## 2. Scope and non-goals
 
-Phase 3 scope:
+Implemented Phase 3 scope:
 
-- CSS Syntax Level 3 tokenization and parsing of style rules, declaration
-  lists, comments, strings, escapes, numbers, dimensions, and functions.
-- Selector parsing for the documented selector subset (type, universal,
-  class, ID, attribute, descendant/child/adjacent/general sibling combinators,
-  pseudo-classes listed in the Phase 3 plan). Dynamic pseudo-classes are
-  accepted in parsing but matching uses explicit state supplied by the
-  caller.
-- Specificity and source order.
-- At-rules needed for basic conditional styles: `@media` with the supported
-  media-feature subset, `@supports` if scheduled, and graceful recovery for
-  unknown or unsupported at-rules.
-- Cascade origins and importance: user-agent, author, inline style, and
-  `!important` ordering. Cascade layers and animations are evaluated for
-  inclusion by a Phase 3 ADR; if absent they are recorded as unsupported and
-  ignored as specified, never approximated silently.
-- Inheritance, explicit `inherit`/`initial`/`unset`, and computed values for
-  the initial supported property set.
-- A per-element style map keyed by `NodeId`.
+- CSS Syntax Level 3 tokenizer and parser for component values, rules,
+  declarations, block contents, at-rules, and An+B, with error recovery,
+  byte-span diagnostics, nesting-depth and diagnostic caps.
+- Selector subset documented in ADR-0015: type, universal, class, ID,
+  attribute operators and `i`/`s` flags, descendant/child/next-sibling/
+  subsequent-sibling combinators, dynamic/structural/logical/form/link
+  pseudo-classes, Selectors Level 4 specificity, DOM matching with visit
+  budget, and selector nesting-depth cap.
+- `@media` subset and `@media` flattening; all other at-rules parsed by the
+  syntax layer and skipped by the style parser with `UnsupportedAtRule`.
+- Cascade origins/importance, inline styles, specificity, source order,
+  `inherit`/`initial`/`unset`, and computed values for 30 longhands and the
+  documented shorthands (ADR-0016, ADR-0017).
+- Optional user-agent stylesheet as data, `display: none` layout-exclusion
+  markers, iterative connected-tree style computation, and automatic style
+  recomputation after DOM mutation (no invalidation cache).
 
-Non-goals:
+Non-goals and unsupported features:
 
-- Selector matching in JavaScript (`querySelector`) as a public browser API
-  unless the matching interface is reused later.
-- Animations, transitions, custom properties beyond the scheduled subset,
-  container queries, nesting beyond the scheduled grammar, and full
-  browser-grade property coverage. These require separate scope decisions.
-- Fetching `@import` or `url(...)` resources. The loader/browser layer owns
-  all I/O.
+- Selector namespaces, column combinator, pseudo-elements, unknown
+  pseudo-classes, `:nth-child(... of ...)`, form live state, and fieldset
+  legend exceptions.
+- CSS cascade layers, animations/transitions, custom properties, `revert`/
+  `revert-layer`, `calc()`/`min()`/`max()`/`clamp()`, full CSS Color 4/5
+  functions and full named-color table.
+- Layout-affecting properties beyond the documented set (`position`,
+  `line-height`, `flex`/`grid` subproperties, etc.) and any script API
+  (`querySelector`).
+- Byte/streaming CSS input, resource fetching, and `@import` resolution.
 
 ## 3. Inputs, outputs, and interfaces
 
 Inputs:
 
-- Stylesheet text `&str` plus a stylesheet origin (user-agent, author, user),
-  optional base location metadata for diagnostics, and a media context
-  (viewport size, media type, feature values).
-- A `&Document` with element namespaces, attributes, parent/sibling links,
-  and class/ID attributes.
-- Inline style text from an element's `style` attribute.
-- Optional dynamic state for pseudo-class matching (focus, hover, visited
-  marker policy; visited styling must not leak history if exposed).
+- Stylesheet text `&str` with `Origin::{UserAgent, User, Author}`.
+- Inline `style` attribute text `&str`.
+- A `&Document` from Phase 2 (read through public DOM APIs only).
+- `MediaContext` (media type, viewport width/height in CSS pixels; defaults to
+  screen 1024×768).
+- `MatchContext` (explicit hovered/focused/active/visited `NodeId` sets).
+- `ParseOptions` (nesting depth, diagnostics cap) and `MatchOptions` (visit
+  budget).
 
 Outputs:
 
-- `Stylesheet` with parsed rules, selectors, declarations, and parse
-  diagnostics.
-- `ComputedStyle` per element: complete set of supported properties with
-  resolved values and a map/marker for unsupported declarations encountered.
-- Style invalidation hints when DOM or stylesheet inputs change (coarse
-  invalidation is acceptable initially; optimization needs measurement).
+- `vanta_css::TokenizeResult`, token streams, component values, AST types
+  (`Rule`, `AtRule`, `QualifiedRule`, `Declaration`, `ComponentValue`), and
+  `CssDiagnostic` lists with dropped-error counts where applicable.
+- `SelectorList` / `ComplexSelector` / `Specificity`, and `MatchError`.
+- `vanta_style::Stylesheet { origin, rules, diagnostics, dropped_diagnostics }`
+  and `InlineStyle { declarations, diagnostics, dropped_diagnostics }`.
+- `StyleTree` (map from `NodeId` to `ComputedStyle`) plus
+  `StyleDiagnostic`/`StyleError` results from `compute_styles`.
+- `ComputedStyle` contains every supported longhand with typed computed
+  values and the `layout_excluded` flag.
 
 Interface principles:
 
-- CSS parser output is immutable and shareable; style computation reads it
-  and never mutates parsed sheets.
-- `vanta-style` accesses the DOM only through `vanta-dom` public read APIs.
-- Unknown properties and invalid values are parsed/ignored according to CSS
-  error recovery and produce diagnostics when useful; they do not crash or
-  silently become a different valid property.
-- Layout receives computed values through a stable, typed interface, not raw
-  CSS strings or the DOM.
+- Parsed stylesheets are immutable inputs to style computation.
+- `vanta-style` accesses the DOM only through public `vanta-dom` APIs.
+- Unknown properties, invalid values, unsupported selectors, and skipped
+  at-rules produce diagnostics instead of silent substitutes.
+- Layout receives typed `ComputedStyle` fields, not raw CSS strings.
 
 ## 4. Invariants
 
 - Parsing always terminates and never panics on arbitrary `&str`.
-- Specificity is a pure function of the selector; source order breaks ties.
-- Cascade order is deterministic for a fixed user-agent sheet, author sheets,
-  inline styles, media context, and DOM.
-- Every styled element has a `ComputedStyle` containing every supported
-  property with a valid value, or the property's initial value when nothing
-  applies.
-- Inherited properties are computed from the parent's computed value, never
-  from an uncomputed specified value.
-- Unsupported selectors never match accidentally; an invalid selector list is
-  handled as specified by selector-list invalidation rules for the supported
-  grammar.
-- `display: none` elements and their descendants are marked for layout
-  exclusion without losing DOM nodes.
-- Diagnostic storage is bounded; overflow is visible to the caller.
+- Tokenizer and parser diagnostics are bounded and dropped counts are
+  reported; nested blocks/functions respect the configured depth cap.
+- Specificity is a pure function of a parsed selector; source order breaks
+  ties; cascade order is deterministic for fixed inputs.
+- Every styled connected element has a complete `ComputedStyle` containing
+  all `LonghandProperty::ALL` entries.
+- Inherited properties compute from the parent's computed value; `em` and
+  percentage font sizes resolve against parent computed font size; `rem`
+  resolves against the root element's computed font size.
+- Unsupported selectors never match accidentally; invalid selector lists are
+  rejected according to strict/forgiving rules.
+- `display: none` elements and descendants carry `layout_excluded = true`
+  without mutating or removing DOM nodes.
+- Selector matching cost is bounded by the visit budget and returns
+  `MatchError::BudgetExceeded` rather than running unbounded.
 
 ## 5. Standards references
 
 - CSS Syntax Module Level 3.
-- Selectors Level 4 (supported subset documented in Phase 3).
-- CSS Cascading and Inheritance Level 4/5 (level pinned by ADR).
-- CSS Values and Units, CSS Color, CSS Media Queries where properties require
-  them.
-- CSSOM for declaration and rule ordering concepts where relevant.
-- Web Platform Tests CSS suites for selected areas, used as evidence only
-  when actually run.
+- Selectors Level 4 (subset in ADR-0015).
+- CSS Cascading and Inheritance Level 4/5 (chosen order in ADR-0016).
+- CSS Values and Units, CSS Color, CSS Media Queries, CSS Display,
+  CSS Box Model, CSS Text, CSS Fonts.
+- CSSOM ordering concepts for rule/declaration order.
+- External `css-parsing-tests` JSON fixtures as a development probe oracle.
 
 ## 6. Error handling
 
-- Tokenizer and parser recover at the defined CSS recovery points (bad
-  string/url, invalid declaration, invalid rule, unknown at-rule).
-- Invalid declarations are dropped with a diagnostic category; the rest of
-  the declaration block still applies.
-- Invalid selectors follow selector-list rules; the style engine never matches
-  a partially parsed selector.
-- Missing parent computed style, foreign/removed nodes, or unknown property
-  IDs are explicit errors or deterministic fallbacks, not panics.
-- Unsupported CSS features are reported in the compatibility/diagnostics
-  channel and recorded in compat status. They are not emulated with hardcoded
-  results.
+- Tokenizer errors: `BadString`, `BadUrl`, `EofInString`, `EofInUrl`,
+  `InvalidEscape`, unmatched delimiters, nesting depth, and limit errors.
+- Parser recovers per CSS Syntax 3: affected constructs are dropped, remaining
+  rules/declarations continue, and `CssDiagnostic`s carry stable codes and
+  spans.
+- Style declarations report `UnsupportedProperty` or `InvalidValue` and are
+  dropped; unknown at-rules report `UnsupportedAtRule`; unsupported/malformed
+  media queries report `InvalidMediaQuery` and skip the rule.
+- Foreign/unknown/non-element nodes and match budget exhaustion are typed
+  `MatchError` values propagated through `StyleError::Match`.
+- There is no error swallowing: diagnostics are returned in public result
+  structures with dropped counts when capped.
 
 ## 7. Security considerations
 
-- CSS is untrusted input. Limit nesting, token count, declaration count, and
-  selector complexity to prevent CPU and memory denial of service.
-- `url()` and `@import` values are data only in these crates; no network or
-  file access occurs here.
-- Selector matching cost can grow with DOM size; avoid exponential matching
-  and add time/node-visit budgets if measurements require them.
-- Visited-link styling must not expose history; if `:visited` is supported,
-  computed styles must use the browser's restricted visited styling model.
-- No `unsafe` without review.
+- CSS is untrusted input. Parser nesting depth defaults to 256, diagnostics
+  to 256 with drop counting, selector nesting depth to 32, and selector match
+  visits to 1,000,000; all are configurable through explicit options.
+- Style traversal is iterative over the connected DOM tree; no recursion on
+  DOM depth.
+- `url()` and `@import` are syntax data only; no network or file access
+  occurs in these crates.
+- `:visited` uses only caller-supplied explicit state; no history is
+  inspected, so styling cannot leak visited history.
+- No `unsafe`; no third-party dependencies.
 
 ## 8. Dependencies
 
-- `vanta-css`: standard library initially; `vanta-core` for spans if shared.
-- `vanta-style`: `vanta-css`, `vanta-dom`, and `vanta-core` as needed.
-- No CSS or HTML engine dependency. No CSS parser crate unless an ADR later
-  justifies it; the current plan is a custom parser.
+- `vanta-css`: `vanta-core` (byte spans), `vanta-dom` (DOM read APIs for
+  matching), standard library.
+- `vanta-style`: `vanta-css`, `vanta-core`, `vanta-dom`, standard library.
+- No CSS parser or selector engine dependency exists.
 
-## 9. Test strategy
+## 9. Test strategy and measured results
 
-- Unit tests for every tokenizer token class, escapes, comments, malformed
-  constructs, selectors, specificity, and declaration recovery.
-- Cascade tests covering origin, importance, specificity, source order,
-  inline styles, inheritance, `inherit`/`initial`/`unset`, and media queries.
-- Integration tests compute styles for DOM fixtures built by `vanta-html`.
-- Standards fixtures for supported selectors/properties; Web Platform Tests
-  selected subsets once a runner exists, with pass/fail counts recorded.
-- Performance benchmarks: tokenizer/parser throughput, selector matching on
-  large trees, style computation on representative documents. Optimizations
-  require before/after measurements.
+- `tests/css_tokenizer.rs` (8 tests): preprocessing; numbers/percentages/
+  dimensions; identifiers/hashes/at-keywords/match operators; escapes;
+  comments; bad strings and EOF in string/url/every construct state.
+- `tests/css_parser.rs` (6 tests): component value lists and blocks; rules,
+  declarations, at-rules, recovery; one-* entry points and extra input;
+  block contents; An+B; depth and diagnostic caps.
+- `tests/css_selectors.rs` (7 tests): specificity per Selectors 4; rejection
+  of invalid/unsupported selectors; type/class/ID/attribute matching; all
+  combinators; pseudo-classes; forgiving `:is()`/`:where()` vs strict lists;
+  limit errors and match budgets/foreign handles.
+- `tests/css_style.rs` (13 tests): initial values for all properties; all
+  longhands/shorthands; color forms and invalid values; font family/size/
+  weight and relative keywords; lengths/percentages/auto/borders; CSS-wide
+  keywords and inheritance; origins/importance/specificity/order; inline
+  styles; media queries and skipped at-rules; declaration recovery and
+  diagnostics; `display: none` exclusion/inline diagnostics; DOM mutation
+  recomputation and optional UA sheet; standalone inline parsing and
+  diagnostic caps.
+- External probe (`tools/css_parsing_probe.py` + `examples/dump_css`):
+  9 fixture files, 277 total, 277 passed, 0 failed; 14 files skipped with
+  printed reasons (`stylesheet_bytes.json` and CSS Color 3/4/5 files).
+- Benchmarks (`cargo bench --bench phase3`) cover tokenizing, CSS syntax
+  parsing, style stylesheet parsing, and style computation; measured numbers
+  are in [../PERFORMANCE.md](../PERFORMANCE.md).
 
 ## 10. Phase status and failure modes
 
-Phase status: **not started**. Phase 3 begins only after DOM Phase 2 provides
-the required stable interfaces and a working layout-consumable style contract
-is agreed.
+Phase status: **complete for the documented Phase 3 scope**. Layout and all
+later phases remain planned. Full details of omitted features are in
+[../KNOWN_GAPS.md](../KNOWN_GAPS.md).
 
 | Failure | Detection | Handling |
 | --- | --- | --- |
-| Malformed CSS | Parser diagnostics and tests | Drop only the affected construct per CSS recovery |
-| Unsupported property/selector | Diagnostic or compat record | Ignore per spec; never approximate silently |
-| Runaway selector matching | Benchmarks and visit counters in tests | Simplify matching, add budgets if needed |
-| Missing/invalid computed style value | Invariant tests | Apply initial value; log internal defect in debug builds |
-| Cycle in style dependency (for example inheritance) | Type design (parent-first computation) | Compute in tree order; reject recursive value forms |
+| Malformed CSS | Parser diagnostics and tests | Drop only affected construct per CSS recovery; record code/span |
+| Unsupported property/selector/at-rule | Diagnostic / `UnsupportedSelector` | Ignore rule/declaration; never approximate silently |
+| Deep nesting or diagnostic flood | Configurable caps; tests | `LimitExceeded`/nesting diagnostic; bounded list + drop count |
+| Runaway selector matching | Visit counter; budget tests | `BudgetExceeded` error; no unbounded work |
+| Unsupported media query | `InvalidMediaQuery` | Skip whole enclosing `@media`; conservative, documented |
+| Foreign/unknown DOM handle | Handle validation in matching | Typed `MatchError`; no panic |
